@@ -48,6 +48,18 @@
     .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
     .btn.primary:hover { filter: brightness(1.08); }
     .btn.danger { color: var(--err); border-color: rgba(251, 113, 133, 0.35); }
+    .steps-bar {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;
+    }
+    @media (max-width: 640px) { .steps-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .step-chip {
+      padding: 10px 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line);
+      font-size: .78rem; color: var(--muted); line-height: 1.45;
+    }
+    .step-chip strong { display: block; color: var(--fg); font-size: .82rem; margin-bottom: 2px; }
+    .tag-req { color: #fda4af; }
+    .tag-rec { color: #34d399; }
+    .tag-opt { color: #94a3b8; }
     .card {
       padding: 20px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line);
       display: grid; gap: 14px;
@@ -96,10 +108,17 @@
       <a class="btn" href="/">← 返回大厅</a>
     </header>
 
+    <section class="steps-bar" aria-label="快速上手步骤">
+      <div class="step-chip"><strong>① 设置建房密码</strong>只有房主需要密码开房</div>
+      <div class="step-chip"><strong>② 填 SFU 与 TURN</strong>在 Cloudflare 免费申请</div>
+      <div class="step-chip"><strong>③ 点击保存生效</strong>直接存入云端数据库</div>
+      <div class="step-chip"><strong>④ 返回大厅建房</strong>复制邀请链接给朋友</div>
+    </section>
+
     <form id="setupForm" class="wrap">
       <section class="card">
         <div class="card-head">
-          <h2>1. 房主建房密码 (Host PIN · 必填)</h2>
+          <h2>1. 房主建房密码 (Host PIN · <span class="tag-req">必设</span>)</h2>
           <span class="badge" id="pinBadge">检查中…</span>
         </div>
         <p class="desc">只有知道此密码的人可以新建房间或修改本页设置；普通朋友只需 6 位房间邀请码即可进房。</p>
@@ -117,7 +136,7 @@
 
       <section class="card">
         <div class="card-head">
-          <h2>2. Cloudflare SFU（推荐默认线路 · 1000 GB/月免费）</h2>
+          <h2>2. Cloudflare SFU（<span class="tag-rec">强烈推荐</span> · 1000 GB/月免费）</h2>
           <span class="badge" id="sfuBadge">检查中…</span>
         </div>
         <p class="desc">开播端只需上传 1 份画面即可让多人同时流畅观看，适合 3 人以上或高画质直播。</p>
@@ -138,7 +157,7 @@
 
       <section class="card">
         <div class="card-head">
-          <h2>3. Cloudflare TURN（P2P 穿透中继 · 推荐）</h2>
+          <h2>3. Cloudflare TURN（<span class="tag-rec">推荐</span> · P2P 穿透中继）</h2>
           <span class="badge" id="turnBadge">检查中…</span>
         </div>
         <p class="desc">用于 WebRTC P2P 直连线路在跨网、手机 4G/5G 或对称型 NAT 环境下兜底中继。</p>
@@ -159,7 +178,7 @@
 
       <section class="card">
         <div class="card-head">
-          <h2>4. Agora 声网高稳专线（可选 · 1 万分钟/月免费）</h2>
+          <h2>4. Agora 声网高稳专线（<span class="tag-opt">完全可选</span> · 可先留空）</h2>
           <span class="badge" id="agoraBadge">检查中…</span>
         </div>
         <p class="desc">若部分成员所在网络直连海外波动较大，可额外填入声网凭据作为高稳备用线路。</p>
