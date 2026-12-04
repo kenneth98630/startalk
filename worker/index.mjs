@@ -143,7 +143,7 @@ export class RoomHub extends DurableObject {
   }
 
   resolveHostPin() {
-    return this.getConfig('host_pin') || String(this.env.HOST_PIN || '').trim();
+    return String(this.env.HOST_PIN || '').trim() || this.getConfig('host_pin');
   }
 
   resolveCfSfu() {
