@@ -1,0 +1,9 @@
+{
+  "name": "tide-room",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "start": "node server.mjs", "test": "node --test tests/*.test.mjs" },
+  "dependencies": { "agora-rtc-sdk-ng": "4.24.10", "agora-token": "^2.0.0", "qrcode": "^1.5.4" }
+}

@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>StarTalk · 部署初始化与线路设置</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0d0f1d;
+      --panel: #16192e;
+      --card: #1c2038;
+      --line: #2a2f52;
+      --fg: #f4f3ff;
+      --muted: #a1a6c5;
+      --accent: #8b74ff;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --err: #fb7185;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      background: radial-gradient(ellipse 70% 50% at 20% 0%, rgba(139, 116, 255, 0.18), transparent 60%),
+                  radial-gradient(ellipse 60% 45% at 85% 90%, rgba(56, 189, 248, 0.12), transparent 60%),
+                  var(--bg);
+      color: var(--fg);
+      font: 14px/1.55 "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      padding: 28px 16px 56px;
+    }
+    .wrap { width: min(760px, 100%); margin: 0 auto; display: grid; gap: 18px; }
+    .top {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 16px 20px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand img { width: 28px; height: 28px; }
+    .brand h1 { margin: 0; font-size: 1.125rem; }
+    .brand p { margin: 0; color: var(--muted); font-size: .8rem; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      height: 36px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line);
+      background: var(--card); color: var(--fg); font: inherit; font-weight: 600;
+      text-decoration: none; cursor: pointer;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn.primary:hover { filter: brightness(1.08); }
+    .btn.danger { color: var(--err); border-color: rgba(251, 113, 133, 0.35); }
+    .card {
+      padding: 20px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line);
+      display: grid; gap: 14px;
+    }
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .card-head h2 { margin: 0; font-size: 1rem; }
+    .badge {
+      padding: 3px 9px; border-radius: 999px; font-size: .75rem; font-weight: 600;
+      border: 1px solid var(--line); color: var(--muted); background: var(--card);
+    }
+    .badge.ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.4); background: rgba(52, 211, 153, 0.1); }
+    .badge.warn { color: var(--warn); border-color: rgba(251, 191, 36, 0.4); background: rgba(251, 191, 36, 0.1); }
+    .desc { margin: 0; color: var(--muted); font-size: .84rem; }
+    .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 640px) { .grid2 { grid-template-columns: 1fr; } }
+    label { display: grid; gap: 6px; font-size: .82rem; color: var(--muted); }
+    input {
+      width: 100%; height: 38px; padding: 0 12px; border-radius: 8px;
+      border: 1px solid var(--line); background: #101325; color: var(--fg); font: inherit;
+    }
+    input:focus { outline: none; border-color: var(--accent); }
+    .guide {
+      margin: 0; padding: 10px 12px; border-radius: 8px; background: rgba(255, 255, 255, 0.03);
+      border: 1px dashed var(--line); color: var(--muted); font-size: .78rem; line-height: 1.6;
+    }
+    .guide a { color: #a78bfa; }
+    .footer-bar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 16px 20px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line);
+    }
+    .status-msg { font-size: .84rem; color: var(--muted); }
+    .status-msg.ok { color: var(--ok); }
+    .status-msg.err { color: var(--err); }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="top">
+      <div class="brand">
+        <img src="/gem.svg" alt="">
+        <div>
+          <h1>StarTalk · 星语初始化向导 (Setup)</h1>
+          <p>在这里一次配置房主密码与通话引擎凭据，无需手动编辑代码。</p>
+        </div>
+      </div>
+      <a class="btn" href="/">← 返回大厅</a>
+    </header>
+
+    <form id="setupForm" class="wrap">
+      <section class="card">
+        <div class="card-head">
+          <h2>1. 房主建房密码 (Host PIN · 必填)</h2>
+          <span class="badge" id="pinBadge">检查中…</span>
+        </div>
+        <p class="desc">只有知道此密码的人可以新建房间或修改本页设置；普通朋友只需 6 位房间邀请码即可进房。</p>
+        <div class="grid2">
+          <label id="curPinWrap" hidden>
+            当前建房密码 (Current PIN)
+            <input id="currentPin" type="password" autocomplete="current-password" placeholder="修改设置时需验证当前密码">
+          </label>
+          <label>
+            <span id="newPinLabel">设置新的建房密码 (至少 4 位)</span>
+            <input id="newPin" type="password" autocomplete="new-password" placeholder="例如：884820">
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>2. Cloudflare SFU（推荐默认线路 · 1000 GB/月免费）</h2>
+          <span class="badge" id="sfuBadge">检查中…</span>
+        </div>
+        <p class="desc">开播端只需上传 1 份画面即可让多人同时流畅观看，适合 3 人以上或高画质直播。</p>
+        <div class="grid2">
+          <label>
+            CF_SFU_APP_ID
+            <input id="cfSfuAppId" type="text" placeholder="留空表示保持现状">
+          </label>
+          <label>
+            CF_SFU_APP_SECRET
+            <input id="cfSfuAppSecret" type="password" placeholder="留空表示保持现状">
+          </label>
+        </div>
+        <p class="guide">
+          获取方式：登录 <a href="https://dash.cloudflare.com" target="_blank" rel="noopener">Cloudflare Dashboard</a> → 左侧 <strong>Realtime → Calls (SFU)</strong> → Create App，复制 App ID 与 App Secret。
+        </p>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>3. Cloudflare TURN（P2P 穿透中继 · 推荐）</h2>
+          <span class="badge" id="turnBadge">检查中…</span>
+        </div>
+        <p class="desc">用于 WebRTC P2P 直连线路在跨网、手机 4G/5G 或对称型 NAT 环境下兜底中继。</p>
+        <div class="grid2">
+          <label>
+            CF_TURN_KEY_ID
+            <input id="cfTurnKeyId" type="text" placeholder="留空表示保持现状">
+          </label>
+          <label>
+            CF_TURN_KEY_SECRET (API Token)
+            <input id="cfTurnKeySecret" type="password" placeholder="留空表示保持现状">
+          </label>
+        </div>
+        <p class="guide">
+          获取方式：Cloudflare Dashboard → <strong>Realtime → TURN</strong> → Create Key，复制 TURN Key ID 与 API Token。
+        </p>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>4. Agora 声网高稳专线（可选 · 1 万分钟/月免费）</h2>
+          <span class="badge" id="agoraBadge">检查中…</span>
+        </div>
+        <p class="desc">若部分成员所在网络直连海外波动较大，可额外填入声网凭据作为高稳备用线路。</p>
+        <div class="grid2">
+          <label>
+            AGORA_APP_ID (32位十六进制)
+            <input id="agoraAppId" type="text" placeholder="留空表示保持现状">
+          </label>
+          <label>
+            AGORA_APP_CERTIFICATE (32位十六进制)
+            <input id="agoraAppCert" type="password" placeholder="留空表示保持现状">
+          </label>
+        </div>
+        <p class="guide">
+          获取方式：登录 <a href="https://console.agora.io" target="_blank" rel="noopener">Agora Console</a> → 创建项目（启用 App Certificate）→ 复制 App ID 与主要证书。
+        </p>
+      </section>
+
+      <footer class="footer-bar">
+        <span class="status-msg" id="statusMsg">填写需要更新的项目后点击保存即可生效。</span>
+        <button class="btn primary" id="saveBtn" type="submit">保存设置并生效</button>
+      </footer>
+    </form>
+  </main>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    let hasPin = false;
+
+    function setBadge(el, ok, yesText, noText) {
+      el.textContent = ok ? yesText : noText;
+      el.className = 'badge ' + (ok ? 'ok' : 'warn');
+    }
+
+    async function loadStatus() {
+      try {
+        const res = await fetch('/api/setup');
+        const data = await res.json();
+        hasPin = Boolean(data.hasHostPin);
+        $('curPinWrap').hidden = !hasPin;
+        $('newPinLabel').textContent = hasPin ? '修改建房密码（不改请留空）' : '设置建房密码（必填，至少 4 位）';
+        setBadge($('pinBadge'), hasPin, data.hostPinSource === 'env' ? '已设置 (环境变量)' : '已设置', '尚未设置');
+        setBadge($('sfuBadge'), data.cfSfu, '已配置', '未配置');
+        setBadge($('turnBadge'), data.cfTurn, '已配置', '仅 STUN');
+        setBadge($('agoraBadge'), data.agora, '已配置', '未配置');
+      } catch {
+        $('statusMsg').textContent = '无法读取当前配置状态';
+        $('statusMsg').className = 'status-msg err';
+      }
+    }
+
+    $('setupForm').onsubmit = async e => {
+      e.preventDefault();
+      const msg = $('statusMsg');
+      msg.className = 'status-msg';
+      msg.textContent = '正在保存…';
+      const payload = {
+        currentPin: $('currentPin').value.trim(),
+        newPin: $('newPin').value.trim(),
+        cfSfuAppId: $('cfSfuAppId').value.trim(),
+        cfSfuAppSecret: $('cfSfuAppSecret').value.trim(),
+        cfTurnKeyId: $('cfTurnKeyId').value.trim(),
+        cfTurnKeySecret: $('cfTurnKeySecret').value.trim(),
+        agoraAppId: $('agoraAppId').value.trim(),
+        agoraAppCert: $('agoraAppCert').value.trim(),
+      };
+      try {
+        const res = await fetch('/api/setup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '保存失败');
+        $('currentPin').value = '';
+        $('newPin').value = '';
+        $('cfSfuAppSecret').value = '';
+        $('cfTurnKeySecret').value = '';
+        $('agoraAppCert').value = '';
+        msg.textContent = '保存成功！现在可以返回大厅建房使用 ✦';
+        msg.className = 'status-msg ok';
+        await loadStatus();
+      } catch (err) {
+        msg.textContent = err.message || '保存失败';
+        msg.className = 'status-msg err';
+      }
+    };
+
+    loadStatus();
+  </script>
+</body>
+</html>

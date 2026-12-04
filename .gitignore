@@ -1,0 +1,14 @@
+node_modules/
+.local/
+.wrangler/
+runtime/
+work/
+.env
+desktop/node_modules/
+desktop/dist/
+desktop/dist-next/
+android/build/
+*.exe
+*.apk
+*.apk.idsig
+*.keystore

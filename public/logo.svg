@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#141326"/>
+      <stop offset="55%" stop-color="#101222"/>
+      <stop offset="100%" stop-color="#1c1534"/>
+    </linearGradient>
+    <radialGradient id="aura" cx="50%" cy="48%" r="48%">
+      <stop offset="0%" stop-color="#7c6bff" stop-opacity="0.42"/>
+      <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#101222" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gemMain" x1="15%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#7dd3fc"/>
+      <stop offset="42%" stop-color="#818cf8"/>
+      <stop offset="78%" stop-color="#c084fc"/>
+      <stop offset="100%" stop-color="#f472b6"/>
+    </linearGradient>
+    <linearGradient id="gemFacetLeft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#e0f2fe" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#818cf8" stop-opacity="0.12"/>
+    </linearGradient>
+    <linearGradient id="gemFacetBottom" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#312e81" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#ec4899" stop-opacity="0.48"/>
+    </linearGradient>
+    <linearGradient id="ringStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#93c5fd" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#f472b6" stop-opacity="0.22"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Deep Starry Squircle Backdrop -->
+  <rect width="512" height="512" rx="116" fill="url(#bgGrad)"/>
+  <rect x="8" y="8" width="496" height="496" rx="108" fill="none" stroke="url(#ringStroke)" stroke-width="4"/>
+  <circle cx="256" cy="250" r="210" fill="url(#aura)"/>
+
+  <!-- Main Four-Point Anime Star Crystal Gem -->
+  <path d="M256 76 C268 188 324 244 436 256 C324 268 268 324 256 436 C244 324 188 268 76 256 C188 244 244 188 256 76 Z" fill="url(#gemMain)"/>
+
+  <!-- Crisp Crystal Facets for Gem Depth -->
+  <path d="M256 76 C268 188 324 244 436 256 L256 256 Z" fill="#ffffff" fill-opacity="0.22"/>
+  <path d="M256 76 C244 188 188 244 76 256 L256 256 Z" fill="url(#gemFacetLeft)"/>
+  <path d="M256 436 C268 324 324 268 436 256 L256 256 Z" fill="url(#gemFacetBottom)"/>
+
+  <!-- Inner Core Diamond Shine -->
+  <path d="M256 178 L302 256 L256 334 L210 256 Z" fill="#ffffff" fill-opacity="0.26"/>
+  <path d="M256 206 L284 256 L256 306 L228 256 Z" fill="#ffffff" fill-opacity="0.55"/>
+
+  <!-- Twin Companion Anime Sparkles -->
+  <path d="M388 112 C392 132 400 140 420 144 C400 148 392 156 388 176 C384 156 376 148 356 144 C376 140 384 132 388 112 Z" fill="#e0f2fe" fill-opacity="0.92"/>
+  <circle cx="134" cy="368" r="10" fill="#f9a8d4" fill-opacity="0.82"/>
+  <circle cx="160" cy="136" r="6" fill="#93c5fd" fill-opacity="0.72"/>
+</svg>

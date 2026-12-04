@@ -1,0 +1,42 @@
+{
+  "name": "startalk-desktop",
+  "productName": "星语",
+  "version": "1.1.0",
+  "private": true,
+  "description": "星语 StarTalk 私人语音与 1080p 屏幕直播桌面客户端",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^34.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "app.startalk.desktop",
+    "productName": "星语",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "overlay-preload.cjs",
+      "overlay.html",
+      "icon.png"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "icon.png"
+    },
+    "portable": {
+      "artifactName": "星语.exe"
+    }
+  }
+}

@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>星语悬浮窗</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      overflow: hidden;
+      user-select: none;
+      pointer-events: none;
+      font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+    }
+    .list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding: 6px;
+    }
+    .row {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      align-self: flex-start;
+      max-width: 244px;
+      opacity: 0.86;
+      transition: opacity 140ms ease, transform 140ms ease;
+    }
+    .row[data-speaking="true"] {
+      opacity: 1;
+      transform: translateX(3px);
+    }
+    .avatar {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      overflow: hidden;
+      flex: none;
+      display: grid;
+      place-items: center;
+      font-size: 13px;
+      font-weight: 700;
+      color: #ffffff;
+      background: #292045;
+      border: 2px solid rgba(196, 181, 253, 0.35);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+      transition: border-color 120ms ease, box-shadow 120ms ease;
+    }
+    .row[data-speaking="true"] .avatar {
+      border-color: #34d399;
+      box-shadow: 0 0 0 2.5px rgba(52, 211, 153, 0.48), 0 4px 12px rgba(0, 0, 0, 0.5);
+    }
+    .avatar img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      padding: 5px 10px 5px 9px;
+      border-radius: 10px;
+      background: rgba(15, 17, 32, 0.78);
+      border: 1px solid rgba(167, 139, 250, 0.22);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+      color: #f4f3ff;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+    .row[data-speaking="true"] .pill {
+      background: rgba(20, 26, 46, 0.9);
+      border-color: rgba(52, 211, 153, 0.6);
+    }
+    .name {
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 118px;
+    }
+    .mic {
+      width: 14px;
+      height: 14px;
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .mic svg {
+      width: 14px;
+      height: 14px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .mic[data-mic="on"] { color: #94a3b8; }
+    .row[data-speaking="true"] .mic[data-mic="on"] { color: #34d399; }
+    .mic[data-mic="off"] { color: #fb7185; }
+    .eye {
+      width: 15px;
+      height: 15px;
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #38bdf8;
+      filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.55));
+    }
+    .eye svg {
+      width: 15px;
+      height: 15px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .live {
+      flex: none;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #f43f5e, #ec4899);
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      line-height: 1.45;
+    }
+  </style>
+</head>
+<body>
+  <div class="list" id="list"></div>
+  <script>
+    const listEl = document.getElementById('list');
+    const MIC_ON_SVG = '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3"/></svg>';
+    const MIC_OFF_SVG = '<svg viewBox="0 0 24 24"><path d="M9 9v3a3 3 0 0 0 5.1 2.1M9 5a3 3 0 0 1 6 1v5m4 0v1a7 7 0 0 1-.8 3.2M5 11v1a7 7 0 0 0 11.9 5M12 19v3M3 3l18 18"/></svg>';
+    const EYE_SVG = '<svg viewBox="0 0 24 24"><path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
+
+    function render(data) {
+      const members = Array.isArray(data?.members) ? data.members : [];
+      const baseOrigin = data?.origin || '';
+      const frag = document.createDocumentFragment();
+      for (const m of members.slice(0, 12)) {
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.dataset.speaking = String(Boolean(m.speaking));
+
+        const av = document.createElement('div');
+        av.className = 'avatar';
+        if (m.bg) av.style.background = m.bg;
+        if (m.avatarSrc) {
+          const img = document.createElement('img');
+          img.src = m.avatarSrc.startsWith('/') ? baseOrigin + m.avatarSrc : m.avatarSrc;
+          img.alt = '';
+          av.appendChild(img);
+        } else {
+          av.textContent = (m.name || '?').slice(0, 1).toUpperCase();
+        }
+
+        const pill = document.createElement('div');
+        pill.className = 'pill';
+
+        const name = document.createElement('span');
+        name.className = 'name';
+        name.textContent = m.name || '';
+
+        const mic = document.createElement('span');
+        mic.className = 'mic';
+        mic.dataset.mic = m.mic ? 'on' : 'off';
+        mic.innerHTML = m.mic ? MIC_ON_SVG : MIC_OFF_SVG;
+
+        pill.append(name, mic);
+        if (m.watchingMe) {
+          const eye = document.createElement('span');
+          eye.className = 'eye';
+          eye.innerHTML = EYE_SVG;
+          pill.appendChild(eye);
+        }
+        if (m.sharing) {
+          const live = document.createElement('span');
+          live.className = 'live';
+          live.textContent = 'LIVE';
+          pill.appendChild(live);
+        }
+
+        row.append(av, pill);
+        frag.appendChild(row);
+      }
+      listEl.replaceChildren(frag);
+    }
+
+    if (window.starOverlay?.onUpdate) {
+      window.starOverlay.onUpdate(render);
+    }
+  </script>
+</body>
+</html>

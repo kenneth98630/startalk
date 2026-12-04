@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+  <defs>
+    <radialGradient id="g" cx="50%" cy="38%" r="60%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#eef2ff"/>
+    </radialGradient>
+  </defs>
+  <path d="M26 48 L22 18 L48 31 Z" fill="url(#g)" stroke="#3a2c54" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M94 48 L98 18 L72 31 Z" fill="url(#g)" stroke="#3a2c54" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M28 43 L26 25 L43 33 Z" fill="#a5b4fc" opacity="0.75"/>
+  <path d="M92 43 L94 25 L77 33 Z" fill="#a5b4fc" opacity="0.75"/>
+  <ellipse cx="60" cy="67" rx="41" ry="35" fill="url(#g)" stroke="#3a2c54" stroke-width="4"/>
+  <ellipse cx="33" cy="73" rx="7.5" ry="4.5" fill="#fb7185" opacity="0.45"/>
+  <ellipse cx="87" cy="73" rx="7.5" ry="4.5" fill="#fb7185" opacity="0.45"/>
+
+    <path d="M36 63 Q44 68 51 63" fill="none" stroke="#3a2c54" stroke-width="3.4" stroke-linecap="round"/>
+    <path d="M69 63 Q76 68 84 63" fill="none" stroke="#3a2c54" stroke-width="3.4" stroke-linecap="round"/>
+    <circle cx="60" cy="77" r="4" fill="#fb7185" opacity="0.8"/>
+    <text x="86" y="34" font-family="sans-serif" font-weight="900" font-size="16" fill="#818cf8">Z</text>
+    <text x="97" y="23" font-family="sans-serif" font-weight="900" font-size="12" fill="#a78bfa">z</text>
+  </svg>

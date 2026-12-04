@@ -1,0 +1,23 @@
+{
+  "name": "星语 · StarTalk",
+  "short_name": "星语",
+  "description": "私人低延迟语音与 1080p 屏幕直播房间",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0d0f1d",
+  "theme_color": "#14172a",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
