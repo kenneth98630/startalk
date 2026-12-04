@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <title>星语 · StarTalk</title>
-  <link rel="stylesheet" href="/style.css?v=19">
+  <link rel="stylesheet" href="/style.css?v=20">
 </head>
 <body class="discord-shell" data-joined="false" data-has-stream="false">
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -178,7 +178,10 @@
             </div>
 
             <div class="entry-extra dc-lobby-field" id="pinFieldWrap" hidden>
-              <label class="dc-field-label" for="hostPin" data-i18n="hostPinLabel">建房密码</label>
+              <div class="pin-field-head">
+                <label class="dc-field-label" for="hostPin" data-i18n="hostPinLabel">建房密码</label>
+                <a class="pin-setup-link" href="/setup.html">修改密码 / 线路配置 →</a>
+              </div>
               <input id="hostPin" class="nickname-input code-input" type="password" inputmode="numeric" maxlength="32" autocomplete="off" data-i18n-placeholder="hostPinPlaceholder" placeholder="输入建房密码">
             </div>
 
@@ -509,6 +512,13 @@
                 </select>
                 <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
               </div>
+            </div>
+            <div class="settings-setup-row">
+              <div>
+                <strong>服务端与线路凭据</strong>
+                <p class="muted">修改建房密码，或配置 Cloudflare SFU / TURN / 声网密钥</p>
+              </div>
+              <a class="button" href="/setup.html">打开设置向导 →</a>
             </div>
           </section>
         </div>

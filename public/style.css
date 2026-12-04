@@ -3497,6 +3497,30 @@ body[data-has-stream="false"] .dc-dock-right {
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
 }
 
+.pin-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pin-setup-link {
+  font-size: .75rem;
+  color: #a78bfa;
+  text-decoration: none;
+}
+.pin-setup-link:hover { text-decoration: underline; }
+.settings-setup-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.settings-setup-row p { margin: 2px 0 0; font-size: .78rem; }
+.settings-setup-row .button { text-decoration: none; white-space: nowrap; }
+
 .setup-banner {
   display: flex;
   align-items: center;
