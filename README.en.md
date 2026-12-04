@@ -1,0 +1,104 @@
+<p align="right"><a href="./README.md">简体中文</a> | <strong>English</strong></p>
+
+# StarTalk (星语) — Private Voice, 1080p60 Screen Share & Real-Time Chat Room
+
+> A lightweight, self-hosted private voice & screen-sharing room powered by **Cloudflare Workers + Durable Objects**.  
+> **No VPS or external database required** — deploy in 5 minutes, configure engines via the built-in web UI, and hot-switch between **Cloudflare SFU**, **WebRTC P2P + TURN**, and **Agora RTC** without leaving the room.
+
+---
+
+## 1. Features
+
+- **Three Interchangeable WebRTC Engines (selectable on room creation & hot-switchable in-room by host)**:
+  - **Cloudflare SFU (`cf`, recommended)**: Free **1,000 GB/month** tier; publisher uploads once regardless of viewer count.
+  - **WebRTC P2P + TURN (`p2p`)**: Ultra-low latency direct mesh for 2–4 people, with Cloudflare TURN fallback for mobile/cross-NAT networks.
+  - **Agora RTC (`agora`, optional)**: Free **10,000 minutes/month** regional edge fallback for challenging networks.
+- **Host Room Controls**: 6-digit invite codes, one-click direct invite links, **Lock/Unlock Room**, **Kick Member**, and **Close Room**.
+- **Viewer Experience**: 480p–1080p60 presets, **cursor-centered mouse wheel zoom** (1x–4x with drag-to-pan), Fit/Fill toggle, and **1-click screenshot to clipboard**.
+- **Real-Time Chat**: WebSocket text chat, `@mention` autocomplete, 12 built-in vector stickers, drag-and-drop / paste image & file sharing (up to 10 MB), and full-screen image lightbox.
+- **Built-in Visual Setup Wizard (`/setup.html`)**: Configure Cloudflare SFU, TURN, and Agora credentials directly in your browser—no manual secret commands needed.
+
+---
+
+## 2. Deployment Guide (Pick Either Option)
+
+### Option A (Recommended): Deploy to Cloudflare Workers (24/7 Cloud Hosting)
+
+#### Prerequisites
+1. A free [Cloudflare account](https://dash.cloudflare.com/sign-up).
+2. [Node.js (v20+ recommended)](https://nodejs.org/) installed on your computer.
+
+#### Step 1: Clone & Deploy
+Run these commands in your terminal:
+```bash
+git clone https://github.com/kenneth98630/startalk.git
+cd startalk
+npm install
+npx wrangler login
+npx wrangler deploy
+```
+> Wrangler will open your browser to authorize Cloudflare, then print your live HTTPS URL (e.g., `https://startalk.<your-subdomain>.workers.dev`).
+
+#### Step 2: Configure Engine Credentials (`/setup.html`, Optional but Recommended)
+You can create a P2P room immediately after deploying with **no password required**. To enable **Cloudflare SFU** (multi-viewer streaming) and **Cloudflare TURN** (mobile / cross-network P2P), open `https://<your-worker>.workers.dev/setup.html` (or click **"Setup"** from the lobby):
+
+1. **Cloudflare SFU (Recommended · 1,000 GB/month free)**:
+   - Open [Cloudflare Dashboard](https://dash.cloudflare.com) → **Realtime → Calls** → click **Create**.
+   - Paste `App ID` and `App Secret` into section 1.
+2. **Cloudflare TURN (Recommended for P2P across NAT/mobile)**:
+   - In the same **Realtime** menu → **TURN** → click **Create**.
+   - Paste `TURN Key ID` and `API Token` into section 2.
+3. **Agora RTC (Optional)**:
+   - Create a project in [Agora Console](https://console.agora.io) with App Certificate enabled and paste the 32-char hex `App ID` and `App Certificate` into section 3, or leave blank.
+4. Click **Save**, then return to `/`!
+
+*(Prefer CLI secrets? You can also set `CF_SFU_APP_ID`, `CF_SFU_APP_SECRET`, `CF_TURN_KEY_ID`, `CF_TURN_KEY_SECRET`, `AGORA_APP_ID`, and `AGORA_APP_CERTIFICATE` via `npx wrangler secret put <KEY>`.)*
+
+#### Step 3: Create a Room & Invite Friends
+1. Switch to **Create Room**, enter a nickname, pick a route, and click **Create & Join**.
+2. Click the `#123456` room badge in the top bar → **Copy Link**, and send it to your friends.
+3. Need to switch routes mid-call? As host, click the engine pill in the top bar to hot-switch between `SFU`, `P2P`, and `Agora` without disconnecting chat or closing the room.
+
+---
+
+### Option B (Zero-Account Local Mode): One-Click Windows Launch + Free Public Link
+
+Want to try it without registering any Cloudflare account?
+
+1. Install [Node.js](https://nodejs.org/) and `cloudflared` (free quick tunnel, no login required):
+   ```powershell
+   winget install Cloudflare.cloudflared
+   ```
+2. Double-click **`Start-Room.cmd`** in the project root (it auto-runs `npm install` on first launch and opens `http://127.0.0.1:8790`).
+3. Wait 3–5 seconds for the terminal to print `https://xxxx.trycloudflare.com`.
+4. Create a room and click **Copy Link** — StarTalk will automatically copy the public HTTPS tunnel link so phones and friends can join right away!
+
+> Note: Option B stops when you close your terminal or PC. Use **Option A** for 24/7 availability.
+
+---
+
+## 3. FAQ
+
+- **Why can't my phone see P2P video or connect to my PC?**  
+  Configure **Cloudflare TURN** in `/setup.html` (STUN-only P2P often cannot traverse mobile carrier NATs).
+- **How do I bind my own custom domain?**  
+  In Cloudflare Dashboard → **Workers & Pages** → `startalk` → **Settings → Domains & Routes → Add → Custom Domain**. No code edits needed.
+- **How do I run unit tests?**  
+  ```bash
+  npm test
+  ```
+
+---
+
+## 4. Optional: Desktop (.exe) & Android Clients
+
+- **Windows Desktop (Electron, `desktop/`)**:
+  ```bash
+  cd desktop
+  npm install
+  set TIDE_SERVER_URL=https://your-worker.workers.dev && npm start
+  # Or build portable Windows .exe:
+  npm run build
+  ```
+- **Android (`android/`)**:
+  Update `ROOM_URL` in `android/src/app/startalk/client/MainActivity.java` to your deployed HTTPS URL and build with the Android SDK.

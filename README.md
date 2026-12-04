@@ -1,3 +1,5 @@
+<p align="right"><strong>简体中文</strong> | <a href="./README.en.md">English</a></p>
+
 # StarTalk (星语) — 私人语音、1080p60 屏幕直播与实时聊天室
 
 > 基于 **Cloudflare Workers + Durable Objects** 的轻量级私人开黑/观影语音房。  
