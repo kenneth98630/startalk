@@ -76,7 +76,7 @@ test('private invitations, local-only configuration, two publishers and receiver
   const badPin = await post(service + '/api/create', { pin: '000000', nickname: 'Host' });
   assert.equal(badPin.status, 403);
   assert.equal((await badPin.json()).code, 'INVALID_PIN');
-  const created = await (await post(service + '/api/create', { pin: 'test-pin-123', nickname: 'HK-App' })).json();
+  const created = await (await post(service + '/api/create', { pin: 'test-pin-123', nickname: 'HK-App', engine: 'agora' })).json();
   assert.match(created.roomCode, /^\d{6}$/);
   assert.match(created.token, /^007/);
   const joined6 = await (await post(service + '/api/join', { invite: created.roomCode, nickname: 'SZ-iOS' })).json();
@@ -113,7 +113,7 @@ test('private invitations, local-only configuration, two publishers and receiver
   assert.equal((await post(service + '/api/join', { invite: created.roomCode, nickname: 'Late' })).status, 403);
   assert.equal((await fetch(service + '/api/file/' + uploaded.message.file.id + '?token=' + encodeURIComponent(joined6.session))).status, 401);
   // Manual host close immediately invalidates room
-  const created2 = await (await post(service + '/api/create', { pin: 'test-pin-123', nickname: 'HK-App' })).json();
+  const created2 = await (await post(service + '/api/create', { pin: 'test-pin-123', nickname: 'HK-App', engine: 'agora' })).json();
   assert.equal((await post(service + '/api/close', {}, { authorization: 'Bearer ' + created2.session })).status, 200);
   assert.equal((await post(service + '/api/join', { invite: created2.roomCode, nickname: 'Late' })).status, 403);
 });

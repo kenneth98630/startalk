@@ -1,6 +1,6 @@
 import http from 'node:http';
-import { randomBytes, randomInt } from 'node:crypto';
-import { createReadStream, existsSync } from 'node:fs';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -30,6 +30,29 @@ const hex = /^[a-f\d]{32}$/i;
 const validKeys = (id, cert) => hex.test(id || '') && hex.test(cert || '');
 let keys = validKeys(process.env.AGORA_APP_ID, process.env.AGORA_APP_CERTIFICATE)
   ? { id: process.env.AGORA_APP_ID, cert: process.env.AGORA_APP_CERTIFICATE } : null;
+let cfSfu = (process.env.CF_SFU_APP_ID && process.env.CF_SFU_APP_SECRET)
+  ? { id: process.env.CF_SFU_APP_ID, secret: process.env.CF_SFU_APP_SECRET } : null;
+let cfTurn = (process.env.CF_TURN_KEY_ID && process.env.CF_TURN_KEY_SECRET)
+  ? { id: process.env.CF_TURN_KEY_ID, secret: process.env.CF_TURN_KEY_SECRET } : null;
+const setupFile = path.join(base, 'runtime', 'setup.json');
+function loadSavedSetup() {
+  try {
+    if (!existsSync(setupFile)) return;
+    const saved = JSON.parse(readFileSync(setupFile, 'utf8'));
+    if (!hostPin && typeof saved.hostPin === 'string') hostPin = saved.hostPin.trim();
+    if (!keys && validKeys(saved.agora?.id, saved.agora?.cert)) keys = saved.agora;
+    if (!cfSfu && saved.cfSfu?.id && saved.cfSfu?.secret) cfSfu = saved.cfSfu;
+    if (!cfTurn && saved.cfTurn?.id && saved.cfTurn?.secret) cfTurn = saved.cfTurn;
+  } catch {}
+}
+function saveSetupToDisk() {
+  try {
+    mkdirSync(path.dirname(setupFile), { recursive: true });
+    writeFileSync(setupFile, JSON.stringify({ hostPin, agora: keys, cfSfu, cfTurn }, null, 2));
+  } catch {}
+}
+if (!process.env.AGORA_APP_ID && !process.env.HOST_PIN) loadSavedSetup();
+const roomWsClients = new Set();
 let nextDefaultMember = 1;
 let publicOrigin = '';
 let tunnelState = '尚未开启';
@@ -267,6 +290,10 @@ async function route(owner, req, res) {
       const mime = p.endsWith('.webp') ? 'image/webp' : (p.endsWith('.jpg') ? 'image/jpeg' : 'image/png');
       if (existsSync(target)) return sendFile(res, ['public/' + p.slice(1), mime]);
     }
+    if (req.method === 'GET' && /^\/stickers\/[a-z0-9_-]+\.svg$/.test(p)) {
+      const target = path.join(base, 'public', p.slice(1));
+      if (existsSync(target)) return sendFile(res, ['public/' + p.slice(1), 'image/svg+xml']);
+    }
     if (req.method === 'GET' && p.startsWith('/api/file/')) {
       const fileId = p.slice('/api/file/'.length);
       const token = url.searchParams.get('token') || req.headers.authorization?.replace(/^Bearer /, '');
@@ -287,8 +314,8 @@ async function route(owner, req, res) {
       return json(res, {
         hasHostPin: Boolean(hostPin),
         hostPinSource: hostPin ? (process.env.HOST_PIN ? 'env' : 'config') : 'none',
-        cfSfu: false,
-        cfTurn: false,
+        cfSfu: Boolean(cfSfu),
+        cfTurn: Boolean(cfTurn),
         agora: Boolean(keys),
       });
     }
@@ -321,6 +348,20 @@ async function route(owner, req, res) {
           if (nextPin.length < 4) fail(400, '建房密码至少需要 4 位字符', 'BAD_JSON');
           hostPin = nextPin;
         }
+        if (data.clearCfSfu) cfSfu = null;
+        else if (data.cfSfuAppId || data.cfSfuAppSecret) {
+          const sid = String(data.cfSfuAppId || '').trim();
+          const ssec = String(data.cfSfuAppSecret || '').trim();
+          if (!sid || !ssec) fail(400, '请同时填写 Cloudflare SFU App ID 与 Secret', 'BAD_JSON');
+          cfSfu = { id: sid, secret: ssec };
+        }
+        if (data.clearCfTurn) cfTurn = null;
+        else if (data.cfTurnKeyId || data.cfTurnKeySecret) {
+          const tid = String(data.cfTurnKeyId || '').trim();
+          const tsec = String(data.cfTurnKeySecret || '').trim();
+          if (!tid || !tsec) fail(400, '请同时填写 Cloudflare TURN Key ID 与 API Token', 'BAD_JSON');
+          cfTurn = { id: tid, secret: tsec };
+        }
         if (data.clearAgora) keys = null;
         else if (data.agoraAppId || data.agoraAppCert) {
           const aid = String(data.agoraAppId || '').trim();
@@ -328,26 +369,29 @@ async function route(owner, req, res) {
           if (!validKeys(aid, acert)) fail(400, 'App ID 和 App Certificate 各需 32 位十六进制字符', 'INVALID_KEYS');
           keys = { id: aid, cert: acert };
         }
+        saveSetupToDisk();
         return json(res, {
           ok: true,
           hasHostPin: Boolean(hostPin),
           hostPinSource: hostPin ? (process.env.HOST_PIN ? 'env' : 'config') : 'none',
-          cfSfu: false,
-          cfTurn: false,
+          cfSfu: Boolean(cfSfu),
+          cfTurn: Boolean(cfTurn),
           agora: Boolean(keys),
         });
       }
       if (p === '/api/create') {
         if (!hostPin) fail(503, '尚未设置建房密码，请先前往 /setup.html 完成初始化', 'SETUP_REQUIRED');
         if (String(data.pin || '').trim() !== hostPin) fail(403, '建房密码错误', 'INVALID_PIN');
-        if (!keys && (data.appId || data.appCert)) {
-          if (!validKeys(data.appId, data.appCert)) fail(400, 'App ID 和 App Certificate 各需 32 位十六进制字符', 'INVALID_KEYS');
-          keys = { id: data.appId.trim(), cert: data.appCert.trim() };
+        const engine = ['cf', 'p2p', 'agora'].includes(data.engine) ? data.engine : 'cf';
+        if (engine === 'agora') {
+          if (!keys && (data.appId || data.appCert)) {
+            if (!validKeys(data.appId, data.appCert)) fail(400, 'App ID 和 App Certificate 各需 32 位十六进制字符', 'INVALID_KEYS');
+            keys = { id: data.appId.trim(), cert: data.appCert.trim() };
+          }
+          if (!keys) fail(503, '服务端尚未配置声网凭据', 'NOT_CONFIGURED');
         }
-        if (!keys) fail(503, '服务端尚未配置声网凭据', 'NOT_CONFIGURED');
         const nickname = sanitizeNickname(data.nickname);
         if (!nickname) fail(400, '请先填写房间昵称', 'NICKNAME_REQUIRED');
-        const engine = ['cf', 'p2p', 'agora'].includes(data.engine) ? data.engine : 'agora';
         const customAv = sanitizeAvatar(data.avatar);
         const isCustom = customAv.startsWith('data:image/');
         const avatarBg = isCustom ? sanitizeAvatarBg(data.avatarBg) : '';
@@ -365,6 +409,7 @@ async function route(owner, req, res) {
         const member = rm.nextMember++;
         const id = randomBytes(24).toString('base64url');
         sessions.set(id, { member, nickname, avatar, avatarBg, roomCode: code, channel: rm.channel, seen: Date.now(), lastSample: 0 });
+        const ticket = engine === 'agora' ? ticketForChannel(rm.channel, member, false) : { uid: member * 2, token: '', appId: '', channel: rm.channel };
         return json(res, {
           session: id,
           member,
@@ -376,7 +421,7 @@ async function route(owner, req, res) {
           roomCode: code,
           members: activeMembers(rm.channel),
           profiles: activeProfiles(rm.channel),
-          ...ticketForChannel(rm.channel, member, false),
+          ...ticket,
         });
       }
       if (p === '/api/join') {
@@ -386,7 +431,8 @@ async function route(owner, req, res) {
         const rm = !isLegacy ? rooms.get(codeCandidate) : null;
         if (!isLegacy && !rm) fail(403, '邀请码无效或房间已过期', 'INVALID_INVITE');
         if (rm?.locked) fail(403, '房间已锁定，暂不接受新成员加入', 'ROOM_LOCKED');
-        if (!keys) fail(503, '服务端尚未配置声网凭据', 'NOT_CONFIGURED');
+        const engine = rm ? (['cf', 'p2p', 'agora'].includes(rm.engine) ? rm.engine : 'cf') : 'agora';
+        if (engine === 'agora' && !keys) fail(503, '服务端尚未配置声网凭据', 'NOT_CONFIGURED');
         const nickname = sanitizeNickname(data.nickname);
         if (!nickname) fail(400, '请先填写房间昵称', 'NICKNAME_REQUIRED');
         const customAv = sanitizeAvatar(data.avatar);
@@ -399,21 +445,22 @@ async function route(owner, req, res) {
         const id = randomBytes(24).toString('base64url');
         const roomCode = rm ? rm.code : '';
         sessions.set(id, { member, nickname, avatar, avatarBg, roomCode, channel: targetChannel, seen: Date.now(), lastSample: 0 });
+        const ticket = engine === 'agora' ? ticketForChannel(targetChannel, member, false) : { uid: member * 2, token: '', appId: '', channel: targetChannel };
         return json(res, {
           session: id,
           member,
           nickname,
           avatar,
           avatarBg,
-          engine: rm?.engine || 'agora',
+          engine,
           locked: Boolean(rm?.locked),
           roomCode,
           members: activeMembers(targetChannel),
           profiles: activeProfiles(targetChannel),
-          ...ticketForChannel(targetChannel, member, false),
+          ...ticket,
         });
       }
-      if (['/api/ticket', '/api/sample', '/api/leave', '/api/members', '/api/close', '/api/engine', '/api/lock', '/api/kick', '/api/chat/send', '/api/chat/history'].includes(p)) {
+      if (['/api/ticket', '/api/sample', '/api/leave', '/api/members', '/api/close', '/api/engine', '/api/lock', '/api/kick', '/api/chat/send', '/api/chat/history', '/api/rtc/ice', '/api/rtc/cf'].includes(p)) {
         const session = requireSession(req);
         if (session.roomCode && rooms.has(session.roomCode)) rooms.get(session.roomCode).seen = Date.now();
         if (p === '/api/engine') {
@@ -421,12 +468,14 @@ async function route(owner, req, res) {
           const nextEngine = ['cf', 'p2p', 'agora'].includes(data.engine) ? data.engine : '';
           if (!nextEngine) fail(400, '无效的线路类型', 'BAD_JSON');
           rooms.get(session.roomCode).engine = nextEngine;
+          broadcastWsRoom(session.channel, { type: 'engine-changed', engine: nextEngine });
           return json(res, { ok: true, engine: nextEngine });
         }
         if (p === '/api/lock') {
           if (session.member !== 1 || !session.roomCode || !rooms.has(session.roomCode)) fail(403, '仅房主可锁定或解锁房间', 'FORBIDDEN');
           const rm = rooms.get(session.roomCode);
           rm.locked = data.locked === undefined ? !rm.locked : Boolean(data.locked);
+          broadcastWsRoom(session.channel, { type: 'room-locked', locked: rm.locked });
           return json(res, { ok: true, locked: rm.locked });
         }
         if (p === '/api/kick') {
@@ -437,7 +486,54 @@ async function route(owner, req, res) {
           for (const [sid, s] of sessions) {
             if (s.roomCode === session.roomCode && s.member === targetMember) sessions.delete(sid);
           }
+          for (const c of [...roomWsClients]) {
+            if (c.channel === session.channel && c.uid === targetMember * 2) {
+              c.send({ type: 'kicked' });
+              c.close();
+            }
+          }
+          broadcastWsWatchers(session.channel);
+          broadcastWsPeers(session.channel);
           return json(res, { ok: true, member: targetMember });
+        }
+        if (p === '/api/rtc/ice') {
+          const fallback = { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] };
+          if (!cfTurn?.id || !cfTurn?.secret) return json(res, fallback);
+          try {
+            const resp = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${cfTurn.id}/credentials/generate-ice-servers`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${cfTurn.secret}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ttl: 86400 }),
+            });
+            if (resp.ok) {
+              const b = await resp.json();
+              if (b?.iceServers) {
+                return json(res, { iceServers: Array.isArray(b.iceServers) ? b.iceServers : [b.iceServers] });
+              }
+            }
+          } catch {}
+          return json(res, fallback);
+        }
+        if (p === '/api/rtc/cf') {
+          if (!cfSfu?.id || !cfSfu?.secret) fail(503, 'Cloudflare SFU 未配置', 'NOT_CONFIGURED');
+          const action = String(data.action || '');
+          const sid = String(data.sessionId || '');
+          const baseApi = `https://rtc.live.cloudflare.com/v1/apps/${cfSfu.id}`;
+          let endpoint = '';
+          let method = 'POST';
+          if (action === 'new-session') endpoint = `${baseApi}/sessions/new`;
+          else if (action === 'new-tracks' && sid) endpoint = `${baseApi}/sessions/${encodeURIComponent(sid)}/tracks/new`;
+          else if (action === 'renegotiate' && sid) { endpoint = `${baseApi}/sessions/${encodeURIComponent(sid)}/renegotiate`; method = 'PUT'; }
+          else if (action === 'close-tracks' && sid) { endpoint = `${baseApi}/sessions/${encodeURIComponent(sid)}/tracks/close`; method = 'PUT'; }
+          else fail(400, '无效的 SFU 操作', 'BAD_JSON');
+          const resp = await fetch(endpoint, {
+            method,
+            headers: { Authorization: `Bearer ${cfSfu.secret}`, 'Content-Type': 'application/json' },
+            body: data.payload ? JSON.stringify(data.payload) : undefined,
+          });
+          const bodyText = await resp.text();
+          res.writeHead(resp.status, { 'Content-Type': 'application/json; charset=utf-8' });
+          return res.end(bodyText);
         }
         if (p === '/api/ticket') return json(res, ticketForChannel(session.channel, session.member, data.screen === true));
         if (p === '/api/members') return json(res, { members: activeMembers(session.channel), profiles: activeProfiles(session.channel), locked: Boolean(rooms.get(session.roomCode)?.locked) });
@@ -473,6 +569,121 @@ async function route(owner, req, res) {
   }
   fail(404, '没有这个页面', 'NOT_FOUND');
 }
+function wsEncodeFrame(text) {
+  const payload = Buffer.from(text, 'utf8');
+  const len = payload.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.from([0x81, len]);
+  } else if (len < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x81; header[1] = 126; header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x81; header[1] = 127; header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payload]);
+}
+function broadcastWsRoom(channel, obj) {
+  const raw = JSON.stringify(obj);
+  for (const c of roomWsClients) if (c.channel === channel) c.sendRaw(raw);
+}
+function broadcastWsWatchers(channel) {
+  const watchers = {};
+  for (const c of roomWsClients) if (c.channel === channel && c.watching > 0) watchers[c.uid] = c.watching;
+  broadcastWsRoom(channel, { type: 'watchers', watchers });
+}
+function broadcastWsPeers(channel) {
+  const peers = [];
+  const seen = new Set();
+  for (const c of roomWsClients) {
+    if (c.channel === channel && c.rtcOnline && !seen.has(c.uid)) {
+      seen.add(c.uid);
+      peers.push({ uid: c.uid, cfSessionId: c.cfSessionId || '', tracks: c.tracks || {} });
+    }
+  }
+  broadcastWsRoom(channel, { type: 'rtc-peers', peers });
+}
+function attachWsUpgrade(server) {
+  server.on('upgrade', (req, socket) => {
+    const url = new URL(req.url, roomOrigin);
+    const token = url.searchParams.get('token') || '';
+    const session = sessions.get(token);
+    const key = req.headers['sec-websocket-key'];
+    if (url.pathname !== '/api/chat/ws' || !session || Date.now() - session.seen > retention || !key) {
+      socket.destroy(); return;
+    }
+    const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n'
+    );
+    const client = {
+      channel: session.channel,
+      uid: session.member * 2,
+      watching: 0,
+      rtcOnline: false,
+      cfSessionId: '',
+      tracks: {},
+      sendRaw(raw) { try { socket.write(wsEncodeFrame(raw)); } catch {} },
+      send(obj) { this.sendRaw(JSON.stringify(obj)); },
+      close() { try { socket.end(); } catch {} },
+    };
+    roomWsClients.add(client);
+    client.send({ type: 'history', messages: roomMessages.get(session.channel) || [] });
+    let buf = Buffer.alloc(0);
+    socket.on('data', chunk => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length >= 2) {
+        const opcode = buf[0] & 0x0f;
+        const masked = (buf[1] & 0x80) !== 0;
+        let len = buf[1] & 0x7f;
+        let off = 2;
+        if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
+        else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10; }
+        if (buf.length < off + (masked ? 4 : 0) + len) return;
+        const mask = masked ? buf.subarray(off, off + 4) : null;
+        off += masked ? 4 : 0;
+        const payload = Buffer.from(buf.subarray(off, off + len));
+        buf = buf.subarray(off + len);
+        if (mask) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
+        if (opcode === 8) { socket.end(); return; }
+        if (opcode === 9) { try { socket.write(Buffer.from([0x8a, 0])); } catch {} continue; }
+        if (opcode !== 1) continue;
+        let msg;
+        try { msg = JSON.parse(payload.toString('utf8')); } catch { continue; }
+        if (msg?.type === 'ping') { client.send({ type: 'pong' }); continue; }
+        if (msg?.type === 'watching') {
+          client.watching = Number(msg.targetUid) > 0 ? Number(msg.targetUid) : 0;
+          broadcastWsWatchers(client.channel);
+        } else if (msg?.type === 'rtc-join' || msg?.type === 'rtc-tracks') {
+          client.rtcOnline = true;
+          if (typeof msg.cfSessionId === 'string') client.cfSessionId = msg.cfSessionId.slice(0, 128);
+          client.tracks = msg.tracks && typeof msg.tracks === 'object' ? msg.tracks : {};
+          broadcastWsPeers(client.channel);
+        } else if (msg?.type === 'rtc-signal') {
+          const toUid = Number(msg.toUid);
+          if (!Number.isFinite(toUid) || !msg.signal) continue;
+          const out = JSON.stringify({ type: 'rtc-signal', fromUid: client.uid, signal: msg.signal });
+          for (const c of roomWsClients) if (c.channel === client.channel && c.uid === toUid) c.sendRaw(out);
+        } else if (msg?.type === 'send') {
+          const text = typeof msg.text === 'string' ? msg.text.trim().slice(0, 2000) : '';
+          if (text) {
+            const item = pushLocalMessage(session, text, null);
+            broadcastWsRoom(client.channel, { type: 'message', message: item });
+          }
+        }
+      }
+    });
+    const cleanup = () => {
+      if (!roomWsClients.delete(client)) return;
+      broadcastWsWatchers(client.channel);
+      if (client.rtcOnline) broadcastWsPeers(client.channel);
+    };
+    socket.on('close', cleanup);
+    socket.on('error', cleanup);
+  });
+}
+
 function listen(owner, port) {
   const server = http.createServer((req, res) => route(owner, req, res).catch(e => {
     if (!res.headersSent) {
@@ -480,10 +691,12 @@ function listen(owner, port) {
       json(res, { error: e.status ? e.message : '服务器连接异常', code }, e.status || 500);
     } else res.destroy();
   }));
+  if (!owner) attachWsUpgrade(server);
   return new Promise((ok, reject) => server.once('error', reject).listen(port, loopback, ok));
 }
 try {
   await Promise.all([listen(false, roomPort), listen(true, adminPort)]);
+  console.log('星语主页面 ' + roomOrigin);
   console.log('房主管理页 ' + ownerOrigin);
   if (process.argv.includes('--tunnel')) startTunnel();
 } catch (err) { console.error(err.message); process.exit(1); }
