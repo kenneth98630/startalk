@@ -3351,5 +3351,12 @@ fetch('/api/setup').then(r => r.ok ? r.json() : null).then(s => {
   if (!s) return;
   setupStatus = s;
   if (!s.cfSfu && !s.cfTurn && !s.agora && $('setupBanner')) $('setupBanner').hidden = false;
-  updateEngineSetupHint();
+  let hasSavedEngine = false;
+  try { hasSavedEngine = Boolean(localStorage.getItem(engineKey)); } catch {}
+  if (!hasSavedEngine && !s.cfSfu && selectedCreateEngine === 'cf') {
+    selectedCreateEngine = 'p2p';
+    renderCreateEnginePicker();
+  } else {
+    updateEngineSetupHint();
+  }
 }).catch(() => {});
