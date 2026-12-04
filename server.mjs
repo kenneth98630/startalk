@@ -215,18 +215,25 @@ setInterval(() => {
 
 function startTunnel() {
   if (tunnel || closing) return;
-  const binary = path.join(base, 'runtime', 'tunnel', 'cloudflared.exe');
-  if (!existsSync(binary)) { tunnelState = '未找到 cloudflared'; tunnelCode = 'missing'; return; }
+  const localBin = path.join(base, 'runtime', 'tunnel', 'cloudflared.exe');
+  const binary = existsSync(localBin) ? localBin : 'cloudflared';
   tunnelState = '正在连接公网入口';
   tunnelCode = 'connecting';
   const child = spawn(binary, ['tunnel', '--no-autoupdate', '--url', roomOrigin],
     { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   tunnel = child;
   let buffer = '';
+  let loggedUrl = false;
   const parse = data => {
     buffer = (buffer + data.toString()).slice(-6000);
     const url = buffer.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com(?=\s|\|)/i)?.[0];
-    if (url) publicOrigin = url;
+    if (url) {
+      publicOrigin = url;
+      if (!loggedUrl) {
+        loggedUrl = true;
+        console.log('公网临时链接 ' + publicOrigin);
+      }
+    }
     if (publicOrigin && /Registered tunnel connection/i.test(buffer)) {
       tunnelState = '公网入口已连接';
       tunnelCode = 'connected';
@@ -234,15 +241,21 @@ function startTunnel() {
   };
   child.stdout.on('data', parse);
   child.stderr.on('data', parse);
-  const stopped = () => {
+  const stopped = err => {
     if (tunnel !== child) return;
     tunnel = null;
     publicOrigin = '';
+    if (err?.code === 'ENOENT') {
+      tunnelState = '未找到 cloudflared（请运行 winget install Cloudflare.cloudflared）';
+      tunnelCode = 'missing';
+      console.log('提示：未检测到 cloudflared，仅本机可用；如需手机/公网访问请安装 cloudflared。');
+      return;
+    }
     tunnelState = '公网入口已停止，可重试';
     tunnelCode = 'stopped';
   };
   child.on('error', stopped);
-  child.on('close', stopped);
+  child.on('close', () => stopped());
 }
 
 async function route(owner, req, res) {
@@ -315,6 +328,8 @@ async function route(owner, req, res) {
         cfSfu: Boolean(cfSfu),
         cfTurn: Boolean(cfTurn),
         agora: Boolean(keys),
+        publicOrigin: publicOrigin || '',
+        tunnelCode,
       });
     }
     if (req.method === 'POST' && p === '/api/upload') {

@@ -2482,7 +2482,13 @@ if ($('copyLinkBtn')) {
   $('copyLinkBtn').onclick = async () => {
     const code = room?.roomCode;
     if (!code) return;
-    const baseOrigin = desktopApp?.webOrigin || location.origin;
+    let baseOrigin = desktopApp?.webOrigin || location.origin;
+    if (location.hostname === '127.0.0.1' || location.hostname === 'localhost') {
+      try {
+        const s = await fetch('/api/setup').then(r => r.ok ? r.json() : null);
+        if (s?.publicOrigin) baseOrigin = s.publicOrigin;
+      } catch {}
+    }
     const url = baseOrigin.replace(/\/$/, '') + '/#' + code;
     try { await navigator.clipboard.writeText(url); } catch {}
     $('roomInvite').open = false;
