@@ -149,8 +149,8 @@
 
         <div class="dc-lobby-form-col">
           <div class="setup-banner" id="setupBanner" hidden>
-            <span>尚未完成部署初始化（需先设置房主密码）</span>
-            <a class="button primary" href="/setup.html">前往设置向导 →</a>
+            <span>尚未配置 SFU / TURN / 声网线路凭据（当前仅本地 P2P 直连可用）</span>
+            <a class="button primary" href="/setup.html">配置线路凭据 →</a>
           </div>
           <div class="entry-tabs" id="entryTabs" role="tablist">
             <button class="entry-tab" id="modeJoinBtn" type="button" role="tab" aria-selected="true" data-i18n="tabJoin">加入房间</button>
@@ -177,16 +177,11 @@
               <input id="roomCode" class="nickname-input code-input" type="text" inputmode="numeric" maxlength="7" autocomplete="one-time-code" spellcheck="false" data-i18n-placeholder="roomCodePlaceholder" placeholder="6 位邀请码（如 582910）">
             </div>
 
-            <div class="entry-extra dc-lobby-field" id="pinFieldWrap" hidden>
-              <div class="pin-field-head">
-                <label class="dc-field-label" for="hostPin" data-i18n="hostPinLabel">建房密码</label>
-                <a class="pin-setup-link" href="/setup.html">修改密码 / 线路配置 →</a>
-              </div>
-              <input id="hostPin" class="nickname-input code-input" type="password" inputmode="numeric" maxlength="32" autocomplete="off" data-i18n-placeholder="hostPinPlaceholder" placeholder="输入建房密码">
-            </div>
-
             <div class="entry-extra dc-lobby-field" id="engineFieldWrap" hidden>
-              <span class="dc-field-label" data-i18n="engineLabel">通话与直播线路（房主随时可切换）</span>
+              <div class="pin-field-head">
+                <span class="dc-field-label" data-i18n="engineLabel">通话与直播线路（房主随时可切换）</span>
+                <a class="pin-setup-link" href="/setup.html">线路凭据配置 →</a>
+              </div>
               <div class="engine-picker" id="createEnginePicker" role="radiogroup" data-i18n-aria="engineLabel" aria-label="通话与直播线路">
                 <button class="engine-opt" type="button" role="radio" data-engine="cf" aria-checked="true">
                   <span class="engine-opt-title" data-i18n="engineCfTitle">Cloudflare SFU</span>
@@ -198,6 +193,7 @@
                   <span class="engine-opt-title" data-i18n="engineAgoraTitle">声网高稳专线</span>
                 </button>
               </div>
+              <p class="engine-setup-hint" id="engineSetupHint" hidden></p>
             </div>
 
             <div class="entry-extra dc-lobby-field" id="cloudKeysWrap" hidden>
@@ -515,8 +511,8 @@
             </div>
             <div class="settings-setup-row">
               <div>
-                <strong>服务端与线路凭据</strong>
-                <p class="muted">修改建房密码，或配置 Cloudflare SFU / TURN / 声网密钥</p>
+                <strong>服务端线路凭据</strong>
+                <p class="muted">配置 Cloudflare SFU / TURN 或声网密钥</p>
               </div>
               <a class="button" href="/setup.html">打开设置向导 →</a>
             </div>

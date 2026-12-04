@@ -312,8 +312,6 @@ async function route(owner, req, res) {
     }
     if (req.method === 'GET' && p === '/api/setup') {
       return json(res, {
-        hasHostPin: Boolean(hostPin),
-        hostPinSource: hostPin ? (process.env.HOST_PIN ? 'env' : 'config') : 'none',
         cfSfu: Boolean(cfSfu),
         cfTurn: Boolean(cfTurn),
         agora: Boolean(keys),
@@ -341,13 +339,6 @@ async function route(owner, req, res) {
     if (req.method === 'POST') {
       const data = await body(req);
       if (p === '/api/setup') {
-        if (hostPin && String(data.currentPin || '').trim() !== hostPin) fail(403, '当前建房密码错误', 'INVALID_PIN');
-        const nextPin = String(data.newPin || '').trim();
-        if (!hostPin && nextPin.length < 4) fail(400, '首次设置请填写至少 4 位数的建房密码', 'BAD_JSON');
-        if (nextPin) {
-          if (nextPin.length < 4) fail(400, '建房密码至少需要 4 位字符', 'BAD_JSON');
-          hostPin = nextPin;
-        }
         if (data.clearCfSfu) cfSfu = null;
         else if (data.cfSfuAppId || data.cfSfuAppSecret) {
           const sid = String(data.cfSfuAppId || '').trim();
@@ -372,16 +363,12 @@ async function route(owner, req, res) {
         saveSetupToDisk();
         return json(res, {
           ok: true,
-          hasHostPin: Boolean(hostPin),
-          hostPinSource: hostPin ? (process.env.HOST_PIN ? 'env' : 'config') : 'none',
           cfSfu: Boolean(cfSfu),
           cfTurn: Boolean(cfTurn),
           agora: Boolean(keys),
         });
       }
       if (p === '/api/create') {
-        if (!hostPin) fail(503, '尚未设置建房密码，请先前往 /setup.html 完成初始化', 'SETUP_REQUIRED');
-        if (String(data.pin || '').trim() !== hostPin) fail(403, '建房密码错误', 'INVALID_PIN');
         const engine = ['cf', 'p2p', 'agora'].includes(data.engine) ? data.engine : 'cf';
         if (engine === 'agora') {
           if (!keys && (data.appId || data.appCert)) {

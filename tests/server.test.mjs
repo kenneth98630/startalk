@@ -72,11 +72,8 @@ test('private invitations, local-only configuration, two publishers and receiver
   assert.match(report, /1280,720,29/);
   assert.equal((await fetch(service + '/manage/report.csv')).status, 404);
 
-  // Test 6-digit room creation with Host PIN and joining via 6-digit room code
-  const badPin = await post(service + '/api/create', { pin: '000000', nickname: 'Host' });
-  assert.equal(badPin.status, 403);
-  assert.equal((await badPin.json()).code, 'INVALID_PIN');
-  const created = await (await post(service + '/api/create', { pin: 'test-pin-123', nickname: 'HK-App', engine: 'agora' })).json();
+  // Test 6-digit room creation and joining via 6-digit room code
+  const created = await (await post(service + '/api/create', { nickname: 'HK-App', engine: 'agora' })).json();
   assert.match(created.roomCode, /^\d{6}$/);
   assert.match(created.token, /^007/);
   const joined6 = await (await post(service + '/api/join', { invite: created.roomCode, nickname: 'SZ-iOS' })).json();

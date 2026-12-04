@@ -101,42 +101,24 @@
       <div class="brand">
         <img src="/gem.svg" alt="">
         <div>
-          <h1>StarTalk · 星语初始化向导 (Setup)</h1>
-          <p>在这里一次配置房主密码与通话引擎凭据，无需手动编辑代码。</p>
+          <h1>StarTalk · 星语线路凭据设置 (Setup)</h1>
+          <p>在这里配置 Cloudflare SFU、TURN 与声网凭据，无需手动编辑代码。</p>
         </div>
       </div>
       <a class="btn" href="/">← 返回大厅</a>
     </header>
 
     <section class="steps-bar" aria-label="快速上手步骤">
-      <div class="step-chip"><strong>① 设置建房密码</strong>只有房主需要密码开房</div>
-      <div class="step-chip"><strong>② 填 SFU 与 TURN</strong>在 Cloudflare 免费申请</div>
-      <div class="step-chip"><strong>③ 点击保存生效</strong>直接存入云端数据库</div>
-      <div class="step-chip"><strong>④ 返回大厅建房</strong>复制邀请链接给朋友</div>
+      <div class="step-chip"><strong>① 填 SFU 与 TURN</strong>在 Cloudflare 免费申请</div>
+      <div class="step-chip"><strong>② 点击保存生效</strong>直接存入云端数据库</div>
+      <div class="step-chip"><strong>③ 返回大厅建房</strong>无需密码即可直接开房</div>
+      <div class="step-chip"><strong>④ 分享邀请链接</strong>发给朋友点开直接进房</div>
     </section>
 
     <form id="setupForm" class="wrap">
       <section class="card">
         <div class="card-head">
-          <h2>1. 房主建房密码 (Host PIN · <span class="tag-req">必设</span>)</h2>
-          <span class="badge" id="pinBadge">检查中…</span>
-        </div>
-        <p class="desc">只有知道此密码的人可以新建房间或修改本页设置；普通朋友只需 6 位房间邀请码即可进房。</p>
-        <div class="grid2">
-          <label id="curPinWrap" hidden>
-            当前建房密码 (Current PIN)
-            <input id="currentPin" type="password" autocomplete="current-password" placeholder="修改设置时需验证当前密码">
-          </label>
-          <label>
-            <span id="newPinLabel">设置新的建房密码 (至少 4 位)</span>
-            <input id="newPin" type="password" autocomplete="new-password" placeholder="例如：884820">
-          </label>
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-head">
-          <h2>2. Cloudflare SFU（<span class="tag-rec">强烈推荐</span> · 1000 GB/月免费）</h2>
+          <h2>1. Cloudflare SFU（<span class="tag-rec">强烈推荐</span> · 1000 GB/月免费）</h2>
           <span class="badge" id="sfuBadge">检查中…</span>
         </div>
         <p class="desc">开播端只需上传 1 份画面即可让多人同时流畅观看，适合 3 人以上或高画质直播。</p>
@@ -157,7 +139,7 @@
 
       <section class="card">
         <div class="card-head">
-          <h2>3. Cloudflare TURN（<span class="tag-rec">推荐</span> · P2P 穿透中继）</h2>
+          <h2>2. Cloudflare TURN（<span class="tag-rec">推荐</span> · P2P 穿透中继）</h2>
           <span class="badge" id="turnBadge">检查中…</span>
         </div>
         <p class="desc">用于 WebRTC P2P 直连线路在跨网、手机 4G/5G 或对称型 NAT 环境下兜底中继。</p>
@@ -178,7 +160,7 @@
 
       <section class="card">
         <div class="card-head">
-          <h2>4. Agora 声网高稳专线（<span class="tag-opt">完全可选</span> · 可先留空）</h2>
+          <h2>3. Agora 声网高稳专线（<span class="tag-opt">完全可选</span> · 可先留空）</h2>
           <span class="badge" id="agoraBadge">检查中…</span>
         </div>
         <p class="desc">若部分成员所在网络直连海外波动较大，可额外填入声网凭据作为高稳备用线路。</p>
@@ -206,7 +188,6 @@
 
   <script>
     const $ = id => document.getElementById(id);
-    let hasPin = false;
 
     function setBadge(el, ok, yesText, noText) {
       el.textContent = ok ? yesText : noText;
@@ -217,10 +198,6 @@
       try {
         const res = await fetch('/api/setup');
         const data = await res.json();
-        hasPin = Boolean(data.hasHostPin);
-        $('curPinWrap').hidden = !hasPin;
-        $('newPinLabel').textContent = hasPin ? '修改建房密码（不改请留空）' : '设置建房密码（必填，至少 4 位）';
-        setBadge($('pinBadge'), hasPin, data.hostPinSource === 'env' ? '已设置 (环境变量)' : '已设置', '尚未设置');
         setBadge($('sfuBadge'), data.cfSfu, '已配置', '未配置');
         setBadge($('turnBadge'), data.cfTurn, '已配置', '仅 STUN');
         setBadge($('agoraBadge'), data.agora, '已配置', '未配置');
@@ -236,8 +213,6 @@
       msg.className = 'status-msg';
       msg.textContent = '正在保存…';
       const payload = {
-        currentPin: $('currentPin').value.trim(),
-        newPin: $('newPin').value.trim(),
         cfSfuAppId: $('cfSfuAppId').value.trim(),
         cfSfuAppSecret: $('cfSfuAppSecret').value.trim(),
         cfTurnKeyId: $('cfTurnKeyId').value.trim(),
@@ -253,12 +228,10 @@
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || '保存失败');
-        $('currentPin').value = '';
-        $('newPin').value = '';
         $('cfSfuAppSecret').value = '';
         $('cfTurnKeySecret').value = '';
         $('agoraAppCert').value = '';
-        msg.textContent = '保存成功！现在可以返回大厅建房使用 ✦';
+        msg.textContent = '保存成功！现在可以返回大厅直接建房使用 ✦';
         msg.className = 'status-msg ok';
         await loadStatus();
       } catch (err) {

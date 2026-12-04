@@ -3521,6 +3521,17 @@ body[data-has-stream="false"] .dc-dock-right {
 .settings-setup-row p { margin: 2px 0 0; font-size: .78rem; }
 .settings-setup-row .button { text-decoration: none; white-space: nowrap; }
 
+.engine-setup-hint {
+  margin: 6px 0 0;
+  font-size: .75rem;
+  color: #fde68a;
+  line-height: 1.45;
+}
+.engine-setup-hint a {
+  color: #a78bfa;
+  font-weight: 600;
+  text-decoration: underline;
+}
 .setup-banner {
   display: flex;
   align-items: center;

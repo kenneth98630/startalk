@@ -376,8 +376,7 @@ function currentJoinInvite() {
 function canSubmitEntry() {
   if (busy || !window.isSecureContext || !trimmedNickname()) return false;
   if (entryMode === 'create') {
-    if (selectedCreateEngine === 'agora' && !sdk) return false;
-    return Boolean(hostPinInput?.value.trim());
+    return !(selectedCreateEngine === 'agora' && !sdk);
   }
   return Boolean(currentJoinInvite());
 }
@@ -407,6 +406,24 @@ function engineFullLabel(eng) {
   return t('engineCfTitle');
 }
 
+let setupStatus = null;
+function updateEngineSetupHint() {
+  const hint = $('engineSetupHint');
+  if (!hint || !setupStatus) return;
+  if (selectedCreateEngine === 'cf' && !setupStatus.cfSfu) {
+    hint.innerHTML = '尚未配置 Cloudflare SFU 密钥（无法建立 SFU 房间），<a href="/setup.html">点此前往 /setup.html 填写 →</a>';
+    hint.hidden = false;
+  } else if (selectedCreateEngine === 'p2p' && !setupStatus.cfTurn) {
+    hint.innerHTML = '未配置 Cloudflare TURN（仅限同局域网直连，跨网/手机建议 <a href="/setup.html">前往填写 TURN →</a>）';
+    hint.hidden = false;
+  } else if (selectedCreateEngine === 'agora' && !setupStatus.agora) {
+    hint.innerHTML = '尚未配置声网密钥，<a href="/setup.html">点此前往 /setup.html 填写 →</a>（也可在建房时填入）';
+    hint.hidden = false;
+  } else {
+    hint.hidden = true;
+  }
+}
+
 function renderCreateEnginePicker() {
   const picker = $('createEnginePicker');
   if (!picker) return;
@@ -414,6 +431,7 @@ function renderCreateEnginePicker() {
     const active = btn.dataset.engine === selectedCreateEngine;
     btn.setAttribute('aria-checked', String(active));
   }
+  updateEngineSetupHint();
 }
 
 if ($('createEnginePicker')) {
@@ -1732,12 +1750,6 @@ async function join() {
   }
   const isCreating = entryMode === 'create' && !legacyInvite;
   const targetInvite = currentJoinInvite();
-  const pin = hostPinInput?.value.trim() || '';
-  if (isCreating && !pin) {
-    noteKey('hostPinRequired');
-    hostPinInput?.focus();
-    return;
-  }
   if (!isCreating && !targetInvite) {
     noteKey('roomCodeRequired');
     roomCodeInput?.focus();
@@ -1749,7 +1761,7 @@ async function join() {
   try {
     let res;
     if (isCreating) {
-      const payload = { pin, nickname, avatar: selectedAvatar, avatarBg: selectedAvatarBg, engine: selectedCreateEngine };
+      const payload = { nickname, avatar: selectedAvatar, avatarBg: selectedAvatarBg, engine: selectedCreateEngine };
       const cloudWrap = $('cloudKeysWrap');
       if (cloudWrap && !cloudWrap.hidden) {
         const appId = $('cloudAppId')?.value.trim();
@@ -1771,9 +1783,6 @@ async function join() {
       if ($('cloudAppCert')) $('cloudAppCert').value = '';
     } else {
       res = await api('join', { invite: targetInvite, nickname, avatar: selectedAvatar, avatarBg: selectedAvatarBg });
-    }
-    if (isCreating) {
-      try { localStorage.setItem(hostPinKey, pin); } catch {}
     }
     if (res.roomCode) {
       try { sessionStorage.setItem('tide-invite', res.roomCode); } catch {}
@@ -3339,5 +3348,8 @@ if (!sdk) noteKey('noteNoSdk');
 else if (!window.isSecureContext) noteKey('noteNeedHttps');
 refreshLanguageUI();
 fetch('/api/setup').then(r => r.ok ? r.json() : null).then(s => {
-  if (s && !s.hasHostPin && $('setupBanner')) $('setupBanner').hidden = false;
+  if (!s) return;
+  setupStatus = s;
+  if (!s.cfSfu && !s.cfTurn && !s.agora && $('setupBanner')) $('setupBanner').hidden = false;
+  updateEngineSetupHint();
 }).catch(() => {});

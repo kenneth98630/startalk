@@ -142,8 +142,12 @@ export class RoomHub extends DurableObject {
     this.sql.exec('INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)', key, value);
   }
 
-  resolveHostPin() {
-    return String(this.env.HOST_PIN || '').trim() || this.getConfig('host_pin');
+  setupStatus() {
+    return {
+      cfSfu: Boolean(this.resolveCfSfu()),
+      cfTurn: Boolean(this.resolveCfTurn()),
+      agora: Boolean(this.resolveKeys()),
+    };
   }
 
   resolveCfSfu() {
@@ -156,17 +160,6 @@ export class RoomHub extends DurableObject {
     const id = this.getConfig('cf_turn_id') || this.env.CF_TURN_KEY_ID || '';
     const secret = this.getConfig('cf_turn_secret') || this.env.CF_TURN_KEY_SECRET || '';
     return id && secret ? { id, secret } : null;
-  }
-
-  setupStatus() {
-    const pin = this.resolveHostPin();
-    return {
-      hasHostPin: Boolean(pin),
-      hostPinSource: this.getConfig('host_pin') ? 'config' : (this.env.HOST_PIN ? 'env' : 'none'),
-      cfSfu: Boolean(this.resolveCfSfu()),
-      cfTurn: Boolean(this.resolveCfTurn()),
-      agora: Boolean(this.resolveKeys()),
-    };
   }
 
   resolveKeys() {
@@ -545,20 +538,7 @@ export class RoomHub extends DurableObject {
       return jsonResponse({ error: '请求格式错误', code: 'BAD_JSON' }, 400);
     }
 
-    const hostPin = this.resolveHostPin();
-
     if (p === '/api/setup') {
-      if (hostPin && String(data.currentPin || '').trim() !== hostPin) {
-        return jsonResponse({ error: '当前建房密码错误', code: 'INVALID_PIN' }, 403);
-      }
-      const nextPin = String(data.newPin || '').trim();
-      if (!hostPin && nextPin.length < 4) {
-        return jsonResponse({ error: '首次设置请填写至少 4 位数的建房密码', code: 'BAD_JSON' }, 400);
-      }
-      if (nextPin) {
-        if (nextPin.length < 4) return jsonResponse({ error: '建房密码至少需要 4 位字符', code: 'BAD_JSON' }, 400);
-        this.setConfig('host_pin', nextPin);
-      }
       if (data.clearCfSfu) {
         this.setConfig('cf_sfu_id', '');
         this.setConfig('cf_sfu_secret', '');
@@ -595,12 +575,6 @@ export class RoomHub extends DurableObject {
     }
 
     if (p === '/api/create') {
-      if (!hostPin) {
-        return jsonResponse({ error: '尚未设置建房密码，请先前往 /setup.html 完成初始化', code: 'SETUP_REQUIRED' }, 503);
-      }
-      if (String(data.pin || '').trim() !== hostPin) {
-        return jsonResponse({ error: '建房密码错误', code: 'INVALID_PIN' }, 403);
-      }
       const engine = ['cf', 'p2p', 'agora'].includes(data.engine) ? data.engine : 'cf';
       let keys = this.resolveKeys();
       if (engine === 'agora') {

@@ -47,24 +47,21 @@ npx wrangler deploy
 
 ---
 
-### 第 2 步：打开网页完成初始化设置（`/setup.html`）
+### 第 2 步：配置通话线路凭据（`/setup.html`，可选但强烈推荐）
 
-用浏览器打开刚刚拿到的网址（例如 `https://startalk.你的名字.workers.dev/setup.html`，或直接打开首页点击顶部的黄色 **「前往设置向导」** 按钮）：
+部署好之后，**直接打开首页就能输入昵称免密码建房**（无需建房密码！）。如需启用 Cloudflare SFU 与 TURN 穿透，请打开 `https://你的网址/setup.html`（或点击创建房间界面里的 **「线路凭据配置 →」**）：
 
-1. **设置房主建房密码（必填）**：
-   - 自己想一个至少 4 位的密码（例如 `884820`）。
-   - **只有知道这个密码的人可以新建房间**；普通朋友进房只需要你发给他的 6 位邀请码，不需要这个密码。
-2. **填写 Cloudflare SFU 凭据（强烈推荐，免费 1000 GB/月）**：
+1. **填写 Cloudflare SFU 凭据（强烈推荐，免费 1000 GB/月）**：
    - 登录 [Cloudflare Dashboard](https://dash.cloudflare.com) → 左侧菜单 **Realtime** → **Calls** → 点击 **Create** 创建一个 App。
-   - 把页面上的 `App ID` 和 `App Secret` 复制粘贴到向导第 2 栏。
-3. **填写 Cloudflare TURN 凭据（推荐，让 P2P 在手机/跨网下也能连上）**：
+   - 把页面上的 `App ID` 和 `App Secret` 复制粘贴到向导第 1 栏。
+2. **填写 Cloudflare TURN 凭据（推荐，让 P2P 在手机/跨网下也能连上）**：
    - 同一个左侧菜单 **Realtime** → **TURN** → 点击 **Create** 创建一个 Key。
-   - 把 `TURN Key ID` 和 `API Token` 复制粘贴到向导第 3 栏。
-4. **填写 Agora 声网凭据（完全可选，不填也能用）**：
-   - 如果需要声网线路，去 [Agora Console](https://console.agora.io) 创建项目并开启 App Certificate，把 32 位 `App ID` 与 `App Certificate` 填入第 4 栏；不需要就留空。
-5. 点击底部的 **「保存设置并生效」**，看到绿色成功提示后点击右上角 **「← 返回大厅」**。
+   - 把 `TURN Key ID` 和 `API Token` 复制粘贴到向导第 2 栏。
+3. **填写 Agora 声网凭据（完全可选，不填也能用）**：
+   - 如果需要声网线路，去 [Agora Console](https://console.agora.io) 创建项目并开启 App Certificate，把 32 位 `App ID` 与 `App Certificate` 填入第 3 栏；不需要就留空。
+4. 点击底部的 **「保存设置并生效」**，看到绿色成功提示后点击右上角 **「← 返回大厅」**。
 
-> 💡 **提示**：如果你更习惯命令行，也可以用 `npx wrangler secret put HOST_PIN` 等命令设置环境变量，网页向导和环境变量都支持。
+> 💡 **提示**：如果你更习惯命令行，也可以用 `npx wrangler secret put CF_SFU_APP_ID` 等命令设置环境变量。
 
 ---
 
@@ -72,7 +69,7 @@ npx wrangler deploy
 
 1. **房主开房**：
    - 在大厅上方切换到 **「创建房间」**。
-   - 填好你的昵称、选择头像、输入你刚才设置的**建房密码**、选择默认线路（推荐 `Cloudflare SFU`），点击 **「建立并进房」**。
+   - 填好你的昵称、选择头像、选择默认线路（推荐 `Cloudflare SFU` 或 `WebRTC P2P 直连`），直接点击 **「建立并进房」**！
 2. **邀请朋友**：
    - 进房后点击右上角 `#123456` 邀请码徽章，点 **「复制网页链接」** 发给朋友。
    - 朋友点开链接**无需输入任何密码**，填个昵称就能直接进房语音和看你直播！
@@ -87,14 +84,6 @@ npx wrangler deploy
   A：请检查 `/setup.html` 第 3 栏的 **Cloudflare TURN** 是否已配置（仅靠 STUN 在不同运营商或手机移动网络下无法穿透 NAT）。
 - **Q：怎么绑定自己的独立域名？**  
   A：不需要修改代码！直接打开 Cloudflare Dashboard → **Workers & Pages** → 找到 `startalk` → **Settings → Domains & Routes → Add → Custom Domain** 输入你的域名即可。
-- **Q：忘记自己设置的建房密码了怎么办？**  
-  A：在项目目录终端执行 `npx wrangler secret put HOST_PIN` 设置一个新密码，或者重新绑定环境变量覆盖。
-- **Q：怎么在本地电脑测试运行？**  
-  ```bash
-  npm install
-  npm start
-  # 然后打开 http://127.0.0.1:8790/setup.html 初始化
-  ```
 - **Q：如何运行单元测试？**  
   ```bash
   npm test
