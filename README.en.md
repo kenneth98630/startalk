@@ -13,9 +13,12 @@
   - **Cloudflare SFU (`cf`, recommended)**: Free **1,000 GB/month** tier; publisher uploads once regardless of viewer count.
   - **WebRTC P2P + TURN (`p2p`)**: Ultra-low latency direct mesh for 2–4 people, with Cloudflare TURN fallback for mobile/cross-NAT networks.
   - **Agora RTC (`agora`, optional)**: Free **10,000 minutes/month** regional edge fallback for challenging networks.
-- **Host Room Controls**: 6-digit invite codes, one-click direct invite links, **Lock/Unlock Room**, **Kick Member**, and **Close Room**.
-- **Viewer Experience**: 480p–1080p60 presets, **cursor-centered mouse wheel zoom** (1x–4x with drag-to-pan), Fit/Fill toggle, and **1-click screenshot to clipboard**.
-- **Real-Time Chat**: WebSocket text chat, `@mention` autocomplete, 12 built-in vector stickers, drag-and-drop / paste image & file sharing (up to 10 MB), and full-screen image lightbox.
+- **Remote Control**: Viewers can request remote control of the host's screen (with explicit host approval), supporting mouse/keyboard input, IME text input, and mobile quick-key controls. Hosts can instantly abort anytime with `Ctrl+Alt+Backspace`.
+- **WASAPI Per-Window Audio Isolation (Windows Desktop)**: Capture audio from **only the shared game or application window** (isolating voice chat and other apps), complete with stream audio gain control.
+- **Live Laser Pen & Named Danmaku Overlay**: Viewers can draw multi-color laser pointer annotations on the stream (right-click / long-press to switch colors) and send named floating danmaku—optionally rendered as a click-through overlay directly on the host's desktop.
+- **Anti-Cheat Safe Mode**: Automatically detects active anti-cheat games and pauses remote control, click-through desktop overlays, and per-process audio hooks so gaming stays safe; automatically resumes once the game closes.
+- **Viewer & Voice Controls**: 480p–1080p60 presets, **Picture-in-Picture (PiP)**, **cursor-centered mouse wheel zoom** (1x–4x with drag-to-pan), Fit/Fill toggle, **1-click screenshot to clipboard**, and **Global Mic Toggle Hotkey**.
+- **Host Controls & Real-Time Chat**: 6-digit invite codes, one-click direct invite links, **Lock/Unlock Room**, **Kick Member**, and **Close Room**; WebSocket text chat with `@mention` autocomplete, 12 built-in vector stickers, drag-and-drop / paste image & file sharing (up to 10 MB), and full-screen image lightbox.
 - **Built-in Visual Setup Wizard (`/setup.html`)**: Configure Cloudflare SFU, TURN, and Agora credentials directly in your browser—no manual secret commands needed.
 
 ---
