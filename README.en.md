@@ -1,4 +1,4 @@
-<p align="right"><a href="./README.md">简体中文</a> | <strong>English</strong></p>
+<p align="right"><a href="./README.md">繁體中文</a> | <a href="./README.zh-CN.md">简体中文</a> | <strong>English</strong></p>
 
 # StarTalk (星语) — Private Voice, 1080p60 Screen Share & Real-Time Chat Room
 

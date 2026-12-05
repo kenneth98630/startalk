@@ -1,144 +1,114 @@
-<p align="right"><strong>简体中文</strong> | <a href="./README.en.md">English</a></p>
+<p align="right"><strong>繁體中文</strong> | <a href="./README.zh-CN.md">简体中文</a> | <a href="./README.en.md">English</a></p>
 
-# StarTalk (星语) — 私人语音、1080p60 屏幕直播与实时聊天室
+# StarTalk（星語）— 私人語音、1080p60 螢幕直播與即時聊天室
 
-> 基于 **Cloudflare Workers + Durable Objects** 的轻量级私人开黑/观影语音房。  
-> **不用买服务器、不用配数据库**，部署后直接在网页里点几下就能用，支持 **Cloudflare SFU / WebRTC P2P / Agora 声网** 三条线路在房间内不断房热切换。
-
----
-
-## 一、核心功能一览
-
-- **三条通话与直播线路（开房前可选，房内随时热切换）**：
-  - **Cloudflare SFU（默认推荐）**：每月免费 **1,000 GB** 流量，主播只上传 1 份画面即可让多人同时观看。
-  - **WebRTC P2P + TURN**：2~4 人直连超低延迟，跨网/手机网络自动走 TURN 中继。
-  - **Agora 声网（可选）**：每月免费 **10,000 分钟**，适合国内/跨区网络波动时做高稳备用。
-- **远程操控（Remote Control）**：观众可一键申请远程操控主播桌面，经主播同意后支持鼠标/键盘操作、中文输入与手机端快捷按键栏；主播可随时按 `Ctrl+Alt+Backspace` 紧急断开。
-- **WASAPI 独立窗口收音（Windows 桌面端）**：共享游戏或应用窗口时，支持**仅采集该窗口进程声音（彻底隔离语音频道与其他软件声音）**，并附带直播发送音量增益调节。
-- **实时激光笔标注 & 桌面飘屏弹幕**：观众可在直播画面上使用多色激光笔圈画指路（右键/长按换色），聊天消息支持带昵称的飘屏弹幕，且可同步透明穿透叠加到主播桌面。
-- **反作弊安全保护（Anti-Cheat Safe Mode）**：自动检测常见反作弊游戏进程，游戏运行期间自动暂停远程操控、桌面穿透画笔/弹幕与单窗口进程收音，保障游戏账号安全，退出游戏后自动恢复。
-- **观看端与语音体验**：480p ~ 1080p60 画质切换、**画中画小窗（PiP）**、**鼠标滚轮以指针为中心放大**（支持拖拽平移）、完整/铺满切换、**一键截图到剪贴板**、**全局麦克风开关快捷键**。
-- **房主管理与实时聊天**：6 位房间邀请码、一键复制直达链接、**锁定房间**、**请出成员**、**关闭房间**；聊天室支持 `@` 提及、12 款内置矢量贴图、拖拽/粘贴发图与文件（最大 10 MB）以及图片全屏灯箱预览。
-- **网页可视化设置向导（`/setup.html`）**：无需手动编辑配置文件或敲 secret 命令，直接在网页界面填入密钥即可生效。
+> 基於 **Cloudflare Workers + Durable Objects** 的輕量級私人開黑／觀影語音房。  
+> **不用買伺服器、不用架資料庫**，部署後直接在網頁點幾下就能使用，支援 **Cloudflare SFU / WebRTC P2P / Agora 聲網** 三條線路在房間內不斷房熱切換。
 
 ---
 
-## 二、保姆级部署教程（两种方式任选）
+## 一、核心功能一覽
 
-### 方案 A（推荐）：5 分钟部署到 Cloudflare Workers（24 小时永久公网，关电脑也能用）
-
-#### 准备条件
-1. 一个免费的 [Cloudflare 账号](https://dash.cloudflare.com/sign-up)。
-2. 电脑上已安装 [Node.js（建议 v20 及以上）](https://nodejs.org/)。
+- **三條通話與直播線路（開房前可選，房內隨時熱切換）**：
+  - **Cloudflare SFU（預設推薦）**：每月免費 **1,000 GB** 流量，主播只需上傳 1 份畫面即可讓多人同時觀看。
+  - **WebRTC P2P + TURN**：2~4 人直連超低延遲，跨網／手機網路自動走 TURN 中繼。
+  - **Agora 聲網（選用）**：每月免費 **10,000 分鐘**，適合跨區網路波動時作為高穩備用路線。
+- **遠端操控（Remote Control）**：觀眾可一鍵申請遠端操控主播桌面，經主播同意後支援滑鼠／鍵盤操作、中文輸入與手機端快捷按鍵列；主播隨時可按 `Ctrl+Alt+Backspace` 緊急斷開。
+- **WASAPI 獨立視窗收音（Windows 桌面版）**：分享遊戲或應用程式視窗時，支援**僅採集該視窗進程聲音（徹底隔離語音頻道與其他軟體聲音）**，並附帶直播發送音量增益調節。
+- **即時雷射筆標註 & 桌面飄屏彈幕**：觀眾可在直播畫面上使用多色雷射筆圈畫指路（右鍵／長按換色），聊天訊息支援帶暱稱的飄屏彈幕，並可同步透明穿透疊加到主播桌面。
+- **反作弊安全保護（Anti-Cheat Safe Mode）**：自動偵測常見反作弊遊戲進程，遊戲執行期間自動暫停遠端操控、桌面穿透畫筆／彈幕與單視窗進程收音，確保遊戲帳號安全，關閉遊戲後自動恢復。
+- **觀看端與語音體驗**：480p ~ 1080p60 畫質切換、**畫中畫小窗（PiP）**、**滑鼠滾輪以游標為中心放大**（支援拖曳平移）、完整／鋪滿切換、**一鍵截圖到剪貼簿**、**全域麥克風開關快捷鍵**。
+- **房主管理與即時聊天**：6 位數房間邀請碼、一鍵複製直達連結、**鎖定房間**、**請出成員**、**關閉房間**；聊天室支援 `@` 提及、12 款內建向量貼圖、拖曳／貼上傳圖與檔案（最大 10 MB）以及圖片全螢幕燈箱預覽。
+- **網頁視覺化設定精靈（`/setup.html`）**：不需手動編輯設定檔或輸入 secret 指令，直接在網頁介面填入憑證即可生效。
 
 ---
 
-### 第 1 步：下载并部署到 Cloudflare Workers
+## 二、保姆級部署教學（兩種方式任選）
 
-打开终端（Windows 用 PowerShell / CMD，Mac 用 Terminal），依次粘贴以下 4 行命令：
+### 方案 A（推薦）：5 分鐘部署到 Cloudflare Workers（24 小時永久公網，關電腦也能用）
 
+#### 事前準備
+1. 一個免費的 [Cloudflare 帳號](https://dash.cloudflare.com/sign-up)。
+2. 電腦已安裝 [Node.js（建議 v20 以上）](https://nodejs.org/)。
+
+#### 第 1 步：下載並部署到 Cloudflare Workers
+打開終端機（Windows 用 PowerShell / CMD，Mac 用 Terminal），依序貼上以下 4 行指令：
 ```bash
 git clone https://github.com/kenneth98630/startalk.git
 cd startalk
 npm install
 npx wrangler login
 ```
-> 执行 `npx wrangler login` 后会自动打开浏览器，点击 **Allow** 授权登录 Cloudflare 即可。
+> 執行 `npx wrangler login` 後會自動開啟瀏覽器，點擊 **Allow** 授權登入 Cloudflare 即可。
 
-授权完成后，执行部署命令：
+授權完成後，執行部署指令：
 ```bash
 npx wrangler deploy
 ```
-等待几秒后，终端最后会印出你的专属网址，例如：  
-`https://startalk.你的名字.workers.dev`（这就是你的星语网站地址！）。
+等待幾秒後，終端機最後會印出你的專屬網址，例如：  
+`https://startalk.你的名字.workers.dev`（這就是你的星語網站地址！）。
+
+#### 第 2 步：配置通話線路憑證（`/setup.html`，選填但強烈推薦）
+部署好之後，**直接打開首頁就能輸入暱稱免密碼建房**。如需啟用 Cloudflare SFU 與 TURN 穿透，請打開 `https://你的網址/setup.html`（或點擊建立房間介面裡的 **「線路憑證配置 →」**）：
+
+1. **填寫 Cloudflare SFU 憑證（強烈推薦，免費 1,000 GB/月）**：
+   - 登入 [Cloudflare Dashboard](https://dash.cloudflare.com) → 左側選單 **Realtime** → **Calls** → 點擊 **Create** 建立一個 App。
+   - 把頁面上的 `App ID` 與 `App Secret` 複製貼到向導第 1 欄。
+2. **填寫 Cloudflare TURN 憑證（推薦，讓 P2P 在手機／跨網環境也能連上）**：
+   - 同一個左側選單 **Realtime** → **TURN** → 點擊 **Create** 建立一個 Key。
+   - 把 `TURN Key ID` 與 `API Token` 複製貼到向導第 2 欄。
+3. **填寫 Agora 聲網憑證（完全選填，不填也能用）**：
+   - 如需聲網線路，到 [Agora Console](https://console.agora.io) 建立專案並啟用 App Certificate，把 32 位元 `App ID` 與 `App Certificate` 填入第 3 欄；不需要就留空。
+4. 點擊底部的 **「保存設置並生效」**，看到綠色成功提示後點右上角 **「← 返回大廳」**。
+
+> 💡 **提示**：如果你習慣使用指令，也可以透過 `npx wrangler secret put CF_SFU_APP_ID` 等指令設定環境變數。
+
+#### 第 3 步：開房 & 拉朋友進來一起玩
+1. 在大廳上方切換到 **「建立房間」**，填好暱稱、選好頭像與預設線路，直接點 **「建立並進房」**。
+2. 進房後點右上角 `#123456` 邀請碼徽章 → **「複製網頁連結」** 發給朋友，點開免密碼就能直接進房！
+3. 如果某條線路卡頓，房主可直接點擊頂部列目前的線路標籤（例如 `SFU`），**不斷房秒切**到 `P2P 直連` 或 `聲網專線`！
 
 ---
 
-### 第 2 步：配置通话线路凭据（`/setup.html`，可选但强烈推荐）
+### 方案 B（零帳號體驗）：本機電腦一鍵啟動 + 自動產生臨時公網連結
 
-部署好之后，**直接打开首页就能输入昵称免密码建房**（无需建房密码！）。如需启用 Cloudflare SFU 与 TURN 穿透，请打开 `https://你的网址/setup.html`（或点击创建房间界面里的 **「线路凭据配置 →」**）：
+如果不想註冊 Cloudflare 帳號，也可以直接在自己的 Windows 電腦開房並產生免費公網 HTTPS 連結給手機和朋友：
 
-1. **填写 Cloudflare SFU 凭据（强烈推荐，免费 1000 GB/月）**：
-   - 登录 [Cloudflare Dashboard](https://dash.cloudflare.com) → 左侧菜单 **Realtime** → **Calls** → 点击 **Create** 创建一个 App。
-   - 把页面上的 `App ID` 和 `App Secret` 复制粘贴到向导第 1 栏。
-2. **填写 Cloudflare TURN 凭据（推荐，让 P2P 在手机/跨网下也能连上）**：
-   - 同一个左侧菜单 **Realtime** → **TURN** → 点击 **Create** 创建一个 Key。
-   - 把 `TURN Key ID` 和 `API Token` 复制粘贴到向导第 2 栏。
-3. **填写 Agora 声网凭据（完全可选，不填也能用）**：
-   - 如果需要声网线路，去 [Agora Console](https://console.agora.io) 创建项目并开启 App Certificate，把 32 位 `App ID` 与 `App Certificate` 填入第 3 栏；不需要就留空。
-4. 点击底部的 **「保存设置并生效」**，看到绿色成功提示后点击右上角 **「← 返回大厅」**。
-
-> 💡 **提示**：如果你更习惯命令行，也可以用 `npx wrangler secret put CF_SFU_APP_ID` 等命令设置环境变量。
-
----
-
-### 第 3 步：开房 & 拉朋友进来一起玩
-
-1. **房主开房**：
-   - 在大厅上方切换到 **「创建房间」**。
-   - 填好你的昵称、选择头像、选择默认线路（推荐 `Cloudflare SFU` 或 `WebRTC P2P 直连`），直接点击 **「建立并进房」**！
-2. **邀请朋友**：
-   - 进房后点击右上角 `#123456` 邀请码徽章，点 **「复制网页链接」** 发给朋友。
-   - 朋友点开链接**无需输入任何密码**，填个昵称就能直接进房语音和看你直播！
-3. **房内切换线路**：
-   - 如果某位朋友觉得某条线路卡顿，房主可以直接点击顶部栏当前的线路标签（如 `SFU`），**不断房秒切**到 `P2P 直连` 或 `声网专线`！
-
----
-
-### 方案 B（零账号体验）：本机电脑一键运行 + 自动生成临时公网链接
-
-如果你不想注册 Cloudflare 账号，也可以直接在自己 Windows 电脑上开房并生成免费公网 HTTPS 链接给手机和朋友：
-
-1. 确保电脑已安装 [Node.js](https://nodejs.org/)，并安装一次 `cloudflared`（用于免费生成临时 HTTPS 隧道，无需登录任何账号）：
+1. 確認電腦已安裝 [Node.js](https://nodejs.org/)，並安裝一次 `cloudflared`（用於免費產生臨時 HTTPS 通道，不需登入任何帳號）：
    ```powershell
    winget install Cloudflare.cloudflared
    ```
-2. 双击项目根目录的 **`Start-Room.cmd`**（首次运行会自动 `npm install` 并打开 `http://127.0.0.1:8790`）。
-3. 稍等 3~5 秒，终端会印出 `公网临时链接 https://xxxx.trycloudflare.com`。
-4. 在网页里直接建房后，点击右上角邀请码里的 **「复制网页链接」**，系统会**自动复制公网 HTTPS 链接**，发给手机或朋友点开就能直接进房！
+2. 雙擊專案根目錄的 **`Start-Room.cmd`**（首次執行會自動 `npm install` 並開啟 `http://127.0.0.1:8790`）。
+3. 稍等 3~5 秒，終端機會印出 `公网临时链接 https://xxxx.trycloudflare.com`。
+4. 在網頁直接建房後，點擊右上角邀請碼裡的 **「複製網頁連結」**，系統會**自動複製公網 HTTPS 連結**，發給手機或朋友點開即可進房！
 
-> ⚠️ 注意：方案 B 关闭电脑或黑框窗口后房间就会停止；如果需要 24 小时长期在线，请使用上面的 **方案 A**。
+> ⚠️ 注意：方案 B 關閉電腦或終端視窗後房間就會停止；如需 24 小時長期在線，請使用上面的 **方案 A**。
 
 ---
 
-## 三、常见问题（FAQ）
+## 三、常見問題（FAQ）
 
-- **Q：P2P 模式下，手机和电脑互相看不到直播画面或连不上？**  
-  A：请检查 `/setup.html` 第 3 栏的 **Cloudflare TURN** 是否已配置（仅靠 STUN 在不同运营商或手机移动网络下无法穿透 NAT）。
-- **Q：怎么绑定自己的独立域名？**  
-  A：不需要修改代码！直接打开 Cloudflare Dashboard → **Workers & Pages** → 找到 `startalk` → **Settings → Domains & Routes → Add → Custom Domain** 输入你的域名即可。
-- **Q：如何运行单元测试？**  
+- **Q：P2P 模式下，手機與電腦互相看不到直播畫面或連不上？**  
+  A：請確認 `/setup.html` 第 2 欄的 **Cloudflare TURN** 是否已填寫（僅靠 STUN 在不同電信商或手機行動網路下通常無法穿透 NAT）。
+- **Q：如何綁定自己的獨立網域？**  
+  A：不需修改程式碼！直接進入 Cloudflare Dashboard → **Workers & Pages** → 找到 `startalk` → **Settings → Domains & Routes → Add → Custom Domain** 輸入你的網域即可。
+- **Q：如何執行單元測試？**  
   ```bash
   npm test
   ```
 
 ---
 
-## 四、可选：打包桌面端 (.exe) 与 Android 客户端
+## 四、選用：打包桌面端 (.exe) 與 Android 客戶端
 
-- **Windows 桌面版（Electron，位于 `desktop/`）**：
+- **Windows 桌面版（Electron，位於 `desktop/`）**：
   ```bash
   cd desktop
   npm install
-  # 指向你部署好的在线网址：
-  set TIDE_SERVER_URL=https://你的网址.workers.dev && npm start
-  # 或打包成免安装便携版 .exe：
+  # 指向你部署好的線上網址：
+  set TIDE_SERVER_URL=https://你的網址.workers.dev && npm start
+  # 或打包成免安裝可攜版 .exe：
   npm run build
   ```
-- **Android 客户端（位于 `android/`）**：
-  修改 `android/src/app/startalk/client/MainActivity.java` 中的 `ROOM_URL` 为你的 HTTPS 网址后使用 Android SDK 编译即可。
-
----
-
-## English Quick Start
-
-1. Deploy to Cloudflare Workers:
-   ```bash
-   git clone https://github.com/kenneth98630/startalk.git
-   cd startalk
-   npm install
-   npx wrangler login
-   npx wrangler deploy
-   ```
-2. Open `https://<your-worker>.workers.dev/setup.html` to configure your **Host PIN**, **Cloudflare SFU**, **Cloudflare TURN**, and optional **Agora** keys directly in the browser UI.
-3. Return to `/`, switch to **Create Room**, enter your Host PIN, and share the 6-digit invite link with friends.
+- **Android 客戶端（位於 `android/`）**：
+  修改 `android/src/app/startalk/client/MainActivity.java` 中的 `ROOM_URL` 為你的 HTTPS 網址後，使用 Android SDK 編譯即可。
