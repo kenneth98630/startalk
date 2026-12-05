@@ -4,6 +4,8 @@ import {
   createP2pClient,
   createLocalMicTrack,
   createLocalScreenTracks,
+  wrapLocalAudioTrack,
+  resumeAudioEngine,
 } from '/webrtc-rtc.js';
 
 let audioCtx = null;
@@ -150,6 +152,17 @@ const sfx = {
     playStarChime(ac, { freq: 1318.51, start: 0.06, duration: 0.22, gain: 0.11, shimmer: 0.30 });
     playStarChime(ac, { freq: 1760.00, start: 0.12, duration: 0.34, gain: 0.09, shimmer: 0.24 });
   },
+  // Distinct attention chime when a viewer requests remote screen control
+  rcRequest() {
+    recordSfx('rcRequest');
+    if (!prefs.sfx) return;
+    const ac = getAudioContext(); if (!ac) return;
+    if (ac.state === 'suspended') ac.resume().catch(() => {});
+    playStarChime(ac, { freq: 783.99, start: 0.00, duration: 0.18, gain: 0.14, shimmer: 0.30 });
+    playStarChime(ac, { freq: 1046.50, start: 0.08, duration: 0.22, gain: 0.15, shimmer: 0.32 });
+    playStarChime(ac, { freq: 1318.51, start: 0.16, duration: 0.26, gain: 0.15, shimmer: 0.28 });
+    playStarChime(ac, { freq: 1567.98, start: 0.30, duration: 0.36, gain: 0.14, shimmer: 0.26 });
+  },
   // Gentle descending starry farewell chime when leaving / hanging up
   leaveRoom() {
     recordSfx('leaveRoom');
@@ -226,6 +239,10 @@ const prefs = {
   sfx: true,
   overlay: true,
   closeAction: 'tray',
+  streamGain: 160,
+  danmaku: true,
+  micHotkey: '',
+  drawColor: '#c084fc',
 };
 try {
   const saved = JSON.parse(localStorage.getItem(prefsKey) || 'null');
@@ -240,6 +257,14 @@ try {
     if (typeof saved.sfx === 'boolean') prefs.sfx = saved.sfx;
     if (typeof saved.overlay === 'boolean') prefs.overlay = saved.overlay;
     if (saved.closeAction === 'tray' || saved.closeAction === 'quit') prefs.closeAction = saved.closeAction;
+    if (Number.isFinite(Number(saved.streamGain))) {
+      prefs.streamGain = Math.max(100, Math.min(300, Math.round(Number(saved.streamGain) / 10) * 10));
+    }
+    if (typeof saved.danmaku === 'boolean') prefs.danmaku = saved.danmaku;
+    if (typeof saved.micHotkey === 'string') prefs.micHotkey = saved.micHotkey;
+    if (typeof saved.drawColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(saved.drawColor)) {
+      prefs.drawColor = saved.drawColor;
+    }
   }
 } catch {}
 
@@ -376,7 +401,8 @@ function currentJoinInvite() {
 function canSubmitEntry() {
   if (busy || !window.isSecureContext || !trimmedNickname()) return false;
   if (entryMode === 'create') {
-    return !(selectedCreateEngine === 'agora' && !sdk);
+    if (selectedCreateEngine === 'agora' && !sdk) return false;
+    return Boolean(hostPinInput?.value.trim());
   }
   return Boolean(currentJoinInvite());
 }
@@ -406,24 +432,6 @@ function engineFullLabel(eng) {
   return t('engineCfTitle');
 }
 
-let setupStatus = null;
-function updateEngineSetupHint() {
-  const hint = $('engineSetupHint');
-  if (!hint || !setupStatus) return;
-  if (selectedCreateEngine === 'cf' && !setupStatus.cfSfu) {
-    hint.innerHTML = '尚未配置 Cloudflare SFU 密钥（无法建立 SFU 房间），<a href="/setup.html">点此前往 /setup.html 填写 →</a>';
-    hint.hidden = false;
-  } else if (selectedCreateEngine === 'p2p' && !setupStatus.cfTurn) {
-    hint.innerHTML = '未配置 Cloudflare TURN（仅限同局域网直连，跨网/手机建议 <a href="/setup.html">前往填写 TURN →</a>）';
-    hint.hidden = false;
-  } else if (selectedCreateEngine === 'agora' && !setupStatus.agora) {
-    hint.innerHTML = '尚未配置声网密钥，<a href="/setup.html">点此前往 /setup.html 填写 →</a>（也可在建房时填入）';
-    hint.hidden = false;
-  } else {
-    hint.hidden = true;
-  }
-}
-
 function renderCreateEnginePicker() {
   const picker = $('createEnginePicker');
   if (!picker) return;
@@ -431,7 +439,6 @@ function renderCreateEnginePicker() {
     const active = btn.dataset.engine === selectedCreateEngine;
     btn.setAttribute('aria-checked', String(active));
   }
-  updateEngineSetupHint();
 }
 
 if ($('createEnginePicker')) {
@@ -496,7 +503,7 @@ function updateRoomInviteBadge(r) {
 }
 
 let screenMuted = false;
-let lastScreenVol = 80;
+let lastScreenVol = 100;
 
 function effectiveVoiceVolume(r, uid) {
   if (r.deafened) return 0;
@@ -564,7 +571,12 @@ let selectedAvatarBg = '';
 try {
   customAvatar = localStorage.getItem(customAvatarKey) || '';
   customAvatarBg = localStorage.getItem(customAvatarBgKey) || '';
-  if (customAvatar && customAvatar.startsWith('data:image/')) {
+  const savedAv = localStorage.getItem(avatarKey);
+  const savedBg = localStorage.getItem(avatarBgKey) || '';
+  if (savedAv && savedAv.startsWith('data:image/')) {
+    selectedAvatar = savedAv;
+    selectedAvatarBg = savedBg || customAvatarBg || '#24233b';
+  } else if (savedAv === null && customAvatar && customAvatar.startsWith('data:image/')) {
     selectedAvatar = customAvatar;
     selectedAvatarBg = customAvatarBg || '#24233b';
   }
@@ -1388,7 +1400,19 @@ function video(track) {
   if ($('stageFitBtn')) $('stageFitBtn').disabled = !track;
   if ($('stageZoomBtn')) $('stageZoomBtn').disabled = !track;
   if ($('stageShotBtn')) $('stageShotBtn').disabled = !track;
+  if ($('stagePipBtn')) $('stagePipBtn').disabled = !track;
+  if ($('stageDrawBtn')) {
+    $('stageDrawBtn').disabled = !track;
+    if (!track) setStageDrawMode(false);
+  }
+  clearStageDrawings();
+  if ($('stageDanmakuLayer')) $('stageDanmakuLayer').replaceChildren();
+  if ($('stageDanmakuBtn')) {
+    $('stageDanmakuBtn').disabled = !track;
+    $('stageDanmakuBtn').setAttribute('aria-pressed', String(Boolean(prefs.danmaku)));
+  }
   applyStageTransform();
+  renderRcUi(room);
 }
 
 function reportWatching(r) {
@@ -1432,6 +1456,7 @@ function sources(r) {
     : (canShare ? t('stageBothCanShare') : t('stageWaitRemote'));
   syncWorkspaceLayout();
   reportWatching(r);
+  renderRcUi(r);
 }
 
 async function reconcile(r) {
@@ -1451,7 +1476,7 @@ async function reconcile(r) {
         await r.client.subscribe(u, kind);
         track = audio ? u.audioTrack : u.videoTrack;
       } else if (!desired && track) { await r.client.unsubscribe(u, kind); return; }
-      if (room === r && desired && track && audio) {
+      if (room === r && !r.switchingEngine && (r.voiceEpoch || 0) === epoch && desired && track && audio) {
         if (supportsSinkId && prefs.speakerId && track.setPlaybackDevice) {
           track.setPlaybackDevice(prefs.speakerId).catch(() => {});
         }
@@ -1676,25 +1701,31 @@ async function createScreenTrackForEngine(engine, opts, audioMode) {
       const fps = enc.frameRate?.ideal || enc.frameRate || 30;
       const isElectron = Boolean(desktopApp?.isElectron);
       const videoCfg = { width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: fps, max: fps } };
-      const stream = await navigator.mediaDevices.getDisplayMedia(
-        isElectron
-          ? { video: true, audio: true }
-          : {
-              video: videoCfg,
-              audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-              systemAudio: 'include',
-            }
-      );
-      const vTrack = stream.getVideoTracks()[0];
-      if (isElectron && vTrack?.applyConstraints) await vTrack.applyConstraints(videoCfg).catch(() => {});
-      const aTrack = stream.getAudioTracks()[0];
-      if (vTrack && sdk.createCustomVideoTrack) {
-        const cv = sdk.createCustomVideoTrack({ mediaStreamTrack: vTrack, optimizationMode: spec.optimizationMode });
-        if (aTrack && sdk.createCustomAudioTrack) {
-          const ca = sdk.createCustomAudioTrack({ mediaStreamTrack: aTrack });
-          return [cv, ca];
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia(
+          isElectron
+            ? { video: true, audio: true }
+            : {
+                video: videoCfg,
+                audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+                systemAudio: 'include',
+              }
+        );
+        const vTrack = stream.getVideoTracks()[0];
+        if (isElectron && vTrack?.applyConstraints) await vTrack.applyConstraints(videoCfg).catch(() => {});
+        const aTrack = stream.getAudioTracks()[0];
+        if (vTrack && sdk.createCustomVideoTrack) {
+          const cv = sdk.createCustomVideoTrack({ mediaStreamTrack: vTrack, optimizationMode: spec.optimizationMode });
+          if (aTrack && sdk.createCustomAudioTrack) {
+            const ca = sdk.createCustomAudioTrack({ mediaStreamTrack: aTrack, encoderConfig: 'high_quality_stereo' });
+            return [cv, ca];
+          }
+          return cv;
         }
-        return cv;
+        stream.getTracks().forEach(tr => { try { tr.stop(); } catch {} });
+      } catch {
+        stream?.getTracks?.().forEach(tr => { try { tr.stop(); } catch {} });
       }
     } catch {}
     return await sdk.createScreenVideoTrack(spec, 'disable');
@@ -1746,6 +1777,8 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0) {
   try {
     if (r.screen) await stopScreen(r, false);
     if (room !== r) return false;
+    // Bumping the epoch silences every handler still bound to the old client,
+    // so its teardown events cannot chime or repaint anything.
     r.voiceEpoch = (r.voiceEpoch || 0) + 1;
     await teardownVoice(r);
     if (room !== r) return false;
@@ -1783,6 +1816,7 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0) {
         throw pubErr;
       }
     }
+    // Fresh join time keeps the incoming member chimes quiet while peers re-announce.
     r.joinedAt = Date.now();
   } catch (e) {
     failure = e;
@@ -1824,6 +1858,12 @@ async function join() {
   }
   const isCreating = entryMode === 'create' && !legacyInvite;
   const targetInvite = currentJoinInvite();
+  const pin = hostPinInput?.value.trim() || '';
+  if (isCreating && !pin) {
+    noteKey('hostPinRequired');
+    hostPinInput?.focus();
+    return;
+  }
   if (!isCreating && !targetInvite) {
     noteKey('roomCodeRequired');
     roomCodeInput?.focus();
@@ -1835,7 +1875,7 @@ async function join() {
   try {
     let res;
     if (isCreating) {
-      const payload = { nickname, avatar: selectedAvatar, avatarBg: selectedAvatarBg, engine: selectedCreateEngine };
+      const payload = { pin, nickname, avatar: selectedAvatar, avatarBg: selectedAvatarBg, engine: selectedCreateEngine };
       const cloudWrap = $('cloudKeysWrap');
       if (cloudWrap && !cloudWrap.hidden) {
         const appId = $('cloudAppId')?.value.trim();
@@ -1857,6 +1897,9 @@ async function join() {
       if ($('cloudAppCert')) $('cloudAppCert').value = '';
     } else {
       res = await api('join', { invite: targetInvite, nickname, avatar: selectedAvatar, avatarBg: selectedAvatarBg });
+    }
+    if (isCreating) {
+      try { localStorage.setItem(hostPinKey, pin); } catch {}
     }
     if (res.roomCode) {
       try { sessionStorage.setItem('tide-invite', res.roomCode); } catch {}
@@ -1912,6 +1955,7 @@ async function join() {
     }
     r.joined = true;
     r.joinedAt = Date.now();
+    updateMediaSession(r);
     sfx.joinRoom();
     if (!canShare) noteKey('noteMobileNoShare');
     schedule(r);
@@ -2012,6 +2056,11 @@ async function stopScreen(r, playSound = true) {
   if (!s) return;
   const wasPublished = Boolean(s.published);
   r.screen = null;
+  if (r.rcState?.role === 'host' || r.rcPendingIn) {
+    stopRemoteControl(r, 'ended', true);
+  }
+  desktopApp?.setStageOverlay?.({ active: false }).catch(() => {});
+  sendRcReady(r, false);
   if (rendering === s.video) video(null);
   s.video.close(); s.audio?.close();
   try { await s.client.leave(); } finally {
@@ -2063,20 +2112,253 @@ async function changeShareQuality(next) {
   if (r?.screen) measure(r);
 }
 
+let activeLoopbackCtx = null;
+let activeStreamGainNode = null;
+function applyLiveStreamGain() {
+  if (activeStreamGainNode && activeLoopbackCtx && activeLoopbackCtx.state !== 'closed') {
+    const target = Math.max(1, Math.min(3, (prefs.streamGain || 160) / 100));
+    try {
+      activeStreamGainNode.gain.setTargetAtTime(target, activeLoopbackCtx.currentTime, 0.02);
+    } catch {
+      activeStreamGainNode.gain.value = target;
+    }
+  }
+}
+function createStreamSoftLimiter(ctx) {
+  const gain = ctx.createGain();
+  gain.gain.value = Math.max(1, Math.min(3, (prefs.streamGain || 160) / 100));
+  const comp = ctx.createDynamicsCompressor();
+  comp.threshold.value = -6;
+  comp.knee.value = 6;
+  comp.ratio.value = 12;
+  comp.attack.value = 0.003;
+  comp.release.value = 0.12;
+  gain.connect(comp);
+  return { gain, comp };
+}
+function wrapScreenAudioWithGain(engine, audioTrack) {
+  if (!audioTrack) return audioTrack;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  const rawTrack = audioTrack.getMediaStreamTrack?.();
+  if (!AudioCtx || !rawTrack) return audioTrack;
+  let ctx = null;
+  let gain = null;
+  try {
+    ctx = new AudioCtx({ sampleRate: 48000, latencyHint: 'interactive' });
+    activeLoopbackCtx = ctx;
+    ctx.resume().catch(() => {});
+    const src = ctx.createMediaStreamSource(new MediaStream([rawTrack]));
+    const chain = createStreamSoftLimiter(ctx);
+    gain = chain.gain;
+    const comp = chain.comp;
+    activeStreamGainNode = gain;
+    const dest = ctx.createMediaStreamDestination();
+    src.connect(gain);
+    comp.connect(dest);
+    const outTrack = dest.stream.getAudioTracks()[0];
+    if (!outTrack) {
+      if (activeStreamGainNode === gain) activeStreamGainNode = null;
+      if (activeLoopbackCtx === ctx) activeLoopbackCtx = null;
+      ctx.close().catch(() => {});
+      return audioTrack;
+    }
+    const wrapped = engine === 'agora'
+      ? sdk.createCustomAudioTrack({ mediaStreamTrack: outTrack, encoderConfig: 'high_quality_stereo' })
+      : wrapLocalAudioTrack(outTrack);
+    const origClose = wrapped.close.bind(wrapped);
+    let closed = false;
+    wrapped.close = () => {
+      if (closed) return;
+      closed = true;
+      if (activeStreamGainNode === gain) activeStreamGainNode = null;
+      if (activeLoopbackCtx === ctx) activeLoopbackCtx = null;
+      try { src.disconnect(); gain.disconnect(); comp.disconnect(); } catch {}
+      try { ctx.close().catch(() => {}); } catch {}
+      try { audioTrack.close(); } catch {}
+      try { origClose(); } catch {}
+    };
+    return wrapped;
+  } catch {
+    if (gain && activeStreamGainNode === gain) activeStreamGainNode = null;
+    if (ctx && activeLoopbackCtx === ctx) activeLoopbackCtx = null;
+    try { ctx?.close?.().catch(() => {}); } catch {}
+    return audioTrack;
+  }
+}
+async function createDesktopLoopbackAudioTrack(engine, sourceId, isolateWindow) {
+  if (!desktopApp?.startAudioLoopback || !desktopApp?.onAudioLoopbackChunk) return null;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return null;
+  let started = false;
+  let ctx = null;
+  let unsub = null;
+  let unsubEnd = null;
+  let workletUrl = '';
+  try {
+    const res = await desktopApp.startAudioLoopback({ sourceId, isolateWindow });
+    if (!res?.ok) return null;
+    started = true;
+
+    ctx = new AudioCtx({ sampleRate: res.sampleRate || 48000, latencyHint: 'interactive' });
+    activeLoopbackCtx = ctx;
+    await ctx.resume().catch(() => {});
+    if (!ctx.audioWorklet) throw new Error('no-audioworklet');
+
+    const workletCode = `
+      class PcmRingProcessor extends AudioWorkletProcessor {
+        constructor() {
+          super();
+          this.cap = 14400; // 300ms capacity
+          this.prebuf = 1440; // 30ms jitter prebuffer on sound onset
+          this.priming = true;
+          this.l = new Float32Array(this.cap);
+          this.r = new Float32Array(this.cap);
+          this.rd = 0;
+          this.wr = 0;
+          this.avail = 0;
+          this.port.onmessage = e => {
+            const pcm = e.data;
+            if (!pcm || !pcm.length) return;
+            const frames = pcm.length >> 1;
+            if (frames >= this.cap) {
+              this.rd = 0; this.wr = 0; this.avail = 0;
+            } else if (this.avail + frames > this.cap) {
+              const drop = this.avail + frames - this.cap;
+              this.rd = (this.rd + drop) % this.cap;
+              this.avail -= drop;
+            }
+            for (let i = 0; i < frames; i++) {
+              this.l[this.wr] = pcm[i * 2] / 32768;
+              this.r[this.wr] = pcm[i * 2 + 1] / 32768;
+              this.wr = (this.wr + 1) % this.cap;
+            }
+            this.avail += frames;
+            if (this.priming && this.avail >= this.prebuf) this.priming = false;
+          };
+        }
+        process(_inputs, outputs) {
+          const out = outputs[0];
+          if (!out || !out[0]) return true;
+          const outL = out[0];
+          const outR = out[1] || out[0];
+          const n = outL.length;
+          if (this.priming) {
+            outL.fill(0);
+            if (outR !== outL) outR.fill(0);
+            return true;
+          }
+          for (let i = 0; i < n; i++) {
+            if (this.avail > 0) {
+              outL[i] = this.l[this.rd];
+              outR[i] = this.r[this.rd];
+              this.rd = (this.rd + 1) % this.cap;
+              this.avail--;
+            } else {
+              outL[i] = 0;
+              outR[i] = 0;
+              this.priming = true;
+            }
+          }
+          return true;
+        }
+      }
+      registerProcessor('startalk-pcm-ring', PcmRingProcessor);
+    `;
+    workletUrl = URL.createObjectURL(new Blob([workletCode], { type: 'application/javascript' }));
+    await ctx.audioWorklet.addModule(workletUrl);
+    URL.revokeObjectURL(workletUrl);
+    workletUrl = '';
+
+    const node = new AudioWorkletNode(ctx, 'startalk-pcm-ring', {
+      numberOfInputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+    });
+    const { gain, comp } = createStreamSoftLimiter(ctx);
+    activeStreamGainNode = gain;
+    const dest = ctx.createMediaStreamDestination();
+    node.connect(gain);
+    comp.connect(dest);
+
+    unsub = desktopApp.onAudioLoopbackChunk(chunk => {
+      if (!chunk) return;
+      const u8 = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+      if (!u8.byteLength) return;
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      const copy = new Uint8Array(u8.byteLength);
+      copy.set(u8);
+      const i16 = new Int16Array(copy.buffer, 0, Math.floor(copy.byteLength / 2));
+      try { node.port.postMessage(i16, [i16.buffer]); } catch {}
+    });
+
+    if (desktopApp.onAudioLoopbackEnded) {
+      unsubEnd = desktopApp.onAudioLoopbackEnded(() => {
+        if (!closed && room?.screen?.audio === wrapped) {
+          noteKey('audioLoopbackLostNote');
+        }
+      });
+    }
+
+    const msTrack = dest.stream.getAudioTracks()[0];
+    if (!msTrack) throw new Error('no-dest-track');
+
+    const wrapped = engine === 'agora'
+      ? sdk.createCustomAudioTrack({ mediaStreamTrack: msTrack, encoderConfig: 'high_quality_stereo' })
+      : wrapLocalAudioTrack(msTrack);
+
+    const origClose = wrapped.close.bind(wrapped);
+    let closed = false;
+    wrapped.close = () => {
+      if (closed) return;
+      closed = true;
+      if (activeStreamGainNode === gain) activeStreamGainNode = null;
+      if (activeLoopbackCtx === ctx) activeLoopbackCtx = null;
+      try { unsub?.(); } catch {}
+      try { unsubEnd?.(); } catch {}
+      try { desktopApp.stopAudioLoopback?.().catch(() => {}); } catch {}
+      try { node.disconnect(); gain.disconnect(); comp.disconnect(); } catch {}
+      try { ctx.close().catch(() => {}); } catch {}
+      try { origClose(); } catch {}
+    };
+    return wrapped;
+  } catch (err) {
+    console.warn('[StarTalk] process loopback unavailable, falling back to system loopback:', err?.message || err);
+    if (activeLoopbackCtx === ctx) {
+      activeLoopbackCtx = null;
+      activeStreamGainNode = null;
+    }
+    if (workletUrl) try { URL.revokeObjectURL(workletUrl); } catch {}
+    try { unsub?.(); } catch {}
+    try { unsubEnd?.(); } catch {}
+    try { ctx?.close?.().catch(() => {}); } catch {}
+    if (started) try { desktopApp.stopAudioLoopback?.().catch(() => {}); } catch {}
+    return null;
+  }
+}
+
 async function chooseElectronSource() {
   const dialog = $('sourceDialog');
   const grid = $('captureGrid');
   const confirmBtn = $('confirmSourceBtn');
   const audioCheck = $('captureAudio');
+  const isolateRow = $('captureIsolateRow');
+  const isolateCheck = $('captureIsolateAudio');
   const tabScreens = $('pickerTabScreens');
   const tabWindows = $('pickerTabWindows');
   let activeKind = 'screen';
   let selectedId = '';
   let allSources = [];
 
+  function syncIsolateRow() {
+    if (!isolateRow) return;
+    const show = Boolean(desktopApp?.startAudioLoopback && activeKind === 'window' && audioCheck?.checked);
+    isolateRow.hidden = !show;
+  }
+
   function renderCards() {
     tabScreens.setAttribute('aria-selected', String(activeKind === 'screen'));
     tabWindows.setAttribute('aria-selected', String(activeKind === 'window'));
+    syncIsolateRow();
     const filtered = allSources.filter(s => s.kind === activeKind);
     if (!filtered.some(s => s.id === selectedId)) {
       selectedId = filtered[0]?.id || '';
@@ -2148,10 +2430,22 @@ async function chooseElectronSource() {
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       dialog.removeEventListener('close', onClose);
       if (dialog.open) dialog.close();
-      resolve(ok && selectedId ? { id: selectedId, audio: audioCheck.checked } : null);
+      const pickedSrc = allSources.find(s => s.id === selectedId);
+      resolve(ok && selectedId ? {
+        id: selectedId,
+        displayId: pickedSrc?.displayId || '',
+        kind: pickedSrc?.kind || (selectedId.startsWith('screen:') ? 'screen' : 'window'),
+        audio: audioCheck.checked,
+        isolateAudio: Boolean(isolateCheck?.checked),
+        allowDraw: $('captureAllowDraw') ? Boolean($('captureAllowDraw').checked) : true,
+        allowDanmaku: $('captureAllowDanmaku') ? Boolean($('captureAllowDanmaku').checked) : true,
+        quality: shareQualitySelect?.value || shareQuality,
+      } : null);
     };
     const onClose = () => finish(false);
     dialog.addEventListener('close', onClose, { once: true });
+    if (audioCheck) audioCheck.onchange = syncIsolateRow;
+    syncIsolateRow();
     tabScreens.onclick = () => { activeKind = 'screen'; renderCards(); };
     tabWindows.onclick = () => { activeKind = 'window'; renderCards(); };
     $('refreshSources').onclick = () => loadSources(false);
@@ -2175,22 +2469,57 @@ async function share() {
   const switching = Boolean(r.screen);
   const isElectronPicker = Boolean(desktopApp?.isElectron && desktopApp.listSources && desktopApp.prepareCapture);
   let audioMode = 'auto';
+  let rcMeta = null;
+  let customAudio = null;
+  let isolateFallback = false;
   if (isElectronPicker) {
     const picked = await chooseElectronSource();
     if (!picked || room !== r || !r.joined || r.engine !== engine) return;
-    await desktopApp.prepareCapture(picked.id, picked.audio);
-    audioMode = picked.audio ? 'auto' : 'disable';
+    if (picked.quality && Object.hasOwn(shareProfiles, picked.quality)) {
+      shareQuality = picked.quality;
+      if (settingsShareQualitySelect) settingsShareQualitySelect.value = picked.quality;
+      try { sessionStorage.setItem(shareQualityKey, picked.quality); } catch {}
+    }
+    rcMeta = {
+      sourceId: picked.id,
+      displayId: picked.displayId || '',
+      kind: picked.kind || 'window',
+      allowDraw: picked.allowDraw !== false,
+      allowDanmaku: picked.allowDanmaku !== false,
+    };
     if (switching) {
       await stopScreen(r, false);
+      if (engine === 'agora') await new Promise(res => setTimeout(res, 120));
+      if (room !== r || !r.joined || r.engine !== engine) return;
     }
+    if (picked.audio && desktopApp.startAudioLoopback) {
+      const isolateWindow = picked.kind === 'window' && picked.isolateAudio;
+      customAudio = await createDesktopLoopbackAudioTrack(engine, picked.id, isolateWindow);
+      if (room !== r || !r.joined || r.engine !== engine) {
+        try { customAudio?.close(); } catch {}
+        return;
+      }
+      if (isolateWindow && !customAudio) isolateFallback = true;
+    }
+    const useNativeLoopback = Boolean(picked.audio && !customAudio);
+    await desktopApp.prepareCapture(picked.id, useNativeLoopback);
+    audioMode = useNativeLoopback ? 'auto' : 'disable';
   }
   // Invoke capture within the click gesture (on web, keep old stream live until the user picks a new one).
   const activeCodec = prefs.codec;
-  const result = await createScreenTrackForEngine(engine, {
-    encoderConfig: shareEncoding(shareQuality),
-    optimizationMode: prefs.optMode,
-  }, audioMode);
-  const [v, a] = Array.isArray(result) ? result : [result, null];
+  let result;
+  try {
+    result = await createScreenTrackForEngine(engine, {
+      encoderConfig: shareEncoding(shareQuality),
+      optimizationMode: prefs.optMode,
+    }, audioMode);
+  } catch (err) {
+    try { customAudio?.close(); } catch {}
+    throw err;
+  }
+  let [v, a] = Array.isArray(result) ? result : [result, null];
+  if (customAudio) a = customAudio;
+  else if (a) a = wrapScreenAudioWithGain(engine, a);
   if (room !== r || !r.joined || r.engine !== engine) {
     try { v?.close(); } catch {}
     try { a?.close(); } catch {}
@@ -2205,7 +2534,7 @@ async function share() {
       return;
     }
   }
-  const s = { client: createRtcClientForEngine(r, engine, true), video: v, audio: a, activeCodec };
+  const s = { client: createRtcClientForEngine(r, engine, true), video: v, audio: a, activeCodec, rcMeta };
   r.screen = s; bind(r, s.client, true);
   updateCodecHint();
   v.on('track-ended', () => { if (r.screen === s) stopScreen(r).catch(e => noteError(e)); });
@@ -2227,9 +2556,24 @@ async function share() {
     if (r.screen !== s) { await s.client.leave(); return; }
     await s.client.publish(a ? [v, a] : [v]);
     s.published = true;
+    let acNow = false;
+    if (desktopApp?.getAntiCheatStatus) {
+      acNow = Boolean(await desktopApp.getAntiCheatStatus().catch(() => false));
+    }
+    r.selfAcBlocked = acNow;
+    const canRcHost = Boolean(desktopApp?.isElectron && desktopApp?.rcSetActive && s.rcMeta?.kind === 'screen' && !acNow);
+    const drawOff = s.rcMeta?.allowDraw === false;
+    sendRcReady(r, canRcHost, acNow, drawOff);
+    if (desktopApp?.setStageOverlay && s.rcMeta?.kind === 'screen' && !acNow && (s.rcMeta?.allowDraw !== false || s.rcMeta?.allowDanmaku !== false)) {
+      desktopApp.setStageOverlay({
+        active: true,
+        sourceId: s.rcMeta.sourceId || '',
+        displayId: s.rcMeta.displayId || '',
+      }).catch(() => {});
+    }
     sfx.streamOn();
     if (a) {
-      noteKey('noteShareWithAudio');
+      noteKey(isolateFallback ? 'pickerIsolateFallbackNote' : 'noteShareWithAudio');
     } else if (v?._audioFailReason && v._audioFailReason !== 'no-audio-track') {
       noteError(new Error(`${t('noteShareNoAudio')} (${v._audioFailReason})`));
     } else {
@@ -2327,6 +2671,8 @@ async function leave(notifyLeave = true) {
     r.micWanted = false;
     r.switchingEngine = null;
     r.wsQueue = [];
+    stopRemoteControl(r, '', true);
+    sendRcReady(r, false);
     clearInterval(r.timer); clearInterval(r.vadTimer); clearTimeout(r.retry); video(null);
     disconnectChat(r);
     r.mic?.close();
@@ -2344,6 +2690,8 @@ async function leave(notifyLeave = true) {
     $('chatEmojiBtn')?.setAttribute('aria-expanded', 'false');
   }
   $('unmute').hidden = true;
+  updateMediaSession(null);
+  renderRcUi(null);
   controls();
 }
 
@@ -2360,7 +2708,7 @@ async function applySpeakerDevice(deviceId) {
     audioCtx.setSinkId(sink).catch(() => {});
   }
   if (room?.joined) {
-    const target = deviceId || 'default';
+    const target = room.engine === 'agora' ? (deviceId || 'default') : sink;
     for (const u of room.client.remoteUsers) {
       if (u.audioTrack?.setPlaybackDevice) {
         await u.audioTrack.setPlaybackDevice(target).catch(() => {});
@@ -2436,6 +2784,9 @@ function syncSettingsControls() {
   $('codecSelect').value = prefs.codec;
   $('optModeSelect').value = prefs.optMode;
   $('optSfx').checked = prefs.sfx;
+  if ($('streamGainRange')) $('streamGainRange').value = String(prefs.streamGain || 160);
+  if ($('streamGainValue')) $('streamGainValue').textContent = `${prefs.streamGain || 160}%`;
+  if ($('micHotkeySelect')) $('micHotkeySelect').value = prefs.micHotkey || '';
   updateCodecHint();
 }
 
@@ -2450,6 +2801,7 @@ function refreshLanguageUI() {
   controls();
   roster(room);
   sources(room);
+  applyStageTransform();
   metrics(lastMetricsData);
   renderNotice();
 }
@@ -2491,6 +2843,38 @@ $('openSettings').onclick = () => {
   else openSettingsPanel();
 };
 $('closeSettings').onclick = () => closeSettingsPanel();
+if ($('streamGainRange')) {
+  $('streamGainRange').oninput = () => {
+    const val = Math.max(100, Math.min(300, Number($('streamGainRange').value) || 160));
+    prefs.streamGain = val;
+    if ($('streamGainValue')) $('streamGainValue').textContent = `${val}%`;
+    savePrefs();
+    applyLiveStreamGain();
+  };
+}
+if ($('micHotkeySelect')) {
+  $('micHotkeySelect').onchange = async () => {
+    const prev = prefs.micHotkey || '';
+    const next = $('micHotkeySelect').value || '';
+    if (desktopApp?.setMicHotkey) {
+      const ok = await desktopApp.setMicHotkey(next).catch(() => false);
+      if (!ok) {
+        $('micHotkeySelect').value = prev;
+        return;
+      }
+    }
+    prefs.micHotkey = next;
+    savePrefs();
+  };
+}
+if (desktopApp?.setMicHotkey && prefs.micHotkey) {
+  desktopApp.setMicHotkey(prefs.micHotkey).catch(() => {});
+}
+if (desktopApp?.onMicToggle) {
+  desktopApp.onMicToggle(() => {
+    if (room?.joined) action(microphone);
+  });
+}
 if (settingsPanel) {
   for (const btn of settingsPanel.querySelectorAll('.settings-nav-btn[data-stab]')) {
     btn.onclick = () => switchSettingsTab(btn.dataset.stab);
@@ -2613,13 +2997,7 @@ if ($('copyLinkBtn')) {
   $('copyLinkBtn').onclick = async () => {
     const code = room?.roomCode;
     if (!code) return;
-    let baseOrigin = desktopApp?.webOrigin || location.origin;
-    if (location.hostname === '127.0.0.1' || location.hostname === 'localhost') {
-      try {
-        const s = await fetch('/api/setup').then(r => r.ok ? r.json() : null);
-        if (s?.publicOrigin) baseOrigin = s.publicOrigin;
-      } catch {}
-    }
+    const baseOrigin = desktopApp?.webOrigin || location.origin;
     const url = baseOrigin.replace(/\/$/, '') + '/#' + code;
     try { await navigator.clipboard.writeText(url); } catch {}
     $('roomInvite').open = false;
@@ -2688,16 +3066,22 @@ for (const [id, fn] of Object.entries({ mic: microphone, share, stopShare: () =>
   if ($(id)) $(id).onclick = () => action(fn);
 }
 $('deafen').onclick = () => toggleDeafen();
-$('source').onchange = () => { wants = $('source').value; schedule(room); };
+$('source').onchange = () => {
+  wants = $('source').value;
+  const nextOwner = screenOwnerUid(wants);
+  if (room?.rcState?.role === 'viewer' && room.rcState.peerUid !== nextOwner) {
+    stopRemoteControl(room, 'ended', true);
+  } else if (room?.rcPendingOut && room.rcPendingOut !== nextOwner) {
+    sendRoomWs(room, { type: 'rc-revoke', toUid: room.rcPendingOut, reason: 'cancelled' });
+    room.rcPendingOut = 0;
+  }
+  schedule(room);
+};
 if (shareQualitySelect) {
   shareQualitySelect.onchange = () => {
     const next = shareQualitySelect.value;
+    if ($('sourceDialog')?.open) return;
     if (settingsShareQualitySelect) settingsShareQualitySelect.value = next;
-    if ($('sourceDialog')?.open) {
-      shareQuality = next;
-      try { sessionStorage.setItem(shareQualityKey, next); } catch {}
-      return;
-    }
     return action(() => changeShareQuality(next));
   };
 }
@@ -2738,29 +3122,64 @@ $('screenMute').onclick = () => {
   updateScreenMuteUI();
   if (room) applyAudioVolumes(room);
 };
-$('screenVol').oninput = () => {
+const onScreenVolInput = () => {
   const v = Number($('screenVol').value);
   screenMuted = v === 0;
   if (v > 0) lastScreenVol = v;
   updateScreenMuteUI();
   if (room) applyAudioVolumes(room);
 };
+$('screenVol').oninput = onScreenVolInput;
+$('screenVol').onchange = onScreenVolInput;
 $('full').onclick = async () => {
   try {
+    const target = $('playerWrap') || $('stage');
     if (document.fullscreenElement) await document.exitFullscreen();
-    else if ($('stage').requestFullscreen) await $('stage').requestFullscreen();
+    else if (target?.requestFullscreen) await target.requestFullscreen();
     else $('video').querySelector('video')?.webkitEnterFullscreen?.();
   } catch (e) { noteError(e); }
 };
 const resumeRemoteAudio = () => {
+  resumeAudioEngine();
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  if (activeLoopbackCtx && activeLoopbackCtx.state === 'suspended') activeLoopbackCtx.resume().catch(() => {});
   if (!room?.client) return;
   for (const user of room.client.remoteUsers) {
     if (!user.audioTrack || ownsScreen(room, user.uid)) continue;
     if (isScreen(user.uid) && String(user.uid) !== shown) continue;
     user.audioTrack.play();
   }
+  const vidEl = $('video')?.querySelector('video');
+  if (vidEl && vidEl.paused) vidEl.play().catch(() => {});
   $('unmute').hidden = true;
 };
+
+function updateMediaSession(r) {
+  if (!('mediaSession' in navigator)) return;
+  try {
+    if (!r?.joined) {
+      navigator.mediaSession.playbackState = 'none';
+      return;
+    }
+    if (typeof MediaMetadata !== 'undefined') {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: t('brand'),
+        artist: r.roomCode ? '#' + formatRoomCode(r.roomCode) : 'Voice Room',
+      });
+    }
+    navigator.mediaSession.playbackState = 'playing';
+    navigator.mediaSession.setActionHandler('play', () => resumeRemoteAudio());
+  } catch {}
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !room?.joined) return;
+  resumeRemoteAudio();
+  if (!room.chatWs || room.chatWs.readyState === WebSocket.CLOSED) {
+    clearTimeout(room.chatRetry);
+    connectChat(room, true);
+  }
+});
 sdk?.on('autoplay-failed', () => { $('unmute').hidden = false; });
 window.addEventListener('tide:autoplay-failed', () => { if (room?.joined) $('unmute').hidden = false; });
 $('unmute').onclick = resumeRemoteAudio;
@@ -2942,6 +3361,13 @@ function resetChatUI() {
 function renderChatMessage(r, msg, playPing = false) {
   if (!msg?.id || !r || room !== r || r.chatIds.has(msg.id)) return;
   r.chatIds.add(msg.id);
+  if (playPing && msg?.text) {
+    const dmPayload = { name: msg.nickname || displayName(r, msg.uid), text: msg.text };
+    if (prefs.danmaku && rendering) spawnStageDanmaku(dmPayload);
+    if (r.screen?.published && r.screen?.rcMeta?.allowDanmaku !== false && desktopApp?.pushStageOverlayDanmaku) {
+      desktopApp.pushStageOverlayDanmaku(dmPayload);
+    }
+  }
   const feed = $('chatFeed');
   if (!feed) return;
   const empty = feed.querySelector('.chat-empty');
@@ -3080,6 +3506,10 @@ function connectChat(r, isReconnect = false) {
       flushRoomWs(r);
       if (r.joined) r.client?.reannounce?.();
       reportWatching(r);
+      if (r.joined && r.screen?.published) {
+        const canRc = Boolean(desktopApp?.isElectron && desktopApp?.rcSetActive && r.screen?.rcMeta?.kind === 'screen' && !r.selfAcBlocked);
+        sendRcReady(r, canRc, Boolean(r.selfAcBlocked), r.screen?.rcMeta?.allowDraw === false);
+      }
       clearInterval(r.chatPing);
       r.chatPing = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) ws.send('{"type":"ping"}');
@@ -3114,6 +3544,17 @@ function connectChat(r, isReconnect = false) {
         noteKey(r.locked ? 'roomLockedNote' : 'roomUnlockedNote');
       } else if (msg.type === 'kicked') {
         leave(false).then(() => noteKey('kickedNote')).catch(() => {});
+      } else if (msg.type === 'stage-draw') {
+        handleIncomingStageDraw(r, msg);
+      } else if (
+        msg.type === 'rc-hosts' ||
+        msg.type === 'rc-request' ||
+        msg.type === 'rc-response' ||
+        msg.type === 'rc-revoke' ||
+        msg.type === 'rc-peer-left' ||
+        msg.type === 'rc-input'
+      ) {
+        handleRcWsMessage(r, msg);
       }
     };
     ws.onclose = () => {
@@ -3316,6 +3757,7 @@ if ($('stageFitBtn')) {
 }
 if ($('stageZoomBtn')) {
   $('stageZoomBtn').onclick = () => {
+    if (isRcControlling()) return;
     zoomStageAt(stageZoom > 1 ? 1 : 2);
   };
 }
@@ -3323,6 +3765,21 @@ if ($('stage')) {
   const st = $('stage');
   st.addEventListener('wheel', e => {
     if (!st.hasAttribute('data-playing')) return;
+    if (isRcControlling()) {
+      e.preventDefault();
+      const pt = getRcPoint(e);
+      if (pt) {
+        const mult = e.deltaMode === 1 ? 40 : (e.deltaMode === 2 ? 360 : 1);
+        sendRcInput({
+          kind: 'wheel',
+          x: pt.x,
+          y: pt.y,
+          dx: Math.round(e.deltaX * mult),
+          dy: Math.round(-e.deltaY * mult),
+        });
+      }
+      return;
+    }
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
     const next = stageZoom * factor;
@@ -3330,10 +3787,12 @@ if ($('stage')) {
   }, { passive: false });
 
   st.addEventListener('dblclick', () => {
+    if (isRcControlling()) return;
     if (stageZoom > 1) zoomStageAt(1);
   });
 
   st.addEventListener('pointerdown', e => {
+    if (isRcControlling() || stageDrawActive) return;
     if (stageZoom <= 1 || e.button !== 0 || !st.hasAttribute('data-playing')) return;
     e.preventDefault();
     st.setPointerCapture?.(e.pointerId);
@@ -3359,6 +3818,22 @@ if ($('stage')) {
 }
 if ($('stageShotBtn')) {
   $('stageShotBtn').onclick = () => captureStageShot().catch(e => noteError(e));
+}
+if ($('stagePipBtn')) {
+  $('stagePipBtn').onclick = async () => {
+    const v = $('video')?.querySelector('video');
+    if (!v) return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (typeof v.requestPictureInPicture === 'function') {
+        await v.requestPictureInPicture();
+      } else if (typeof v.webkitSetPresentationMode === 'function') {
+        const next = v.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture';
+        v.webkitSetPresentationMode(next);
+      }
+    } catch (e) { noteError(e); }
+  };
 }
 
 const CHAT_STICKERS = ['hi', 'love', 'lol', 'cry', 'angry', 'gg', 'shock', 'sleep', 'cheer', 'peek', 'dizzy', 'star'];
@@ -3493,19 +3968,1129 @@ if ($('chatPanel')) {
   });
 }
 
-if (!sdk) noteKey('noteNoSdk');
-else if (!window.isSecureContext) noteKey('noteNeedHttps');
-refreshLanguageUI();
-fetch('/api/setup').then(r => r.ok ? r.json() : null).then(s => {
-  if (!s) return;
-  setupStatus = s;
-  if (!s.cfSfu && !s.cfTurn && !s.agora && $('setupBanner')) $('setupBanner').hidden = false;
-  let hasSavedEngine = false;
-  try { hasSavedEngine = Boolean(localStorage.getItem(engineKey)); } catch {}
-  if (!hasSavedEngine && !s.cfSfu && selectedCreateEngine === 'cf') {
-    selectedCreateEngine = 'p2p';
-    renderCreateEnginePicker();
-  } else {
-    updateEngineSetupHint();
+// ---- Remote Screen Control (Windows Desktop Host <-> Any Viewer) ----
+const RC_CODE_TO_VK = {
+  Backspace: 0x08, Tab: 0x09, Enter: 0x0D, NumpadEnter: 0x0D,
+  ShiftLeft: 0xA0, ShiftRight: 0xA1, ControlLeft: 0xA2, ControlRight: 0xA3,
+  AltLeft: 0xA4, AltRight: 0xA5, Pause: 0x13, CapsLock: 0x14, Escape: 0x1B,
+  Space: 0x20, PageUp: 0x21, PageDown: 0x22, End: 0x23, Home: 0x24,
+  ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28,
+  PrintScreen: 0x2C, Insert: 0x2D, Delete: 0x2E,
+  MetaLeft: 0x5B, MetaRight: 0x5C, ContextMenu: 0x5D,
+  Numpad0: 0x60, Numpad1: 0x61, Numpad2: 0x62, Numpad3: 0x63, Numpad4: 0x64,
+  Numpad5: 0x65, Numpad6: 0x66, Numpad7: 0x67, Numpad8: 0x68, Numpad9: 0x69,
+  NumpadMultiply: 0x6A, NumpadAdd: 0x6B, NumpadSubtract: 0x6D, NumpadDecimal: 0x6E, NumpadDivide: 0x6F,
+  F1: 0x70, F2: 0x71, F3: 0x72, F4: 0x73, F5: 0x74, F6: 0x75,
+  F7: 0x76, F8: 0x77, F9: 0x78, F10: 0x79, F11: 0x7A, F12: 0x7B,
+  NumLock: 0x90, ScrollLock: 0x91,
+  Semicolon: 0xBA, Equal: 0xBB, Comma: 0xBC, Minus: 0xBD, Period: 0xBE,
+  Slash: 0xBF, Backquote: 0xC0, BracketLeft: 0xDB, Backslash: 0xDC, BracketRight: 0xDD, Quote: 0xDE,
+};
+for (let i = 0; i < 26; i++) RC_CODE_TO_VK['Key' + String.fromCharCode(65 + i)] = 65 + i;
+for (let i = 0; i <= 9; i++) RC_CODE_TO_VK['Digit' + i] = 48 + i;
+
+function screenOwnerUid(screenId) {
+  if (!screenId || screenId === 'mine') return 0;
+  const n = Number(screenId);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return isScreen(n) ? n - 1 : n;
+}
+
+function isRcControlling() {
+  return Boolean(room?.joined && room.rcState?.role === 'viewer' && screenOwnerUid(shown) === room.rcState.peerUid);
+}
+
+function sendRcReady(r, ready, acProtected = false, drawDisabled = false) {
+  if (!r?.joined) return;
+  const payload = {
+    type: 'rc-ready',
+    ready: Boolean(ready),
+    acProtected: Boolean(acProtected),
+    drawDisabled: Boolean(drawDisabled),
+  };
+  if (r.chatWs?.readyState === WebSocket.OPEN) {
+    try { r.chatWs.send(JSON.stringify(payload)); } catch {}
+  } else if (ready || acProtected || drawDisabled) {
+    sendRoomWs(r, payload);
   }
-}).catch(() => {});
+}
+
+function sendRcInput(event) {
+  const r = room;
+  if (!r?.joined || r.rcState?.role !== 'viewer') return;
+  if (r.chatWs?.readyState !== WebSocket.OPEN) return;
+  try {
+    r.chatWs.send(JSON.stringify({
+      type: 'rc-input',
+      toUid: r.rcState.peerUid,
+      event,
+    }));
+  } catch {}
+}
+
+function renderRcUi(r = room) {
+  const btn = $('stageRcBtn');
+  const label = $('stageRcLabel');
+  const reqBanner = $('rcRequestBanner');
+  const reqText = $('rcRequestText');
+  const activeBanner = $('rcActiveBanner');
+  const activeText = $('rcActiveText');
+  const imeInput = $('rcImeInput');
+  const stageEl = $('stage');
+
+  const ownerUid = screenOwnerUid(shown);
+  const canRequest = Boolean(r?.joined && ownerUid > 0 && r.rcHosts?.has(ownerUid));
+  const hostAcProtected = Boolean(r?.joined && ownerUid > 0 && r.acHosts?.has(ownerUid));
+  const hostDrawDisabled = Boolean(r?.joined && ownerUid > 0 && r.drawOffHosts?.has(ownerUid));
+  const viewerActive = Boolean(r?.joined && r.rcState?.role === 'viewer' && r.rcState.peerUid === ownerUid);
+
+  if ($('stageAcPill')) {
+    $('stageAcPill').hidden = !hostAcProtected;
+  }
+  if ($('stageDrawBtn')) {
+    const drawAllowed = Boolean(rendering && !hostDrawDisabled);
+    $('stageDrawBtn').disabled = !drawAllowed;
+    if (!drawAllowed) {
+      if (stageDrawActive) setStageDrawMode(false);
+      if ($('drawColorPopover')) $('drawColorPopover').hidden = true;
+    }
+  }
+
+  if (btn && label) {
+    btn.hidden = !(canRequest || viewerActive);
+    if (viewerActive) {
+      label.textContent = t('rcStopBtn');
+      btn.title = t('rcStopBtn');
+      btn.dataset.active = 'true';
+      btn.disabled = false;
+    } else if (r?.rcPendingOut && r.rcPendingOut === ownerUid) {
+      label.textContent = t('rcRequesting');
+      btn.title = t('rcRequesting');
+      btn.dataset.active = 'true';
+      btn.disabled = false;
+    } else {
+      label.textContent = t('rcRequestBtn');
+      btn.title = t('rcRequestBtn');
+      btn.dataset.active = 'false';
+      btn.disabled = !canRequest;
+    }
+  }
+
+  if ($('stageZoomBtn')) {
+    $('stageZoomBtn').disabled = !rendering || isRcControlling();
+  }
+
+  if (reqBanner && reqText) {
+    const pending = r?.joined ? r.rcPendingIn : null;
+    reqBanner.hidden = !pending;
+    if (pending) reqText.textContent = t('rcPromptTitle', { name: pending.fromName });
+  }
+
+  if (activeBanner && activeText) {
+    const st = r?.joined ? r.rcState : null;
+    activeBanner.hidden = !st;
+    if (st) {
+      activeBanner.dataset.role = st.role;
+      activeText.textContent = t(
+        st.role === 'host' ? 'rcControlledBanner' : 'rcControllingBanner',
+        { name: st.peerName }
+      );
+      if (imeInput) imeInput.hidden = st.role !== 'viewer';
+      if ($('rcKeysToggleBtn')) $('rcKeysToggleBtn').hidden = st.role !== 'viewer';
+      if (st.role !== 'viewer' && $('rcKeysBar')) {
+        $('rcKeysBar').hidden = true;
+        $('rcKeysToggleBtn')?.setAttribute('aria-expanded', 'false');
+      }
+    } else {
+      if (imeInput) {
+        imeInput.hidden = true;
+        imeInput.value = '';
+      }
+      if ($('rcKeysToggleBtn')) {
+        $('rcKeysToggleBtn').hidden = true;
+        $('rcKeysToggleBtn').setAttribute('aria-expanded', 'false');
+      }
+      if ($('rcKeysBar')) $('rcKeysBar').hidden = true;
+    }
+  }
+
+  if (stageEl) {
+    if (isRcControlling()) stageEl.dataset.rc = 'controlling';
+    else delete stageEl.dataset.rc;
+  }
+}
+
+function stopRemoteControl(r, reason = '', notifyPeer = true) {
+  if (!r) return;
+  const prev = r.rcState;
+  const pendingIn = r.rcPendingIn;
+  const pendingOut = r.rcPendingOut;
+  r.rcState = null;
+  r.rcPendingOut = 0;
+  r.rcPendingIn = null;
+  r.rcAllowing = false;
+  if (r.rcPendingTimer) { clearTimeout(r.rcPendingTimer); r.rcPendingTimer = null; }
+  if (pendingIn && notifyPeer && r.chatWs?.readyState === WebSocket.OPEN) {
+    try {
+      r.chatWs.send(JSON.stringify({
+        type: 'rc-response',
+        toUid: pendingIn.fromUid,
+        accepted: false,
+        reason: reason || 'denied',
+      }));
+    } catch {}
+  }
+  if (pendingOut && notifyPeer && r.chatWs?.readyState === WebSocket.OPEN) {
+    try {
+      r.chatWs.send(JSON.stringify({
+        type: 'rc-revoke',
+        toUid: pendingOut,
+        reason: 'cancelled',
+      }));
+    } catch {}
+  }
+  if (prev) {
+    if (prev.role === 'host' && desktopApp?.rcSetActive) {
+      desktopApp.rcSetActive({ active: false }).catch(() => {});
+    }
+    if (notifyPeer && r.chatWs?.readyState === WebSocket.OPEN) {
+      if (prev.role === 'viewer') {
+        try {
+          r.chatWs.send(JSON.stringify({
+            type: 'rc-input',
+            toUid: prev.peerUid,
+            event: { kind: 'releaseAll' },
+          }));
+        } catch {}
+      }
+      try {
+        r.chatWs.send(JSON.stringify({
+          type: 'rc-revoke',
+          toUid: prev.peerUid,
+          reason: reason || 'ended',
+        }));
+      } catch {}
+    }
+    if (reason === 'anticheat') noteKey('rcAnticheatNote');
+    else if (reason) noteKey('rcRevokedNote');
+  }
+  renderRcUi(r);
+}
+
+function handleRcWsMessage(r, msg) {
+  if (!r.rcHosts) r.rcHosts = new Set();
+  if (!r.acHosts) r.acHosts = new Set();
+  if (!r.drawOffHosts) r.drawOffHosts = new Set();
+  if (msg.type === 'rc-hosts') {
+    r.rcHosts = new Set((Array.isArray(msg.hosts) ? msg.hosts : []).map(Number).filter(n => n > 0));
+    r.acHosts = new Set((Array.isArray(msg.acHosts) ? msg.acHosts : []).map(Number).filter(n => n > 0));
+    r.drawOffHosts = new Set((Array.isArray(msg.drawOffHosts) ? msg.drawOffHosts : []).map(Number).filter(n => n > 0));
+    if (r.rcState?.role === 'viewer' && !r.rcHosts.has(r.rcState.peerUid)) {
+      stopRemoteControl(r, 'ended', false);
+      return;
+    }
+    if (r.rcPendingOut && !r.rcHosts.has(r.rcPendingOut)) {
+      r.rcPendingOut = 0;
+    }
+    renderRcUi(r);
+    return;
+  }
+  if (msg.type === 'rc-request') {
+    const fromUid = Number(msg.fromUid);
+    if (!Number.isFinite(fromUid) || fromUid <= 0) return;
+    const hostEligible = Boolean(desktopApp?.isElectron && desktopApp?.rcSetActive && r.screen?.published && r.screen?.rcMeta?.kind === 'screen');
+    if (!hostEligible) {
+      sendRoomWs(r, { type: 'rc-response', toUid: fromUid, accepted: false, reason: 'unavailable' });
+      return;
+    }
+    if (r.rcState?.role === 'host' || r.rcPendingIn || r.rcAllowing) {
+      sendRoomWs(r, { type: 'rc-response', toUid: fromUid, accepted: false, reason: 'busy' });
+      return;
+    }
+    const fromName = String(msg.fromName || displayName(r, fromUid));
+    r.rcPendingIn = { fromUid, fromName };
+    sfx.rcRequest();
+    desktopApp?.notifyRcRequest?.(fromName);
+    renderRcUi(r);
+    return;
+  }
+  if (msg.type === 'rc-response') {
+    const fromUid = Number(msg.fromUid);
+    if (!r.rcPendingOut || r.rcPendingOut !== fromUid) return;
+    r.rcPendingOut = 0;
+    if (r.rcPendingTimer) { clearTimeout(r.rcPendingTimer); r.rcPendingTimer = null; }
+    if (msg.accepted) {
+      r.rcState = {
+        role: 'viewer',
+        peerUid: fromUid,
+        peerName: String(msg.fromName || displayName(r, fromUid)),
+      };
+      if (stageZoom > 1) zoomStageAt(1);
+      setStageDrawMode(false);
+      renderRcUi(r);
+    } else {
+      const reason = String(msg.reason || 'denied');
+      noteKey(reason === 'anticheat' ? 'rcAnticheatNote' : reason === 'busy' ? 'rcBusyNote' : 'rcDeniedNote');
+      renderRcUi(r);
+    }
+    return;
+  }
+  if (msg.type === 'rc-revoke') {
+    const fromUid = Number(msg.fromUid);
+    if (r.rcState?.peerUid === fromUid) {
+      stopRemoteControl(r, String(msg.reason || 'ended'), false);
+    } else if (r.rcPendingIn?.fromUid === fromUid) {
+      r.rcPendingIn = null;
+      renderRcUi(r);
+    }
+    return;
+  }
+  if (msg.type === 'rc-peer-left') {
+    const leftUid = Number(msg.uid);
+    r.rcHosts.delete(leftUid);
+    r.acHosts.delete(leftUid);
+    r.drawOffHosts.delete(leftUid);
+    if (r.rcState?.peerUid === leftUid) {
+      stopRemoteControl(r, 'ended', false);
+      return;
+    }
+    if (r.rcPendingIn?.fromUid === leftUid) r.rcPendingIn = null;
+    if (r.rcPendingOut === leftUid) r.rcPendingOut = 0;
+    renderRcUi(r);
+    return;
+  }
+  if (msg.type === 'rc-input') {
+    if (r.rcState?.role === 'host' && Number(msg.fromUid) === r.rcState.peerUid && msg.event && desktopApp?.rcSendInput) {
+      desktopApp.rcSendInput(msg.event);
+    }
+  }
+}
+
+function getRcPoint(e, clamp = false) {
+  const v = $('video')?.querySelector('video');
+  if (!v || !v.videoWidth || !v.videoHeight) return null;
+  const rect = v.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  const videoRatio = v.videoWidth / v.videoHeight;
+  const boxRatio = rect.width / rect.height;
+  let renderW = rect.width;
+  let renderH = rect.height;
+  let offsetX = 0;
+  let offsetY = 0;
+  if (stageFit === 'cover') {
+    if (videoRatio > boxRatio) {
+      renderH = rect.height;
+      renderW = rect.height * videoRatio;
+      offsetX = (rect.width - renderW) / 2;
+    } else {
+      renderW = rect.width;
+      renderH = rect.width / videoRatio;
+      offsetY = (rect.height - renderH) / 2;
+    }
+  } else {
+    if (videoRatio > boxRatio) {
+      renderW = rect.width;
+      renderH = rect.width / videoRatio;
+      offsetY = (rect.height - renderH) / 2;
+    } else {
+      renderH = rect.height;
+      renderW = rect.height * videoRatio;
+      offsetX = (rect.width - renderW) / 2;
+    }
+  }
+  let nx = (e.clientX - (rect.left + offsetX)) / renderW;
+  let ny = (e.clientY - (rect.top + offsetY)) / renderH;
+  if (!clamp && (nx < 0 || nx > 1 || ny < 0 || ny > 1)) return null;
+  nx = Math.max(0, Math.min(1, nx));
+  ny = Math.max(0, Math.min(1, ny));
+  return { x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)) };
+}
+
+function spawnRcRipple(clientX, clientY) {
+  const st = $('stage');
+  if (!st) return;
+  const rect = st.getBoundingClientRect();
+  const dot = document.createElement('span');
+  dot.className = 'rc-ripple';
+  dot.style.left = (clientX - rect.left) + 'px';
+  dot.style.top = (clientY - rect.top) + 'px';
+  st.appendChild(dot);
+  setTimeout(() => dot.remove(), 380);
+}
+
+if (desktopApp?.onRcRevoked) {
+  desktopApp.onRcRevoked(reason => {
+    if (room) stopRemoteControl(room, reason || 'hotkey', true);
+  });
+}
+if (desktopApp?.onAntiCheatStatus) {
+  desktopApp.onAntiCheatStatus(blocked => {
+    const r = room;
+    if (!r?.joined) return;
+    r.selfAcBlocked = Boolean(blocked);
+    if (r.screen?.published) {
+      const isFullScreen = r.screen?.rcMeta?.kind === 'screen';
+      const drawOff = r.screen?.rcMeta?.allowDraw === false;
+      sendRcReady(r, Boolean(isFullScreen && desktopApp?.rcSetActive && !blocked), Boolean(blocked), drawOff);
+      if (!blocked && isFullScreen && desktopApp?.setStageOverlay && (r.screen?.rcMeta?.allowDraw !== false || r.screen?.rcMeta?.allowDanmaku !== false)) {
+        desktopApp.setStageOverlay({
+          active: true,
+          sourceId: r.screen.rcMeta.sourceId || '',
+          displayId: r.screen.rcMeta.displayId || '',
+        }).catch(() => {});
+      }
+    }
+  });
+}
+
+if ($('stageRcBtn')) {
+  $('stageRcBtn').onclick = () => {
+    const r = room;
+    if (!r?.joined) return;
+    if (r.rcState?.role === 'viewer') {
+      stopRemoteControl(r, 'ended', true);
+      return;
+    }
+    const ownerUid = screenOwnerUid(shown);
+    if (r.rcPendingOut && r.rcPendingOut === ownerUid) {
+      sendRoomWs(r, { type: 'rc-revoke', toUid: ownerUid, reason: 'cancelled' });
+      r.rcPendingOut = 0;
+      if (r.rcPendingTimer) { clearTimeout(r.rcPendingTimer); r.rcPendingTimer = null; }
+      renderRcUi(r);
+      return;
+    }
+    if (!ownerUid || !r.rcHosts?.has(ownerUid)) return;
+    if (r.rcPendingOut && r.rcPendingOut !== ownerUid) {
+      sendRoomWs(r, { type: 'rc-revoke', toUid: r.rcPendingOut, reason: 'cancelled' });
+    }
+    r.rcPendingOut = ownerUid;
+    sendRoomWs(r, { type: 'rc-request', toUid: ownerUid });
+    if (r.rcPendingTimer) clearTimeout(r.rcPendingTimer);
+    r.rcPendingTimer = setTimeout(() => {
+      if (room === r && r.rcPendingOut === ownerUid) {
+        sendRoomWs(r, { type: 'rc-revoke', toUid: ownerUid, reason: 'timeout' });
+        r.rcPendingOut = 0;
+        r.rcPendingTimer = null;
+        renderRcUi(r);
+      }
+    }, 30000);
+    renderRcUi(r);
+  };
+}
+
+if ($('rcAllowBtn')) {
+  $('rcAllowBtn').onclick = async () => {
+    const r = room;
+    const pending = r?.rcPendingIn;
+    if (!r?.joined || !pending || r.rcAllowing || !desktopApp?.rcSetActive) return;
+    r.rcPendingIn = null;
+    r.rcAllowing = true;
+    renderRcUi(r);
+    const res = await desktopApp.rcSetActive({
+      active: true,
+      sourceId: r.screen?.rcMeta?.sourceId || '',
+      displayId: r.screen?.rcMeta?.displayId || '',
+    }).catch(() => ({ ok: false, reason: 'error' }));
+    r.rcAllowing = false;
+    if (room !== r || !r.joined || !r.screen?.published) {
+      desktopApp.rcSetActive({ active: false }).catch(() => {});
+      return;
+    }
+    if (!res?.ok) {
+      const reason = res?.reason === 'anticheat' ? 'anticheat' : 'denied';
+      sendRoomWs(r, { type: 'rc-response', toUid: pending.fromUid, accepted: false, reason });
+      if (reason === 'anticheat') noteKey('rcAnticheatNote');
+      renderRcUi(r);
+      return;
+    }
+    r.rcState = { role: 'host', peerUid: pending.fromUid, peerName: pending.fromName };
+    sendRoomWs(r, { type: 'rc-response', toUid: pending.fromUid, accepted: true });
+    renderRcUi(r);
+  };
+}
+
+if ($('rcDenyBtn')) {
+  $('rcDenyBtn').onclick = () => {
+    const r = room;
+    const pending = r?.rcPendingIn;
+    if (!r?.joined || !pending) return;
+    r.rcPendingIn = null;
+    sendRoomWs(r, { type: 'rc-response', toUid: pending.fromUid, accepted: false, reason: 'denied' });
+    renderRcUi(r);
+  };
+}
+
+if ($('rcStopBtn')) {
+  $('rcStopBtn').onclick = () => {
+    if (room) stopRemoteControl(room, 'ended', true);
+  };
+}
+
+if ($('stage')) {
+  const st = $('stage');
+  let lastMoveSent = 0;
+  let touchTimer = null;
+  let touchLongPressed = false;
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchPt = null;
+  let touchDragging = false;
+  const activeTouches = new Map();
+  let lastTwoFingerY = null;
+  const heldMouseBtns = new Set();
+
+  const clearTouchTimer = () => {
+    if (touchTimer) { clearTimeout(touchTimer); touchTimer = null; }
+  };
+
+  const releaseAllMouseBtns = e => {
+    if (!heldMouseBtns.size) return;
+    const pt = (e && getRcPoint(e, true)) || { x: 0.5, y: 0.5 };
+    for (const btn of heldMouseBtns) {
+      sendRcInput({ kind: 'up', x: pt.x, y: pt.y, btn });
+    }
+    heldMouseBtns.clear();
+  };
+
+  st.addEventListener('contextmenu', e => {
+    if (isRcControlling()) e.preventDefault();
+  });
+
+  st.addEventListener('pointermove', e => {
+    if (!isRcControlling()) return;
+    if (e.pointerType === 'touch') {
+      activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activeTouches.size >= 2) {
+        clearTouchTimer();
+        const pts = [...activeTouches.values()];
+        const avgY = (pts[0].y + pts[1].y) / 2;
+        if (lastTwoFingerY !== null) {
+          const dy = Math.round((avgY - lastTwoFingerY) * 3);
+          if (Math.abs(dy) >= 6) {
+            const pt = getRcPoint(e, true);
+            if (pt) sendRcInput({ kind: 'wheel', x: pt.x, y: pt.y, dx: 0, dy });
+            lastTwoFingerY = avgY;
+          }
+        } else {
+          lastTwoFingerY = avgY;
+        }
+        return;
+      }
+      if (touchTimer && Math.hypot(e.clientX - touchStartX, e.clientY - touchStartY) > 12) {
+        clearTouchTimer();
+        if (!touchLongPressed && !touchDragging && touchPt) {
+          touchDragging = true;
+          sendRcInput({ kind: 'down', x: touchPt.x, y: touchPt.y, btn: 0 });
+          heldMouseBtns.add(0);
+        }
+      }
+    }
+    const now = performance.now();
+    if (now - lastMoveSent < 33) return;
+    const pt = getRcPoint(e, heldMouseBtns.size > 0);
+    if (!pt) return;
+    lastMoveSent = now;
+    sendRcInput({ kind: 'move', x: pt.x, y: pt.y });
+  });
+
+  st.addEventListener('pointerdown', e => {
+    if (!isRcControlling()) return;
+    if (document.activeElement === $('rcImeInput')) $('rcImeInput').blur();
+    const pt = getRcPoint(e);
+    if (!pt) return;
+    e.preventDefault();
+    try { st.setPointerCapture(e.pointerId); } catch {}
+    if (e.pointerType === 'touch') {
+      activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activeTouches.size >= 2) {
+        clearTouchTimer();
+        const pts = [...activeTouches.values()];
+        lastTwoFingerY = (pts[0].y + pts[1].y) / 2;
+        return;
+      }
+      touchLongPressed = false;
+      touchDragging = false;
+      touchStartX = e.clientX;
+      touchStartY = e.clientY;
+      touchPt = pt;
+      sendRcInput({ kind: 'move', x: pt.x, y: pt.y });
+      clearTouchTimer();
+      touchTimer = setTimeout(() => {
+        touchTimer = null;
+        if (!isRcControlling() || !touchPt) return;
+        touchLongPressed = true;
+        sendRcInput({ kind: 'down', x: touchPt.x, y: touchPt.y, btn: 2 });
+        sendRcInput({ kind: 'up', x: touchPt.x, y: touchPt.y, btn: 2 });
+        spawnRcRipple(touchStartX, touchStartY);
+      }, 450);
+      return;
+    }
+    const btn = e.button === 1 ? 1 : (e.button === 2 ? 2 : 0);
+    heldMouseBtns.add(btn);
+    sendRcInput({ kind: 'down', x: pt.x, y: pt.y, btn });
+    spawnRcRipple(e.clientX, e.clientY);
+  });
+
+  st.addEventListener('pointerup', e => {
+    try { if (st.hasPointerCapture?.(e.pointerId)) st.releasePointerCapture(e.pointerId); } catch {}
+    if (e.pointerType === 'touch') {
+      activeTouches.delete(e.pointerId);
+      if (activeTouches.size < 2) lastTwoFingerY = null;
+    }
+    if (!isRcControlling()) {
+      clearTouchTimer();
+      heldMouseBtns.clear();
+      return;
+    }
+    if (e.pointerType === 'touch') {
+      const hadTimer = Boolean(touchTimer);
+      clearTouchTimer();
+      if (touchDragging) {
+        touchDragging = false;
+        releaseAllMouseBtns(e);
+      } else if (hadTimer && !touchLongPressed) {
+        const pt = getRcPoint(e, true) || touchPt;
+        if (pt) {
+          sendRcInput({ kind: 'down', x: pt.x, y: pt.y, btn: 0 });
+          sendRcInput({ kind: 'up', x: pt.x, y: pt.y, btn: 0 });
+          spawnRcRipple(e.clientX, e.clientY);
+        }
+      }
+      touchPt = null;
+      return;
+    }
+    const btn = e.button === 1 ? 1 : (e.button === 2 ? 2 : 0);
+    if (!heldMouseBtns.delete(btn)) return;
+    const pt = getRcPoint(e, true);
+    if (pt) sendRcInput({ kind: 'up', x: pt.x, y: pt.y, btn });
+  });
+
+  st.addEventListener('pointercancel', e => {
+    activeTouches.delete(e.pointerId);
+    if (activeTouches.size < 2) lastTwoFingerY = null;
+    clearTouchTimer();
+    touchDragging = false;
+    releaseAllMouseBtns(e);
+  });
+}
+
+function isRcKeyBlockedByUi() {
+  const el = document.activeElement;
+  if (el) {
+    const tag = el.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable) return true;
+  }
+  if ($('settingsPanel') && !$('settingsPanel').hidden) return true;
+  if ($('chatLightbox') && !$('chatLightbox').hidden) return true;
+  if ($('sourceDialog')?.open) return true;
+  return false;
+}
+
+document.addEventListener('keydown', e => {
+  if (!isRcControlling() || isRcKeyBlockedByUi()) return;
+  if (e.isComposing || e.keyCode === 229) return;
+  if ((e.ctrlKey && e.altKey && e.code === 'Delete') || (e.metaKey && e.code === 'KeyL')) {
+    e.preventDefault();
+    return;
+  }
+  const vk = RC_CODE_TO_VK[e.code];
+  if (!vk) return;
+  e.preventDefault();
+  sendRcInput({ kind: 'keydown', vk });
+});
+
+document.addEventListener('keyup', e => {
+  if (!isRcControlling() || isRcKeyBlockedByUi()) return;
+  if (e.isComposing || e.keyCode === 229) return;
+  const vk = RC_CODE_TO_VK[e.code];
+  if (!vk) return;
+  e.preventDefault();
+  sendRcInput({ kind: 'keyup', vk });
+});
+
+window.addEventListener('blur', () => {
+  if (isRcControlling()) sendRcInput({ kind: 'releaseAll' });
+});
+
+if ($('rcImeInput')) {
+  const ime = $('rcImeInput');
+  let composing = false;
+  let lastCompText = '';
+  let lastCompTs = 0;
+  ime.addEventListener('compositionstart', () => { composing = true; });
+  ime.addEventListener('compositionend', e => {
+    composing = false;
+    const txt = String(e.data || ime.value || '');
+    ime.value = '';
+    if (txt && isRcControlling()) {
+      lastCompText = txt;
+      lastCompTs = Date.now();
+      sendRcInput({ kind: 'text', text: [...txt].slice(0, 64).join('') });
+    }
+  });
+  ime.addEventListener('keydown', e => {
+    if (composing || e.isComposing || !isRcControlling()) return;
+    if (!ime.value) {
+      const forwardMap = { Enter: 0x0D, Backspace: 0x08, Tab: 0x09, Escape: 0x1B, Delete: 0x2E, ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28 };
+      const vk = forwardMap[e.key];
+      if (vk) {
+        e.preventDefault();
+        sendRcInput({ kind: 'keydown', vk });
+        sendRcInput({ kind: 'keyup', vk });
+      }
+    }
+  });
+  ime.addEventListener('paste', e => {
+    if (!isRcControlling()) return;
+    e.preventDefault();
+    const txt = e.clipboardData?.getData('text') || '';
+    ime.value = '';
+    if (txt) sendRcInput({ kind: 'text', text: [...txt].slice(0, 64).join('') });
+  });
+  ime.addEventListener('input', () => {
+    if (composing || !isRcControlling()) return;
+    const txt = ime.value;
+    ime.value = '';
+    if (!txt) return;
+    if (txt === lastCompText && Date.now() - lastCompTs < 80) return;
+    sendRcInput({ kind: 'text', text: [...txt].slice(0, 64).join('') });
+  });
+}
+
+if (!window.isSecureContext) noteKey('noteNeedHttps');
+
+// ---- Collapsible Remote Control Shortcut Keys Bar ----
+if ($('rcKeysToggleBtn') && $('rcKeysBar')) {
+  $('rcKeysToggleBtn').onclick = () => {
+    const open = $('rcKeysBar').hidden;
+    $('rcKeysBar').hidden = !open;
+    $('rcKeysToggleBtn').setAttribute('aria-expanded', String(open));
+  };
+  const RC_SHORTCUT_MAP = {
+    esc: [0x1B],
+    win: [0x5B],
+    alttab: [0xA4, 0x09],
+    copy: [0xA2, 0x43],
+    paste: [0xA2, 0x56],
+    undo: [0xA2, 0x5A],
+    del: [0x2E],
+  };
+  for (const btn of $('rcKeysBar').querySelectorAll('.rc-key-pill[data-rckey]')) {
+    btn.onmousedown = e => e.preventDefault();
+    btn.onclick = () => {
+      btn.blur();
+      if (!isRcControlling()) return;
+      const seq = RC_SHORTCUT_MAP[btn.dataset.rckey];
+      if (!seq) return;
+      for (const vk of seq) sendRcInput({ kind: 'keydown', vk });
+      setTimeout(() => {
+        for (let i = seq.length - 1; i >= 0; i--) sendRcInput({ kind: 'keyup', vk: seq[i] });
+      }, 45);
+    };
+  }
+}
+
+// ---- Laser Pen Screen Annotation (3.5s Auto-Fade, Zero Clutter) ----
+let stageDrawActive = false;
+let activeDrawStroke = null;
+const stageDrawStrokes = [];
+let stageDrawRaf = 0;
+
+function clearStageDrawings() {
+  activeDrawStroke = null;
+  stageDrawStrokes.length = 0;
+  if (stageDrawRaf) {
+    cancelAnimationFrame(stageDrawRaf);
+    stageDrawRaf = 0;
+  }
+  const canvas = $('stageDrawCanvas');
+  const ctx = canvas?.getContext?.('2d');
+  if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+function currentStreamTargetUid() {
+  if (!room?.joined || !shown) return 0;
+  return shown === 'mine' ? room.uid : screenOwnerUid(shown);
+}
+
+function setStageDrawMode(on) {
+  stageDrawActive = Boolean(on && rendering && !isRcControlling());
+  if (!stageDrawActive) activeDrawStroke = null;
+  if ($('stageDrawBtn')) $('stageDrawBtn').setAttribute('aria-pressed', String(stageDrawActive));
+  if ($('stage')) {
+    if (stageDrawActive) $('stage').dataset.draw = 'true';
+    else delete $('stage').dataset.draw;
+  }
+}
+
+function getStageVideoDrawBox() {
+  const canvas = $('stageDrawCanvas');
+  const v = $('video')?.querySelector('video');
+  if (!canvas || !v || !v.videoWidth || !v.videoHeight) return null;
+  const cRect = canvas.getBoundingClientRect();
+  const vRect = v.getBoundingClientRect();
+  if (cRect.width <= 0 || cRect.height <= 0 || vRect.width <= 0 || vRect.height <= 0) return null;
+  const videoRatio = v.videoWidth / v.videoHeight;
+  const boxRatio = vRect.width / vRect.height;
+  let renderW = vRect.width, renderH = vRect.height, offX = 0, offY = 0;
+  if (stageFit === 'cover') {
+    if (videoRatio > boxRatio) { renderW = vRect.height * videoRatio; offX = (vRect.width - renderW) / 2; }
+    else { renderH = vRect.width / videoRatio; offY = (vRect.height - renderH) / 2; }
+  } else {
+    if (videoRatio > boxRatio) { renderH = vRect.width / videoRatio; offY = (vRect.height - renderH) / 2; }
+    else { renderW = vRect.height * videoRatio; offX = (vRect.width - renderW) / 2; }
+  }
+  return {
+    cw: cRect.width,
+    ch: cRect.height,
+    left: (vRect.left - cRect.left) + offX,
+    top: (vRect.top - cRect.top) + offY,
+    w: renderW,
+    h: renderH,
+  };
+}
+
+function scheduleStageDrawLoop() {
+  if (stageDrawRaf) return;
+  const tick = () => {
+    stageDrawRaf = 0;
+    const canvas = $('stageDrawCanvas');
+    if (!canvas) return;
+    const now = performance.now();
+    for (let i = stageDrawStrokes.length - 1; i >= 0; i--) {
+      if (now - stageDrawStrokes[i].ts > 3500) stageDrawStrokes.splice(i, 1);
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const box = getStageVideoDrawBox();
+    if (!box || !stageDrawStrokes.length) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const needW = Math.round(box.cw * dpr);
+    const needH = Math.round(box.ch * dpr);
+    if (canvas.width !== needW || canvas.height !== needH) {
+      canvas.width = needW;
+      canvas.height = needH;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, box.cw, box.ch);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const s of stageDrawStrokes) {
+      const age = now - s.ts;
+      const alpha = age < 2300 ? 0.95 : Math.max(0, 0.95 * (1 - (age - 2300) / 1200));
+      if (alpha <= 0 || s.points.length < 2) continue;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = s.color || '#c084fc';
+      ctx.shadowColor = s.color || '#c084fc';
+      ctx.shadowBlur = 10;
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(box.left + s.points[0][0] * box.w, box.top + s.points[0][1] * box.h);
+      for (let i = 1; i < s.points.length; i++) {
+        ctx.lineTo(box.left + s.points[i][0] * box.w, box.top + s.points[i][1] * box.h);
+      }
+      ctx.stroke();
+      if (s.fromName) {
+        const tip = s.points[s.points.length - 1];
+        const tx = box.left + tip[0] * box.w + 8;
+        const ty = box.top + tip[1] * box.h - 8;
+        ctx.shadowBlur = 0;
+        ctx.font = '600 11px "Segoe UI","Microsoft YaHei UI",sans-serif';
+        const tw = ctx.measureText(s.fromName).width;
+        ctx.fillStyle = 'rgba(13, 15, 29, 0.72)';
+        ctx.beginPath();
+        ctx.roundRect(tx - 5, ty - 11, tw + 10, 16, 8);
+        ctx.fill();
+        ctx.fillStyle = s.color || '#e9d5ff';
+        ctx.fillText(s.fromName, tx, ty);
+      }
+      ctx.restore();
+    }
+    if (stageDrawStrokes.length) stageDrawRaf = requestAnimationFrame(tick);
+  };
+  stageDrawRaf = requestAnimationFrame(tick);
+}
+
+function capStrokesForUser(uid) {
+  if (!uid) return;
+  const owned = stageDrawStrokes.filter(s => s.fromUid === uid);
+  while (owned.length >= 4) {
+    const oldest = owned.shift();
+    const idx = stageDrawStrokes.indexOf(oldest);
+    if (idx !== -1) stageDrawStrokes.splice(idx, 1);
+  }
+}
+
+function handleIncomingStageDraw(r, msg) {
+  if (!Array.isArray(msg.points) || !msg.points.length) return;
+  if (r?.screen?.published && r.screen?.rcMeta?.allowDraw !== false && Number(msg.targetUid) === r.uid && desktopApp?.pushStageOverlayDraw) {
+    desktopApp.pushStageOverlayDraw({
+      strokeId: msg.strokeId || '',
+      fromUid: Number(msg.fromUid) || 0,
+      fromName: String(msg.fromName || ''),
+      color: msg.color || '#38bdf8',
+      points: msg.points,
+    });
+  }
+  if (!rendering) return;
+  const curTarget = currentStreamTargetUid();
+  if (!curTarget || Number(msg.targetUid) !== curTarget) return;
+  const now = performance.now();
+  const sid = msg.strokeId || '';
+  const existing = sid ? stageDrawStrokes.find(s => s.strokeId === sid) : null;
+  if (existing) {
+    for (const p of msg.points) {
+      const prev = existing.points[existing.points.length - 1];
+      if (prev && prev[0] === p[0] && prev[1] === p[1]) continue;
+      if (existing.points.length < 160) existing.points.push(p);
+    }
+    existing.ts = now;
+  } else {
+    const uid = Number(msg.fromUid) || 0;
+    capStrokesForUser(uid);
+    stageDrawStrokes.push({
+      strokeId: sid,
+      fromUid: uid,
+      fromName: String(msg.fromName || '').slice(0, 20),
+      color: msg.color || '#38bdf8',
+      points: msg.points.slice(),
+      ts: now,
+    });
+    if (stageDrawStrokes.length > 30) stageDrawStrokes.shift();
+  }
+  scheduleStageDrawLoop();
+}
+
+function applyDrawColorUI() {
+  const col = prefs.drawColor || '#c084fc';
+  if ($('stageDrawBtn')) $('stageDrawBtn').style.setProperty('--draw-color', col);
+  if ($('drawColorPopover')) {
+    for (const sw of $('drawColorPopover').querySelectorAll('.draw-color-swatch')) {
+      sw.setAttribute('aria-checked', String(sw.dataset.color === col));
+    }
+  }
+}
+applyDrawColorUI();
+
+if ($('stageDrawBtn')) {
+  const dBtn = $('stageDrawBtn');
+  const pop = $('drawColorPopover');
+  let lpTimer = null;
+  let lpFired = false;
+
+  const openColorPop = () => {
+    if (!pop || dBtn.disabled) return;
+    applyDrawColorUI();
+    pop.hidden = false;
+  };
+  const closeColorPop = () => {
+    if (pop) pop.hidden = true;
+  };
+
+  dBtn.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    cancelLp();
+    openColorPop();
+  });
+  dBtn.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'touch' || dBtn.disabled) return;
+    lpFired = false;
+    clearTimeout(lpTimer);
+    lpTimer = setTimeout(() => {
+      lpTimer = null;
+      lpFired = true;
+      openColorPop();
+    }, 400);
+  });
+  const cancelLp = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
+  dBtn.addEventListener('pointerup', cancelLp);
+  dBtn.addEventListener('pointercancel', cancelLp);
+  dBtn.addEventListener('pointerleave', cancelLp);
+
+  dBtn.onclick = () => {
+    if (lpFired) { lpFired = false; return; }
+    closeColorPop();
+    setStageDrawMode(!stageDrawActive);
+  };
+
+  if (pop) {
+    for (const sw of pop.querySelectorAll('.draw-color-swatch')) {
+      sw.onclick = e => {
+        e.stopPropagation();
+        if (sw.dataset.color) {
+          prefs.drawColor = sw.dataset.color;
+          savePrefs();
+          applyDrawColorUI();
+        }
+        closeColorPop();
+        if (!stageDrawActive && rendering) setStageDrawMode(true);
+      };
+    }
+    document.addEventListener('pointerdown', e => {
+      if (!pop.hidden && !pop.contains(e.target) && e.target !== dBtn && !dBtn.contains(e.target)) {
+        closeColorPop();
+      }
+    });
+  }
+}
+
+if ($('stage')) {
+  const st = $('stage');
+  let pendingDrawPts = [];
+  let lastDrawFlush = 0;
+
+  const flushDrawSegment = (stroke, force = false) => {
+    if (!stroke || pendingDrawPts.length < 2) return;
+    const now = performance.now();
+    if (!force && now - lastDrawFlush < 35) return;
+    if (!room?.joined || room.chatWs?.readyState !== WebSocket.OPEN) return;
+    const targetUid = currentStreamTargetUid();
+    if (targetUid <= 0) return;
+    lastDrawFlush = now;
+    do {
+      if (pendingDrawPts.length < 2) break;
+      const pts = pendingDrawPts.slice(0, 64);
+      pendingDrawPts.splice(0, pts.length - 1);
+      try {
+        room.chatWs.send(JSON.stringify({
+          type: 'stage-draw',
+          targetUid,
+          strokeId: stroke.strokeId,
+          color: stroke.color,
+          points: pts,
+        }));
+      } catch {}
+    } while (force && pendingDrawPts.length >= 2);
+  };
+
+  st.addEventListener('pointerdown', e => {
+    if (!stageDrawActive || isRcControlling() || e.button !== 0) return;
+    const pt = getRcPoint(e, true);
+    if (!pt) return;
+    e.preventDefault();
+    try { st.setPointerCapture(e.pointerId); } catch {}
+    const myUid = room?.uid || 0;
+    capStrokesForUser(myUid);
+    const sid = `${myUid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const color = prefs.drawColor || '#c084fc';
+    activeDrawStroke = {
+      strokeId: sid,
+      fromUid: myUid,
+      fromName: room?.nickname || '',
+      color,
+      points: [[pt.x, pt.y]],
+      ts: performance.now(),
+    };
+    pendingDrawPts = [[pt.x, pt.y]];
+    lastDrawFlush = performance.now();
+    stageDrawStrokes.push(activeDrawStroke);
+    scheduleStageDrawLoop();
+  });
+  st.addEventListener('pointermove', e => {
+    if (!activeDrawStroke || !stageDrawActive) return;
+    const pt = getRcPoint(e, true);
+    if (!pt) return;
+    const last = activeDrawStroke.points[activeDrawStroke.points.length - 1];
+    if (Math.hypot(pt.x - last[0], pt.y - last[1]) < 0.006) return;
+    if (activeDrawStroke.points.length < 160) {
+      const p = [pt.x, pt.y];
+      activeDrawStroke.points.push(p);
+      activeDrawStroke.ts = performance.now();
+      pendingDrawPts.push(p);
+      flushDrawSegment(activeDrawStroke, false);
+      scheduleStageDrawLoop();
+    }
+  });
+  const endDrawStroke = e => {
+    if (!activeDrawStroke) return;
+    try { if (st.hasPointerCapture?.(e.pointerId)) st.releasePointerCapture(e.pointerId); } catch {}
+    const finished = activeDrawStroke;
+    activeDrawStroke = null;
+    if (finished.points.length < 2) {
+      pendingDrawPts = [];
+      const idx = stageDrawStrokes.indexOf(finished);
+      if (idx !== -1) stageDrawStrokes.splice(idx, 1);
+      return;
+    }
+    flushDrawSegment(finished, true);
+  };
+  st.addEventListener('pointerup', endDrawStroke);
+  st.addEventListener('pointercancel', endDrawStroke);
+}
+
+// ---- Live Danmaku Overlay (Top 30% Subtle Lanes, Toggleable) ----
+let danmakuLaneIdx = 0;
+function spawnStageDanmaku(payload) {
+  const layer = $('stageDanmakuLayer');
+  const isObj = payload && typeof payload === 'object';
+  const rawText = isObj ? payload.text : payload;
+  const senderName = isObj ? String(payload.name || '').trim().slice(0, 20) : '';
+  if (!layer || !rawText) return;
+  const item = document.createElement('div');
+  item.className = 'danmaku-item';
+  const lane = danmakuLaneIdx++ % 3;
+  item.style.top = (6 + lane * 34) + 'px';
+  const dist = Math.max(320, (layer.clientWidth || 720) + 40);
+  const durSec = Math.max(5.2, Math.min(8.5, dist / 150));
+  item.style.setProperty('--dm-dist', dist + 'px');
+  item.style.animationDuration = durSec.toFixed(2) + 's';
+  if (senderName) {
+    const n = document.createElement('span');
+    n.className = 'danmaku-name';
+    n.textContent = senderName + '：';
+    item.appendChild(n);
+  }
+  const parts = String(rawText).slice(0, 80).split(/(\[sticker:[a-z0-9_-]+\])/gi);
+  for (const part of parts) {
+    const m = part.match(/^\[sticker:([a-z0-9_-]+)\]$/i);
+    if (m && CHAT_STICKER_SET.has(m[1].toLowerCase())) {
+      const img = document.createElement('img');
+      img.src = `/stickers/${m[1].toLowerCase()}.svg`;
+      img.alt = m[1].toLowerCase();
+      item.appendChild(img);
+    } else if (part) {
+      item.appendChild(document.createTextNode(part));
+    }
+  }
+  layer.appendChild(item);
+  setTimeout(() => item.remove(), Math.round(durSec * 1000) + 150);
+}
+if ($('stageDanmakuBtn')) {
+  $('stageDanmakuBtn').setAttribute('aria-pressed', String(Boolean(prefs.danmaku)));
+  $('stageDanmakuBtn').onclick = () => {
+    prefs.danmaku = !prefs.danmaku;
+    savePrefs();
+    $('stageDanmakuBtn').setAttribute('aria-pressed', String(prefs.danmaku));
+    if (!prefs.danmaku && $('stageDanmakuLayer')) $('stageDanmakuLayer').replaceChildren();
+  };
+}
+
+// ---- Desktop Client Version Check & Version Badges ----
+const LATEST_DESKTOP_VERSION = '1.2.6';
+const WEB_APP_VERSION = '1.2.6';
+(function renderVersionBadges() {
+  const isDesk = Boolean(desktopApp?.isElectron);
+  const deskVer = desktopApp?.appVersion || '';
+  const outdated = isDesk && deskVer !== LATEST_DESKTOP_VERSION;
+  const topEl = $('brandVersion');
+  const setEl = $('appVersionBadge');
+  if (topEl) {
+    topEl.textContent = outdated ? `v${WEB_APP_VERSION} · App ${deskVer ? 'v' + deskVer : '旧版'}` : `v${WEB_APP_VERSION}`;
+    topEl.toggleAttribute('data-outdated', outdated);
+  }
+  if (setEl) {
+    setEl.textContent = isDesk
+      ? `Web v${WEB_APP_VERSION} · Desktop ${deskVer ? 'v' + deskVer : '旧版'}`
+      : `Web v${WEB_APP_VERSION}`;
+    setEl.toggleAttribute('data-outdated', outdated);
+  }
+  if (outdated) {
+    noteKey('desktopUpdateNote', { ver: LATEST_DESKTOP_VERSION });
+  }
+})();
+
+refreshLanguageUI();

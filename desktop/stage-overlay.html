@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: transparent;
+    pointer-events: none;
+    user-select: none;
+    font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  }
+  #c {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    pointer-events: none;
+  }
+  #dm {
+    position: fixed;
+    inset: 14px 0 auto 0;
+    height: 32vh;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .dm-item {
+    position: absolute;
+    left: 100%;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: rgba(13, 15, 29, 0.58);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #f4f3ff;
+    font-size: 16px;
+    font-weight: 500;
+    white-space: nowrap;
+    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+    will-change: transform;
+    animation: fly linear forwards;
+  }
+  .dm-name {
+    color: #c4b5fd;
+    font-weight: 700;
+  }
+  .dm-item img {
+    width: 28px;
+    height: 28px;
+    display: block;
+  }
+  @keyframes fly {
+    0% { transform: translateX(0); opacity: 0.96; }
+    92% { opacity: 0.96; }
+    100% { transform: translateX(calc(-100% - var(--dm-dist, 1960px))); opacity: 0; }
+  }
+</style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="dm"></div>
+<script>
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const dm = document.getElementById('dm');
+  const STICKERS = new Set(['hi', 'love', 'lol', 'cry', 'angry', 'gg', 'shock', 'sleep', 'cheer', 'peek', 'dizzy', 'star']);
+  const strokes = [];
+  let raf = 0;
+  let laneIdx = 0;
+
+  function scheduleLoop() {
+    if (raf) return;
+    const tick = () => {
+      raf = 0;
+      const now = performance.now();
+      for (let i = strokes.length - 1; i >= 0; i--) {
+        if (now - strokes[i].ts > 3500) strokes.splice(i, 1);
+      }
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const nw = Math.round(w * dpr);
+      const nh = Math.round(h * dpr);
+      if (canvas.width !== nw || canvas.height !== nh) {
+        canvas.width = nw;
+        canvas.height = nh;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      if (!strokes.length) return;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (const s of strokes) {
+        const age = now - s.ts;
+        const alpha = age < 2300 ? 0.95 : Math.max(0, 0.95 * (1 - (age - 2300) / 1200));
+        if (alpha <= 0 || s.points.length < 2) continue;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = s.color || '#38bdf8';
+        ctx.shadowColor = s.color || '#38bdf8';
+        ctx.shadowBlur = 12;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(s.points[0][0] * w, s.points[0][1] * h);
+        for (let i = 1; i < s.points.length; i++) {
+          ctx.lineTo(s.points[i][0] * w, s.points[i][1] * h);
+        }
+        ctx.stroke();
+        if (s.fromName) {
+          const tip = s.points[s.points.length - 1];
+          const tx = tip[0] * w + 10;
+          const ty = tip[1] * h - 10;
+          ctx.shadowBlur = 0;
+          ctx.font = '600 12px "Segoe UI","Microsoft YaHei UI",sans-serif';
+          const tw = ctx.measureText(s.fromName).width;
+          ctx.fillStyle = 'rgba(13, 15, 29, 0.72)';
+          ctx.beginPath();
+          ctx.roundRect(tx - 6, ty - 13, tw + 12, 18, 9);
+          ctx.fill();
+          ctx.fillStyle = s.color || '#e9d5ff';
+          ctx.fillText(s.fromName, tx, ty);
+        }
+        ctx.restore();
+      }
+      if (strokes.length) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+  }
+
+  window.stageOverlayApi?.onDraw(data => {
+    if (!data || !Array.isArray(data.points) || !data.points.length) return;
+    const now = performance.now();
+    const sid = data.strokeId || '';
+    const existing = sid ? strokes.find(s => s.strokeId === sid) : null;
+    if (existing) {
+      for (const p of data.points) {
+        const prev = existing.points[existing.points.length - 1];
+        if (prev && prev[0] === p[0] && prev[1] === p[1]) continue;
+        if (existing.points.length < 160) existing.points.push(p);
+      }
+      existing.ts = now;
+    } else {
+      const uid = Number(data.fromUid) || 0;
+      if (uid > 0) {
+        const owned = strokes.filter(s => s.fromUid === uid);
+        while (owned.length >= 4) {
+          const oldest = owned.shift();
+          const idx = strokes.indexOf(oldest);
+          if (idx !== -1) strokes.splice(idx, 1);
+        }
+      }
+      strokes.push({
+        strokeId: sid,
+        fromUid: uid,
+        fromName: String(data.fromName || '').slice(0, 20),
+        color: data.color || '#38bdf8',
+        points: data.points.slice(),
+        ts: now,
+      });
+      if (strokes.length > 30) strokes.shift();
+    }
+    scheduleLoop();
+  });
+
+  window.stageOverlayApi?.onDanmaku(data => {
+    if (!data?.text) return;
+    const origin = String(data.origin || '').replace(/\/$/, '');
+    const item = document.createElement('div');
+    item.className = 'dm-item';
+    const lane = laneIdx++ % 4;
+    item.style.top = (8 + lane * 42) + 'px';
+    const dist = Math.max(600, window.innerWidth + 80);
+    const durSec = Math.max(6, Math.min(10, dist / 180));
+    item.style.setProperty('--dm-dist', dist + 'px');
+    item.style.animationDuration = durSec.toFixed(2) + 's';
+    if (data.name) {
+      const n = document.createElement('span');
+      n.className = 'dm-name';
+      n.textContent = String(data.name).slice(0, 20) + '：';
+      item.appendChild(n);
+    }
+    const parts = String(data.text).slice(0, 80).split(/(\[sticker:[a-z0-9_-]+\])/gi);
+    for (const part of parts) {
+      const m = part.match(/^\[sticker:([a-z0-9_-]+)\]$/i);
+      if (m && STICKERS.has(m[1].toLowerCase()) && origin) {
+        const img = document.createElement('img');
+        img.src = origin + '/stickers/' + m[1].toLowerCase() + '.svg';
+        img.alt = '';
+        item.appendChild(img);
+      } else if (part) {
+        item.appendChild(document.createTextNode(part));
+      }
+    }
+    dm.appendChild(item);
+    setTimeout(() => item.remove(), Math.round(durSec * 1000) + 200);
+  });
+</script>
+</body>
+</html>

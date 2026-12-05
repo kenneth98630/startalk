@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <title>星语 · StarTalk</title>
-  <link rel="stylesheet" href="/style.css?v=20">
+  <link rel="stylesheet" href="/style.css?v=31">
 </head>
 <body class="discord-shell" data-joined="false" data-has-stream="false">
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -43,6 +43,12 @@
     <symbol id="i-camera" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></symbol>
     <symbol id="i-zoom" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35M11 8v6M8 11h6"/></symbol>
     <symbol id="i-fit" viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></symbol>
+    <symbol id="i-pip" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="8" height="6" rx="1" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-cursor" viewBox="0 0 24 24"><path d="m4 4 7.07 17 2.51-7.39L21 11.07 4 4Z"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
+    <symbol id="i-danmaku" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h6M11 13h6M7 13h1"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M9 15h6"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6.5v5.2c0 4.6 3.4 8.7 8 9.8 4.6-1.1 8-5.2 8-9.8V6.5L12 3Z"/></symbol>
   </svg>
 
   <!-- Single Clean Top Bar (No Duplicate Tabs) -->
@@ -51,6 +57,7 @@
       <div class="app-location">
         <img class="brand-logo" src="/gem.svg" alt="" width="20" height="20">
         <span class="wordmark" data-i18n="brand">星语</span>
+        <span class="brand-version" id="brandVersion">v1.2.6</span>
         <span class="connection" id="state" data-status="idle" role="status">尚未进房</span>
       </div>
       <div class="app-bar-meta">
@@ -237,6 +244,39 @@
               <button class="button quiet icon-button stage-tool-btn" id="stageShotBtn" type="button" data-i18n-title="stageShotTitle" title="截图到剪贴板" disabled>
                 <svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>
               </button>
+              <button class="button quiet icon-button stage-tool-btn" id="stagePipBtn" type="button" data-i18n-title="stagePipTitle" title="画中画小窗" disabled>
+                <svg class="icon" aria-hidden="true"><use href="#i-pip"/></svg>
+              </button>
+              <div class="stage-draw-wrap">
+                <button class="button quiet icon-button stage-tool-btn stage-draw-btn" id="stageDrawBtn" type="button" data-i18n-title="stageDrawTitle" title="屏幕画笔标注（右键/长按换色）" aria-pressed="false" disabled>
+                  <svg class="icon" aria-hidden="true"><use href="#i-pen"/></svg>
+                  <span class="stage-draw-dot" aria-hidden="true"></span>
+                </button>
+                <div class="draw-color-popover" id="drawColorPopover" hidden>
+                  <button class="draw-color-swatch" type="button" data-color="#c084fc" style="--sw:#c084fc" aria-label="紫色"></button>
+                  <button class="draw-color-swatch" type="button" data-color="#38bdf8" style="--sw:#38bdf8" aria-label="天蓝"></button>
+                  <button class="draw-color-swatch" type="button" data-color="#fb7185" style="--sw:#fb7185" aria-label="粉红"></button>
+                  <button class="draw-color-swatch" type="button" data-color="#34d399" style="--sw:#34d399" aria-label="翠绿"></button>
+                  <button class="draw-color-swatch" type="button" data-color="#fbbf24" style="--sw:#fbbf24" aria-label="暖黄"></button>
+                </div>
+              </div>
+              <button class="button quiet icon-button stage-tool-btn" id="stageDanmakuBtn" type="button" data-i18n-title="stageDanmakuTitle" title="直播弹幕" aria-pressed="true" disabled>
+                <svg class="icon" aria-hidden="true"><use href="#i-danmaku"/></svg>
+              </button>
+              <button class="button quiet stage-rc-btn" id="stageRcBtn" type="button" hidden data-i18n-title="rcRequestBtn" title="申请操控">
+                <svg class="icon" aria-hidden="true"><use href="#i-cursor"/></svg>
+                <span id="stageRcLabel" data-i18n="rcRequestBtn">申请操控</span>
+              </button>
+              <details class="stage-ac-popover" id="stageAcPill" hidden>
+                <summary class="stage-ac-pill">
+                  <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
+                  <span data-i18n="stageAcBadge">反作弊保护中</span>
+                </summary>
+                <div class="stage-ac-card">
+                  <div class="stage-ac-card-title" data-i18n="stageAcDetailTitle">已开启反作弊安全保护</div>
+                  <p class="stage-ac-card-body" data-i18n="stageAcDetailBody">主播当前运行着反作弊游戏，为避免触发游戏安全机制，星语已自动暂停远程操控、桌面穿透画笔/弹幕与单窗口进程收音。语音通话与正常画面直播不受影响，关闭游戏后将自动恢复。</p>
+                </div>
+              </details>
             </div>
             <details class="quality dc-live-popover" id="quality">
               <summary class="dc-live-pill" id="livePill">
@@ -258,10 +298,38 @@
           </div>
         </div>
 
-        <!-- Video Stream Stage (Shown when someone is streaming) -->
+        <!-- Video Stream Stage (Shown when someone is streaming; fullscreen targets #playerWrap so RC banners remain visible) -->
         <div class="player dc-player" id="playerWrap" hidden>
+          <div class="rc-banner rc-request-banner" id="rcRequestBanner" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-cursor"/></svg>
+            <span class="rc-banner-text" id="rcRequestText"></span>
+            <div class="rc-banner-actions">
+              <button class="button primary rc-allow-btn" id="rcAllowBtn" type="button" data-i18n="rcAllowBtn">允许</button>
+              <button class="button quiet rc-deny-btn" id="rcDenyBtn" type="button" data-i18n="rcDenyBtn">拒绝</button>
+            </div>
+          </div>
+          <div class="rc-banner rc-active-banner" id="rcActiveBanner" hidden data-role="viewer">
+            <svg class="icon" aria-hidden="true"><use href="#i-cursor"/></svg>
+            <span class="rc-banner-text" id="rcActiveText"></span>
+            <input class="rc-ime-input" id="rcImeInput" type="text" autocomplete="off" spellcheck="false" hidden data-i18n-placeholder="rcInputPlaceholder" placeholder="中文输入…">
+            <button class="button quiet icon-button rc-keys-toggle" id="rcKeysToggleBtn" type="button" hidden aria-expanded="false" data-i18n-title="rcKeysToggleTitle" title="快捷按键">
+              <svg class="icon" aria-hidden="true"><use href="#i-keyboard"/></svg>
+            </button>
+            <button class="button rc-stop-btn" id="rcStopBtn" type="button" data-i18n="rcStopBtn">停止操控</button>
+          </div>
+          <div class="rc-keys-bar" id="rcKeysBar" hidden>
+            <button class="rc-key-pill" type="button" data-rckey="esc">Esc</button>
+            <button class="rc-key-pill" type="button" data-rckey="win">Win</button>
+            <button class="rc-key-pill" type="button" data-rckey="alttab">Alt+Tab</button>
+            <button class="rc-key-pill" type="button" data-rckey="copy">Ctrl+C</button>
+            <button class="rc-key-pill" type="button" data-rckey="paste">Ctrl+V</button>
+            <button class="rc-key-pill" type="button" data-rckey="undo">Ctrl+Z</button>
+            <button class="rc-key-pill" type="button" data-rckey="del">Del</button>
+          </div>
           <div class="stage" id="stage">
             <div id="video"></div>
+            <canvas class="stage-draw-canvas" id="stageDrawCanvas" aria-hidden="true"></canvas>
+            <div class="stage-danmaku-layer" id="stageDanmakuLayer" aria-hidden="true"></div>
           </div>
         </div>
 
@@ -282,7 +350,7 @@
                 <svg class="icon when-muted" aria-hidden="true"><use href="#i-volume-off"/></svg>
               </button>
               <label class="visually-hidden" for="screenVol" data-i18n="screenVolLabel">直播声音</label>
-              <input id="screenVol" class="stream-vol-range" type="range" min="0" max="100" value="80" data-i18n-aria="screenVolLabel" aria-label="直播声音">
+              <input id="screenVol" class="stream-vol-range" type="range" min="0" max="100" value="100" data-i18n-aria="screenVolLabel" aria-label="直播声音">
             </div>
           </div>
 
@@ -374,6 +442,7 @@
           <button class="settings-nav-btn" type="button" role="tab" data-stab="video" aria-selected="false" data-i18n="settingsVideoGroup">显卡加速与直播编码</button>
           <button class="settings-nav-btn" type="button" role="tab" data-stab="prefs" aria-selected="false" data-i18n="settingsPrefGroup">房间偏好</button>
         </nav>
+        <div class="settings-version" id="appVersionBadge">Web v1.2.6</div>
       </aside>
 
       <div class="settings-main">
@@ -426,6 +495,28 @@
                 <span data-i18n="settingsAgc">自动增益 (AGC)</span>
                 <input id="optAgc" type="checkbox" checked>
               </label>
+            </div>
+
+            <div class="field">
+              <label for="streamGainRange">
+                <span data-i18n="settingsStreamGain">直播发送音量增益</span>
+                <span id="streamGainValue" style="float:right;opacity:.85">160%</span>
+              </label>
+              <input id="streamGainRange" type="range" min="100" max="300" step="10" value="160">
+            </div>
+
+            <div class="field desktop-only-field">
+              <label for="micHotkeySelect" data-i18n="settingsMicHotkey">全局麦克风开关快捷键</label>
+              <div class="select-wrap">
+                <select id="micHotkeySelect">
+                  <option value="" data-i18n="settingsHotkeyOff">关闭</option>
+                  <option value="F8">F8</option>
+                  <option value="F9">F9</option>
+                  <option value="CommandOrControl+Alt+M">Ctrl + Alt + M</option>
+                  <option value="CommandOrControl+Shift+M">Ctrl + Shift + M</option>
+                </select>
+                <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+              </div>
             </div>
           </section>
 
@@ -558,6 +649,18 @@
           <label class="toggle-row picker-audio-toggle" for="captureAudio">
             <span data-i18n="pickerSystemAudio">同时共享电脑声音</span>
             <input id="captureAudio" type="checkbox" checked>
+          </label>
+          <label class="toggle-row picker-audio-toggle" id="captureIsolateRow" for="captureIsolateAudio" hidden>
+            <span data-i18n="pickerIsolateAudio">仅采集此窗口声音（隔离其他软件）</span>
+            <input id="captureIsolateAudio" type="checkbox" checked>
+          </label>
+          <label class="toggle-row picker-audio-toggle" for="captureAllowDraw">
+            <span data-i18n="pickerAllowDraw">允许观众使用激光笔</span>
+            <input id="captureAllowDraw" type="checkbox" checked>
+          </label>
+          <label class="toggle-row picker-audio-toggle" for="captureAllowDanmaku">
+            <span data-i18n="pickerAllowDanmaku">允许桌面飘屏弹幕</span>
+            <input id="captureAllowDanmaku" type="checkbox" checked>
           </label>
         </div>
         <div class="picker-actions">

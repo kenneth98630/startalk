@@ -12,6 +12,12 @@ function getMeterAudioCtx() {
   return sharedMeterCtx;
 }
 
+export function resumeAudioEngine() {
+  if (sharedMeterCtx && sharedMeterCtx.state === 'suspended') {
+    sharedMeterCtx.resume().catch(() => {});
+  }
+}
+
 function createLevelMeter(mediaTrack) {
   const ctx = getMeterAudioCtx();
   if (!ctx || !mediaTrack) return { read: () => 0, dispose: () => {} };
@@ -73,7 +79,7 @@ class WebRtcAudioTrack {
   }
   async setPlaybackDevice(deviceId) {
     this._sinkId = deviceId || '';
-    if (this._audioEl && typeof this._audioEl.setSinkId === 'function' && this._sinkId) {
+    if (this._audioEl && typeof this._audioEl.setSinkId === 'function') {
       await this._audioEl.setSinkId(this._sinkId);
     }
   }
@@ -205,6 +211,10 @@ class WebRtcVideoTrack {
   }
 }
 
+export function wrapLocalAudioTrack(mediaStreamTrack) {
+  return new WebRtcAudioTrack(mediaStreamTrack, true);
+}
+
 export async function createLocalMicTrack(cfg = {}) {
   const audio = {
     echoCancellation: cfg.AEC !== false,
@@ -296,10 +306,28 @@ async function applySenderBitrate(sender, encCfg) {
   } catch {}
 }
 
+function preferStereoOpus(sdp) {
+  if (!sdp || typeof sdp !== 'string') return sdp;
+  const opusMatch = sdp.match(/a=rtpmap:(\d+)\s+opus\/48000/i);
+  if (!opusMatch) return sdp;
+  const pt = opusMatch[1];
+  const fmtpRe = new RegExp(`(a=fmtp:${pt}\\s+)([^\\r\\n]+)`, 'i');
+  if (!fmtpRe.test(sdp)) return sdp;
+  return sdp.replace(fmtpRe, (_m, prefix, params) => {
+    let out = params;
+    if (!/stereo=/i.test(out)) out += ';stereo=1';
+    if (!/sprop-stereo=/i.test(out)) out += ';sprop-stereo=1';
+    if (!/maxaveragebitrate=/i.test(out)) out += ';maxaveragebitrate=128000';
+    return prefix + out;
+  });
+}
+
 function makeStatsSampler() {
   let prevTs = 0;
   let prevRxBytes = 0;
   let prevTxBytes = 0;
+  let prevRxId = '';
+  let prevTxId = '';
   return async function samplePc(pc, rxVideoTrackId, txVideoTrackId) {
     if (!pc || pc.connectionState === 'closed') return null;
     try {
@@ -309,6 +337,12 @@ function makeStatsSampler() {
       let rttMs = null;
       let rx = null;
       let tx = null;
+      const mediaSources = new Map();
+      report.forEach(s => {
+        if (s.type === 'media-source' && s.kind === 'video') {
+          mediaSources.set(s.id, s.trackIdentifier || '');
+        }
+      });
       report.forEach(s => {
         if (s.type === 'candidate-pair' && s.state === 'succeeded' && Number.isFinite(s.currentRoundTripTime)) {
           rttMs = Math.round(s.currentRoundTripTime * 1000);
@@ -317,26 +351,33 @@ function makeStatsSampler() {
           if (!rxVideoTrackId || s.trackIdentifier === rxVideoTrackId) rx = s;
         }
         if (s.type === 'outbound-rtp' && s.kind === 'video') {
-          if (!txVideoTrackId || s.mediaSourceId) tx = s;
+          const srcTrackId = s.mediaSourceId ? mediaSources.get(s.mediaSourceId) : '';
+          if (!txVideoTrackId || srcTrackId === txVideoTrackId || (!tx && s.bytesSent > 0)) tx = s;
         }
       });
       const out = { rttMs, remote: {}, local: {} };
       if (rx) {
-        const bps = prevTs && rx.bytesReceived >= prevRxBytes ? ((rx.bytesReceived - prevRxBytes) * 8) / dt : 0;
+        const curRxId = rx.trackIdentifier || rxVideoTrackId || '';
+        const sameRx = prevTs > 0 && curRxId === prevRxId && rx.bytesReceived >= prevRxBytes;
+        const bps = sameRx ? ((rx.bytesReceived - prevRxBytes) * 8) / dt : 0;
         prevRxBytes = rx.bytesReceived || 0;
+        prevRxId = curRxId;
         out.remote = {
           receiveResolutionWidth: rx.frameWidth || undefined,
           receiveResolutionHeight: rx.frameHeight || undefined,
           receiveFrameRate: Number.isFinite(rx.framesPerSecond) ? Math.round(rx.framesPerSecond) : undefined,
           receiveBitrate: bps > 0 ? bps : undefined,
           totalFreezeTime: Number.isFinite(rx.totalFreezesDuration) ? rx.totalFreezesDuration : undefined,
-          receivePacketsLost: rx.packetsLost || 0,
+          receivePacketsLost: Math.max(0, rx.packetsLost || 0),
           receivePackets: rx.packetsReceived || 0,
         };
       }
       if (tx) {
-        const bps = prevTs && tx.bytesSent >= prevTxBytes ? ((tx.bytesSent - prevTxBytes) * 8) / dt : 0;
+        const curTxId = tx.id || txVideoTrackId || '';
+        const sameTx = prevTs > 0 && curTxId === prevTxId && tx.bytesSent >= prevTxBytes;
+        const bps = sameTx ? ((tx.bytesSent - prevTxBytes) * 8) / dt : 0;
         prevTxBytes = tx.bytesSent || 0;
+        prevTxId = curTxId;
         out.local = {
           sendResolutionWidth: tx.frameWidth || undefined,
           sendResolutionHeight: tx.frameHeight || undefined,
@@ -625,7 +666,25 @@ export function createCloudflareSfuClient({ apiFn, sessionToken, sendWs, isScree
         if (closed) return;
         const st = pc.connectionState;
         if (st === 'connected') setConn('CONNECTED');
-        else if (st === 'disconnected' || st === 'failed') setConn('RECONNECTING');
+        else if (st === 'disconnected' || st === 'failed') {
+          setConn('RECONNECTING');
+          if (st === 'failed' && typeof pc.restartIce === 'function') {
+            serial(async () => {
+              if (!pc || closed || pc.connectionState === 'connected') return;
+              try {
+                pc.restartIce();
+                const iceOffer = await pc.createOffer({ iceRestart: true });
+                await pc.setLocalDescription(iceOffer);
+                const r = await cfCall('renegotiate', {
+                  sessionDescription: { type: 'offer', sdp: pc.localDescription.sdp },
+                });
+                if (r?.sessionDescription) {
+                  await pc.setRemoteDescription(new RTCSessionDescription(r.sessionDescription));
+                }
+              } catch {}
+            }).catch(() => {});
+          }
+        }
       };
       // Create SFU session and immediately establish ICE/DTLS via a 0-gain keepalive track
       // so even mic-muted viewers have an active connected PeerConnection for pulling tracks.
@@ -672,18 +731,27 @@ export function createCloudflareSfuClient({ apiFn, sessionToken, sendWs, isScree
         }
         if (!added.length) return;
         const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
+        const sdp = forScreen ? preferStereoOpus(offer.sdp) : offer.sdp;
+        await pc.setLocalDescription({ type: offer.type, sdp });
         const res = await cfCall('tracksNew', {
           sessionDescription: { type: 'offer', sdp: pc.localDescription.sdp },
           tracks: added.map(a => ({ location: 'local', mid: a.tr.mid, trackName: a.trackName })),
         });
         if (res.sessionDescription) {
-          await pc.setRemoteDescription(new RTCSessionDescription(res.sessionDescription));
+          const ansSdp = forScreen ? preferStereoOpus(res.sessionDescription.sdp) : res.sessionDescription.sdp;
+          await pc.setRemoteDescription(new RTCSessionDescription({ type: res.sessionDescription.type, sdp: ansSdp }));
         }
         for (const a of added) {
           if (a.wrap.trackMediaType === 'video') {
             a.wrap._bindSender?.(a.tr.sender);
             if (a.wrap._encoderConfig) applySenderBitrate(a.tr.sender, a.wrap._encoderConfig);
+          } else if (a.slot === 'screenAudio') {
+            try {
+              const p = a.tr.sender.getParameters();
+              if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+              p.encodings[0].maxBitrate = 128000;
+              a.tr.sender.setParameters(p).catch(() => {});
+            } catch {}
           }
           localPub[a.slot] = { wrap: a.wrap, tr: a.tr, mid: a.tr.mid, trackName: a.trackName, sessionId: sfuSessionId };
         }
@@ -951,6 +1019,14 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
       negotiatePeer(remoteUid, entry);
     };
 
+    pc.onconnectionstatechange = () => {
+      if (closed || pcs.get(remoteUid) !== entry) return;
+      if (pc.connectionState === 'failed' && typeof pc.restartIce === 'function') {
+        try { pc.restartIce(); } catch {}
+        negotiatePeer(remoteUid, entry);
+      }
+    };
+
     pc.ontrack = ev => {
       const mTrack = ev.track;
       const mid = ev.transceiver?.mid;
@@ -1052,14 +1128,39 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
           if (polite && offerCollision && pc.signalingState !== 'stable') {
             await pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
           }
-          await pc.setRemoteDescription(desc);
+          try {
+            const modDesc = desc.sdp ? { type: desc.type, sdp: preferStereoOpus(desc.sdp) } : desc;
+            await pc.setRemoteDescription(modDesc);
+          } catch (sdpErr) {
+            // Peer recreated its RTCPeerConnection after a WS reconnect; recreate ours cleanly and retry.
+            if (desc.type === 'offer' && pcs.get(fromUid) === entry) {
+              try { entry.pc.close(); } catch {}
+              pcs.delete(fromUid);
+              peerSamplers.delete(fromUid);
+              const fresh = ensurePeerConn(fromUid);
+              if (signal.mids && typeof signal.mids === 'object') Object.assign(fresh.remoteMids, signal.mids);
+              const modDesc = desc.sdp ? { type: desc.type, sdp: preferStereoOpus(desc.sdp) } : desc;
+              await fresh.pc.setRemoteDescription(modDesc);
+              const ans = await fresh.pc.createAnswer();
+              const ansSdp = preferStereoOpus(ans.sdp);
+              await fresh.pc.setLocalDescription({ type: ans.type, sdp: ansSdp });
+              sendWs({
+                type: 'rtc-signal',
+                toUid: fromUid,
+                signal: { type: 'sdp', description: fresh.pc.localDescription, mids: collectMids(fresh) },
+              });
+              return;
+            }
+            throw sdpErr;
+          }
           while (entry.pendingIce.length) {
             const cand = entry.pendingIce.shift();
             await pc.addIceCandidate(cand).catch(() => {});
           }
           if (desc.type === 'offer') {
             const ans = await pc.createAnswer();
-            await pc.setLocalDescription(ans);
+            const ansSdp = preferStereoOpus(ans.sdp);
+            await pc.setLocalDescription({ type: ans.type, sdp: ansSdp });
             sendWs({
               type: 'rtc-signal',
               toUid: fromUid,
@@ -1289,7 +1390,10 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
       return cachedStats.rxUid ? { [cachedStats.rxUid]: cachedStats.remote } : {};
     },
     getRemoteAudioStats() { return {}; },
-    getLocalVideoStats() { return cachedStats.local; },
+    getLocalVideoStats() {
+      if (isScreenClient && client._mainClient) return client._mainClient.getLocalVideoStats();
+      return cachedStats.local;
+    },
     getRTCStats() { return { RTT: cachedStats.rttMs }; },
   };
   return client;
