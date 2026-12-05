@@ -209,7 +209,13 @@ setInterval(() => {
   const cutoff = Date.now() - retention;
   const roomCutoff = Date.now() - roomRetention;
   for (const [id, session] of sessions) if (session.seen < cutoff) sessions.delete(id);
-  for (const [code, rm] of rooms) if (rm.seen < roomCutoff) rooms.delete(code);
+  for (const [code, rm] of rooms) {
+    if (rm.seen < roomCutoff) {
+      for (const [sid, s] of sessions) if (s.channel === rm.channel) sessions.delete(sid);
+      clearLocalRoom(rm.channel);
+      rooms.delete(code);
+    }
+  }
   while (samples.length && Date.parse(samples[0].time) < cutoff) samples.shift();
 }, 60000).unref();
 
@@ -481,12 +487,13 @@ async function route(owner, req, res) {
           return json(res, { ok: true, locked: rm.locked });
         }
         if (p === '/api/kick') {
-          if (session.member !== 1 || !session.roomCode) fail(403, '仅房主可请出成员', 'FORBIDDEN');
+          const kickRoom = session.roomCode ? rooms.get(session.roomCode) : null;
+          if (session.member !== 1 || !kickRoom || kickRoom.channel !== session.channel) fail(403, '仅房主可请出成员', 'FORBIDDEN');
           const rawUid = Number(data.uid);
           const targetMember = Number.isFinite(data.member) ? Number(data.member) : (Number.isFinite(rawUid) && rawUid > 0 ? Math.floor(rawUid / 2) : 0);
           if (!targetMember || targetMember === 1 || targetMember === session.member) fail(400, '无法请出该成员', 'BAD_JSON');
           for (const [sid, s] of sessions) {
-            if (s.roomCode === session.roomCode && s.member === targetMember) sessions.delete(sid);
+            if (s.channel === session.channel && s.member === targetMember) sessions.delete(sid);
           }
           for (const c of [...roomWsClients]) {
             if (c.channel === session.channel && c.uid === targetMember * 2) {
@@ -549,18 +556,20 @@ async function route(owner, req, res) {
           sample(session.member, data); session.lastSample = Date.now();
         }
         if (p === '/api/close') {
-          if (session.member !== 1 || !session.roomCode) fail(403, '仅房主可关闭房间', 'FORBIDDEN');
-          for (const [sid, s] of sessions) if (s.roomCode === session.roomCode) sessions.delete(sid);
+          const closeRoom = session.roomCode ? rooms.get(session.roomCode) : null;
+          if (session.member !== 1 || !closeRoom || closeRoom.channel !== session.channel) fail(403, '仅房主可关闭房间', 'FORBIDDEN');
+          for (const [sid, s] of sessions) if (s.channel === session.channel) sessions.delete(sid);
           rooms.delete(session.roomCode);
           clearLocalRoom(session.channel);
           return json(res, { ok: true, closed: true });
         }
         if (p === '/api/leave') {
-          sessions.delete(req.headers.authorization.slice(7));
+          sessions.delete(req.headers.authorization?.replace(/^Bearer /, '') || '');
           if (session.roomCode) {
-            const hasOthers = [...sessions.values()].some(s => s.roomCode === session.roomCode);
+            const hasOthers = [...sessions.values()].some(s => s.channel === session.channel);
             if (!hasOthers) {
-              rooms.delete(session.roomCode);
+              const leaveRoom = rooms.get(session.roomCode);
+              if (leaveRoom?.channel === session.channel) rooms.delete(session.roomCode);
               clearLocalRoom(session.channel);
             }
           }

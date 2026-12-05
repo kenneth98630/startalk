@@ -131,6 +131,7 @@ export class RoomHub extends DurableObject {
     try { this.sql.exec("ALTER TABLE sessions ADD COLUMN avatar_bg TEXT NOT NULL DEFAULT ''"); } catch {}
     try { this.sql.exec("ALTER TABLE rooms ADD COLUMN engine TEXT NOT NULL DEFAULT 'agora'"); } catch {}
     try { this.sql.exec("ALTER TABLE rooms ADD COLUMN locked INTEGER NOT NULL DEFAULT 0"); } catch {}
+    try { this.sql.exec("ALTER TABLE sessions ADD COLUMN cf_session_id TEXT NOT NULL DEFAULT ''"); } catch {}
   }
 
   getConfig(key) {
@@ -252,10 +253,11 @@ export class RoomHub extends DurableObject {
   recentMessages(roomCode) {
     const rows = this.sql.exec(
       `SELECT id, uid, nickname, text, file_id, file_name, file_type, file_size, created_at
-       FROM messages WHERE room_code = ? ORDER BY created_at ASC`,
-      roomCode
-    ).toArray();
-    return rows.slice(-MAX_MESSAGES_PER_ROOM).map(r => ({
+       FROM messages WHERE room_code = ? ORDER BY created_at DESC LIMIT ?`,
+      roomCode,
+      MAX_MESSAGES_PER_ROOM
+    ).toArray().reverse();
+    return rows.map(r => ({
       id: r.id,
       uid: r.uid,
       nickname: r.nickname,
@@ -263,6 +265,33 @@ export class RoomHub extends DurableObject {
       file: r.file_id ? { id: r.file_id, name: r.file_name, type: r.file_type, size: r.file_size } : null,
       createdAt: r.created_at,
     }));
+  }
+
+  async alarm() {
+    this.cleanup(Date.now());
+  }
+
+  scheduleCleanupAlarm(now) {
+    try {
+      this.ctx.storage.getAlarm().then(cur => {
+        if (!cur) this.ctx.storage.setAlarm(now + 10 * 60 * 1000).catch(() => {});
+      }).catch(() => {});
+    } catch {}
+  }
+
+  sanitizeRtcTracks(raw) {
+    if (!raw || typeof raw !== 'object') return {};
+    const out = {};
+    for (const slot of ['mic', 'screenVideo', 'screenAudio']) {
+      const item = raw[slot];
+      if (!item || typeof item !== 'object') continue;
+      const clean = {};
+      if (typeof item.trackName === 'string' && item.trackName) clean.trackName = item.trackName.slice(0, 96);
+      if (typeof item.sessionId === 'string' && item.sessionId) clean.sessionId = item.sessionId.slice(0, 128);
+      if (typeof item.trackId === 'string' && item.trackId) clean.trackId = item.trackId.slice(0, 96);
+      if (Object.keys(clean).length) out[slot] = clean;
+    }
+    return out;
   }
 
   appendMessage(session, text, file = null) {
@@ -307,24 +336,27 @@ export class RoomHub extends DurableObject {
     return session;
   }
 
-  broadcastWatchers(roomCode) {
+  broadcastWatchers(roomCode, excludeWs = null) {
     const map = {};
     const sockets = this.ctx.getWebSockets(roomCode);
     for (const sock of sockets) {
+      if (sock === excludeWs || sock.readyState !== 1) continue;
       const m = sock.deserializeAttachment();
       if (m?.uid && m?.watching) map[m.uid] = m.watching;
     }
     const payload = JSON.stringify({ type: 'watchers', watchers: map });
     for (const sock of sockets) {
+      if (sock === excludeWs || sock.readyState !== 1) continue;
       try { sock.send(payload); } catch {}
     }
   }
 
-  broadcastRtcPeers(roomCode) {
+  broadcastRtcPeers(roomCode, excludeWs = null) {
     const peers = [];
     const seen = new Set();
     const sockets = this.ctx.getWebSockets(roomCode);
     for (const sock of sockets) {
+      if (sock === excludeWs || sock.readyState !== 1) continue;
       const m = sock.deserializeAttachment();
       if (m?.uid && m?.rtcOnline && !seen.has(m.uid)) {
         seen.add(m.uid);
@@ -337,6 +369,7 @@ export class RoomHub extends DurableObject {
     }
     const payload = JSON.stringify({ type: 'rtc-peers', peers });
     for (const sock of sockets) {
+      if (sock === excludeWs || sock.readyState !== 1) continue;
       try { sock.send(payload); } catch {}
     }
   }
@@ -369,7 +402,7 @@ export class RoomHub extends DurableObject {
         uid: session.member * 2,
         rtcOnline: true,
         cfSessionId: typeof data.cfSessionId === 'string' ? data.cfSessionId.slice(0, 128) : (meta.cfSessionId || ''),
-        tracks: data.tracks && typeof data.tracks === 'object' ? data.tracks : (meta.tracks || {}),
+        tracks: data.tracks && typeof data.tracks === 'object' ? this.sanitizeRtcTracks(data.tracks) : this.sanitizeRtcTracks(meta.tracks),
       });
       this.broadcastRtcPeers(session.room_code);
       return;
@@ -380,7 +413,7 @@ export class RoomHub extends DurableObject {
         uid: session.member * 2,
         rtcOnline: true,
         cfSessionId: typeof data.cfSessionId === 'string' ? data.cfSessionId.slice(0, 128) : (meta.cfSessionId || ''),
-        tracks: data.tracks && typeof data.tracks === 'object' ? data.tracks : {},
+        tracks: this.sanitizeRtcTracks(data.tracks),
       });
       this.broadcastRtcPeers(session.room_code);
       return;
@@ -410,11 +443,16 @@ export class RoomHub extends DurableObject {
 
   webSocketClose(ws) {
     const meta = ws.deserializeAttachment();
+    try { ws.serializeAttachment({ ...meta, rtcOnline: false, watching: 0, tracks: {} }); } catch {}
     try { ws.close(); } catch {}
     if (meta?.roomCode) {
-      this.broadcastWatchers(meta.roomCode);
-      if (meta?.rtcOnline) this.broadcastRtcPeers(meta.roomCode);
+      this.broadcastWatchers(meta.roomCode, ws);
+      if (meta?.rtcOnline) this.broadcastRtcPeers(meta.roomCode, ws);
     }
+  }
+
+  webSocketError(ws) {
+    this.webSocketClose(ws);
   }
 
   async fetch(request) {
@@ -426,6 +464,7 @@ export class RoomHub extends DurableObject {
     const p = url.pathname;
     const now = Date.now();
     this.cleanup(now);
+    this.scheduleCleanupAlarm(now);
 
     // WebSocket chat endpoint
     if (p === '/api/chat/ws') {
@@ -817,6 +856,7 @@ export class RoomHub extends DurableObject {
         for (const sock of this.ctx.getWebSockets(session.room_code)) {
           const sm = sock.deserializeAttachment();
           if (sm?.uid === targetUid) {
+            try { sock.serializeAttachment({ ...sm, rtcOnline: false, watching: 0, tracks: {} }); } catch {}
             try { sock.send(JSON.stringify({ type: 'kicked' })); } catch {}
             try { sock.close(4003, 'kicked'); } catch {}
           }
@@ -851,9 +891,20 @@ export class RoomHub extends DurableObject {
       }
       if (p === '/api/leave') {
         this.sql.exec('DELETE FROM sessions WHERE id = ?', token);
+        const selfUid = session.member * 2;
+        for (const sock of this.ctx.getWebSockets(session.room_code)) {
+          const sm = sock.deserializeAttachment();
+          if (sm?.uid === selfUid) {
+            try { sock.serializeAttachment({ ...sm, rtcOnline: false, watching: 0, tracks: {} }); } catch {}
+            try { sock.close(1000, 'left'); } catch {}
+          }
+        }
         const remaining = this.sql.exec('SELECT 1 FROM sessions WHERE room_code = ? LIMIT 1', session.room_code).toArray().length;
         if (remaining === 0) {
           this.deleteRoomData(session.room_code);
+        } else {
+          this.broadcastWatchers(session.room_code);
+          this.broadcastRtcPeers(session.room_code);
         }
       }
       return jsonResponse({ ok: true });

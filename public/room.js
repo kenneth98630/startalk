@@ -346,7 +346,7 @@ async function api(endpoint, data, auth) {
   const res = await fetch('/api/' + endpoint, { method: 'POST', headers, body: JSON.stringify(data) });
   const value = await res.json();
   if (!res.ok) {
-    const err = new Error(value.error || t('errRoomRequest'));
+    const err = new Error(value.error || value.errorDescription || value.errorCode || t('errRoomRequest'));
     err.serverCode = value.code;
     throw err;
   }
@@ -879,13 +879,14 @@ function controls() {
   $('callDock').hidden = !joined;
   syncWorkspaceLayout();
   updateLivePill(lastMetricsData);
-  $('leave').disabled = busy;
-  $('mic').disabled = !joined || busy;
-  $('deafen').disabled = !joined || busy;
-  $('share').disabled = !joined || busy || !canShare;
+  const uiBusy = busy || Boolean(r?.switchingEngine);
+  $('leave').disabled = uiBusy;
+  $('mic').disabled = !joined || uiBusy;
+  $('deafen').disabled = !joined || uiBusy;
+  $('share').disabled = !joined || uiBusy || !canShare;
   if ($('stopShare')) {
     $('stopShare').hidden = !joined || !r?.screen;
-    $('stopShare').disabled = busy;
+    $('stopShare').disabled = uiBusy;
   }
   const pickerOpen = Boolean($('sourceDialog')?.open);
   if (shareQualitySelect) {
@@ -956,6 +957,10 @@ async function refreshMembers(r) {
   r.fetchingMembers = true;
   try {
     const data = await api('members', {}, r.session);
+    if (room === r && typeof data.locked === 'boolean' && Boolean(r.locked) !== data.locked) {
+      r.locked = data.locked;
+      updateRoomInviteBadge(r);
+    }
     if (room === r && syncNamesFromMap(r, data.members, data.profiles)) {
       roster(r);
       sources(r);
@@ -1431,6 +1436,7 @@ function sources(r) {
 
 async function reconcile(r) {
   if (room !== r || !r?.joined || !r.client || r.switchingEngine) return;
+  const epoch = r.voiceEpoch || 0;
   roster(r); sources(r);
   // Subscribe to every microphone, but only the selected screen and its program audio.
   const selected = shown;
@@ -1456,7 +1462,7 @@ async function reconcile(r) {
     });
   });
   const results = await Promise.allSettled(updates);
-  if (room !== r) return;
+  if (room !== r || r.switchingEngine || (r.voiceEpoch || 0) !== epoch) return;
   const failed = results.find(v => v.status === 'rejected');
   if (failed) {
     if (!r.retry) r.retry = setTimeout(() => { r.retry = null; schedule(r); }, 2200);
@@ -1640,13 +1646,59 @@ function createRtcClientForEngine(r, engine, isScreenClient = false) {
   return client;
 }
 
+function isAudioReadError(err) {
+  const code = err?.code || err?.name || '';
+  const msg = String(err?.message || '');
+  return code === 'NOT_READABLE' || code === 'NotReadableError' || /Could not start audio source/i.test(msg);
+}
+
 async function createMicTrackForEngine(engine) {
-  return engine === 'agora' ? sdk.createMicrophoneAudioTrack(micConfig()) : createLocalMicTrack(micConfig());
+  if (engine !== 'agora') return createLocalMicTrack(micConfig());
+  try {
+    return await sdk.createMicrophoneAudioTrack(micConfig());
+  } catch (err) {
+    if (!isAudioReadError(err)) throw err;
+    return await sdk.createMicrophoneAudioTrack();
+  }
 }
 
 async function createScreenTrackForEngine(engine, opts, audioMode) {
   const spec = { encoderConfig: opts.encoderConfig, optimizationMode: opts.optimizationMode };
-  return engine === 'agora' ? sdk.createScreenVideoTrack(spec, audioMode) : createLocalScreenTracks(spec, audioMode);
+  if (engine !== 'agora') return createLocalScreenTracks(spec, audioMode);
+  try {
+    return await sdk.createScreenVideoTrack(spec, audioMode);
+  } catch (err) {
+    if (audioMode === 'disable' || !isAudioReadError(err)) throw err;
+    try {
+      const enc = spec.encoderConfig || { width: 1280, height: 720, frameRate: 30 };
+      const w = enc.width?.ideal || enc.width || 1280;
+      const h = enc.height?.ideal || enc.height || 720;
+      const fps = enc.frameRate?.ideal || enc.frameRate || 30;
+      const isElectron = Boolean(desktopApp?.isElectron);
+      const videoCfg = { width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: fps, max: fps } };
+      const stream = await navigator.mediaDevices.getDisplayMedia(
+        isElectron
+          ? { video: true, audio: true }
+          : {
+              video: videoCfg,
+              audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+              systemAudio: 'include',
+            }
+      );
+      const vTrack = stream.getVideoTracks()[0];
+      if (isElectron && vTrack?.applyConstraints) await vTrack.applyConstraints(videoCfg).catch(() => {});
+      const aTrack = stream.getAudioTracks()[0];
+      if (vTrack && sdk.createCustomVideoTrack) {
+        const cv = sdk.createCustomVideoTrack({ mediaStreamTrack: vTrack, optimizationMode: spec.optimizationMode });
+        if (aTrack && sdk.createCustomAudioTrack) {
+          const ca = sdk.createCustomAudioTrack({ mediaStreamTrack: aTrack });
+          return [cv, ca];
+        }
+        return cv;
+      }
+    } catch {}
+    return await sdk.createScreenVideoTrack(spec, 'disable');
+  }
 }
 
 // Drops only the voice route. Chat socket, names, profiles, per-member volumes,
@@ -1676,7 +1728,11 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0) {
   if (!r?.joined || room !== r) return false;
   if (!VALID_ENGINES.includes(nextEngine)) return false;
   const previousEngine = r.engine || 'agora';
-  if (nextEngine === previousEngine || r.switchingEngine) return false;
+  if (r.switchingEngine) {
+    if (nextEngine !== r.switchingEngine) r.pendingEngine = nextEngine;
+    return false;
+  }
+  if (nextEngine === previousEngine) return false;
   if (nextEngine === 'agora' && !sdk) { noteKey('noteNoSdk'); return false; }
 
   const wantsMic = Boolean(r.mic) || Boolean(r.micWanted);
@@ -1686,12 +1742,13 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0) {
   controls();
 
   let failure = null;
+  let newClient = null;
   try {
     if (r.screen) await stopScreen(r, false);
-    // Bumping the epoch silences every handler still bound to the old client,
-    // so its teardown events cannot chime or repaint anything.
+    if (room !== r) return false;
     r.voiceEpoch = (r.voiceEpoch || 0) + 1;
     await teardownVoice(r);
+    if (room !== r) return false;
     if (previousEngine !== 'agora') sendRoomWs(r, { type: 'rtc-tracks', cfSessionId: '', tracks: {} });
 
     let appId = '';
@@ -1700,6 +1757,7 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0) {
     let uid = r.uid;
     if (nextEngine === 'agora') {
       const tkt = await api('ticket', {}, r.session);
+      if (room !== r) return false;
       appId = tkt.appId;
       channel = tkt.channel || channel;
       token = tkt.token;
@@ -1707,36 +1765,52 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0) {
     }
 
     const client = createRtcClientForEngine(r, nextEngine, false);
+    newClient = client;
     r.client = client;
     bind(r, client, false);
     await client.join(appId, channel, token, uid);
+    if (room !== r) { try { await client.leave(); } catch {} return false; }
 
     if (wantsMic) {
       const mic = await createMicTrackForEngine(nextEngine);
-      await client.publish(mic);
-      r.mic = mic;
-      r.micWanted = true;
+      if (room !== r) { try { mic.close(); } catch {} try { await client.leave(); } catch {} return false; }
+      try {
+        await client.publish(mic);
+        r.mic = mic;
+        r.micWanted = true;
+      } catch (pubErr) {
+        try { mic.close(); } catch {}
+        throw pubErr;
+      }
     }
-    // Fresh join time keeps the incoming member chimes quiet while peers re-announce.
     r.joinedAt = Date.now();
   } catch (e) {
     failure = e;
+    if (room !== r && newClient) { try { await newClient.leave(); } catch {} }
+  } finally {
+    r.switchingEngine = null;
   }
-  r.switchingEngine = null;
+
+  if (room !== r) return false;
+
+  const queued = r.pendingEngine;
+  r.pendingEngine = null;
 
   if (!failure) {
-    if (!r.chatWs) connectChat(r);
+    if (!r.chatWs) connectChat(r, true);
     schedule(r);
     refreshMembers(r);
     sfx.joinRoom();
     noteKey('engineSwitchedNote', { name: engineFullLabel(nextEngine) });
     controls();
+    if (queued && queued !== r.engine) applyEngineSwitch(r, queued, 0).catch(() => {});
     return true;
   }
 
   noteError(failure);
   if (attempt === 0) await applyEngineSwitch(r, previousEngine, 1).catch(() => {});
   controls();
+  if (queued && queued !== r.engine) applyEngineSwitch(r, queued, 0).catch(() => {});
   return false;
 }
 
@@ -1827,6 +1901,10 @@ async function join() {
     // cf/p2p signal over the chat socket, so it must be up before the handshake.
     if (engine !== 'agora') connectChat(r);
     await r.client.join(res.appId, res.channel, res.token, res.uid);
+    if (room !== r) {
+      try { await r.client.leave(); } catch {}
+      return;
+    }
     for (const u of r.client.remoteUsers) {
       const uid = Number(u.uid);
       if (isScreen(uid) && u.hasVideo && !ownsScreen(r, uid)) r.activeRemoteScreens.add(uid);
@@ -1852,25 +1930,40 @@ function micConfig() {
 
 async function rebuildLiveMic() {
   const r = room;
-  if (!r?.joined || !r.mic) return;
+  if (!r?.joined || !r.mic || r.rebuildingMic) return;
+  r.rebuildingMic = true;
   const prev = r.mic;
-  const next = await createMicTrackForEngine(r.engine);
+  let next = null;
   try {
+    next = await createMicTrackForEngine(r.engine);
+    if (room !== r || !r.joined || r.mic !== prev) {
+      next.close();
+      return;
+    }
     await r.client.unpublish(prev);
     prev.close();
+    if (room !== r || !r.joined) {
+      next.close();
+      return;
+    }
     await r.client.publish(next);
     r.mic = next;
   } catch (e) {
-    next.close();
-    r.mic = null;
-    roster(r);
-    controls();
+    next?.close();
+    if (room === r && r.mic === prev) {
+      r.mic = null;
+      roster(r);
+      controls();
+    }
     throw e;
+  } finally {
+    r.rebuildingMic = false;
   }
 }
 
 async function microphone() {
   const r = room;
+  if (!r?.joined) return;
   if (r.mic) {
     const track = r.mic;
     try { await r.client.unpublish(track); } finally {
@@ -1890,6 +1983,10 @@ async function microphone() {
         savePrefs();
         track = await createMicTrackForEngine(r.engine);
       } else throw e;
+    }
+    if (room !== r || !r.joined) {
+      track.close();
+      return;
     }
     try { await r.client.publish(track); r.mic = track; r.micWanted = true; }
     catch (e) { track.close(); throw e; }
@@ -2076,23 +2173,38 @@ async function share() {
   const r = room;
   const engine = r?.engine || 'agora';
   const switching = Boolean(r.screen);
+  const isElectronPicker = Boolean(desktopApp?.isElectron && desktopApp.listSources && desktopApp.prepareCapture);
   let audioMode = 'auto';
-  if (desktopApp?.isElectron && desktopApp.listSources && desktopApp.prepareCapture) {
+  if (isElectronPicker) {
     const picked = await chooseElectronSource();
-    if (!picked) return;
+    if (!picked || room !== r || !r.joined || r.engine !== engine) return;
     await desktopApp.prepareCapture(picked.id, picked.audio);
     audioMode = picked.audio ? 'auto' : 'disable';
+    if (switching) {
+      await stopScreen(r, false);
+    }
   }
-  if (switching) {
-    await stopScreen(r, false);
-  }
-  // Invoke capture within the click gesture, before waiting on token or network I/O.
+  // Invoke capture within the click gesture (on web, keep old stream live until the user picks a new one).
   const activeCodec = prefs.codec;
   const result = await createScreenTrackForEngine(engine, {
     encoderConfig: shareEncoding(shareQuality),
     optimizationMode: prefs.optMode,
   }, audioMode);
   const [v, a] = Array.isArray(result) ? result : [result, null];
+  if (room !== r || !r.joined || r.engine !== engine) {
+    try { v?.close(); } catch {}
+    try { a?.close(); } catch {}
+    return;
+  }
+  if (!isElectronPicker && switching && r.screen) {
+    await stopScreen(r, false);
+    await new Promise(res => setTimeout(res, 120));
+    if (room !== r || !r.joined || r.engine !== engine) {
+      try { v?.close(); } catch {}
+      try { a?.close(); } catch {}
+      return;
+    }
+  }
   const s = { client: createRtcClientForEngine(r, engine, true), video: v, audio: a, activeCodec };
   r.screen = s; bind(r, s.client, true);
   updateCodecHint();
@@ -2116,7 +2228,13 @@ async function share() {
     await s.client.publish(a ? [v, a] : [v]);
     s.published = true;
     sfx.streamOn();
-    noteKey(a ? 'noteShareWithAudio' : 'noteShareNoAudio');
+    if (a) {
+      noteKey('noteShareWithAudio');
+    } else if (v?._audioFailReason && v._audioFailReason !== 'no-audio-track') {
+      noteError(new Error(`${t('noteShareNoAudio')} (${v._audioFailReason})`));
+    } else {
+      noteKey('noteShareNoAudio');
+    }
     schedule(r);
     measure(r);
   } catch (e) { if (r.screen === s) await stopScreen(r); throw e; }
@@ -2220,7 +2338,13 @@ async function leave(notifyLeave = true) {
   roster(null); metrics(); video(null);
   setState('IDLE');
   sources(null);
+  closeChatLightbox();
+  if ($('chatEmojiPopover')) {
+    $('chatEmojiPopover').hidden = true;
+    $('chatEmojiBtn')?.setAttribute('aria-expanded', 'false');
+  }
   $('unmute').hidden = true;
+  controls();
 }
 
 function updateCodecHint() {
@@ -2257,6 +2381,13 @@ async function populateDevices(requestPermission = false) {
   }
   if (supportsSinkId && sdk?.getPlaybackDevices) {
     try { speakers = await sdk.getPlaybackDevices(!requestPermission); } catch {}
+  }
+  if ((!mics.length || (supportsSinkId && !speakers.length)) && navigator.mediaDevices?.enumerateDevices) {
+    try {
+      const devs = await navigator.mediaDevices.enumerateDevices();
+      if (!mics.length) mics = devs.filter(d => d.kind === 'audioinput');
+      if (supportsSinkId && !speakers.length) speakers = devs.filter(d => d.kind === 'audiooutput');
+    } catch {}
   }
 
   const micOptions = [new Option(t('settingsDefaultMic'), '')];
@@ -2621,12 +2752,21 @@ $('full').onclick = async () => {
     else $('video').querySelector('video')?.webkitEnterFullscreen?.();
   } catch (e) { noteError(e); }
 };
-sdk?.on('autoplay-failed', () => { $('unmute').hidden = false; });
-$('unmute').onclick = () => {
-  if (!room) return;
-  for (const user of room.client.remoteUsers) if (user.audioTrack) user.audioTrack.play();
+const resumeRemoteAudio = () => {
+  if (!room?.client) return;
+  for (const user of room.client.remoteUsers) {
+    if (!user.audioTrack || ownsScreen(room, user.uid)) continue;
+    if (isScreen(user.uid) && String(user.uid) !== shown) continue;
+    user.audioTrack.play();
+  }
   $('unmute').hidden = true;
 };
+sdk?.on('autoplay-failed', () => { $('unmute').hidden = false; });
+window.addEventListener('tide:autoplay-failed', () => { if (room?.joined) $('unmute').hidden = false; });
+$('unmute').onclick = resumeRemoteAudio;
+document.addEventListener('pointerdown', () => {
+  if (room?.joined && !$('unmute').hidden) resumeRemoteAudio();
+});
 
 const MAX_CHAT_FILE_BYTES = 10 * 1024 * 1024;
 const INLINE_IMG_RE = /^image\/(png|jpeg|webp|gif)$/;
@@ -2924,20 +3064,21 @@ function disconnectChat(r) {
   }
 }
 
-function connectChat(r) {
+function connectChat(r, isReconnect = false) {
   if (room !== r) return;
-  resetChatUI();
+  if (!isReconnect) resetChatUI();
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
   const wsUrl = proto + location.host + '/api/chat/ws?token=' + encodeURIComponent(r.session);
-  let opened = false;
   try {
     const ws = new WebSocket(wsUrl);
     r.chatWs = ws;
     ws.onopen = () => {
-      opened = true;
+      r.chatEverOpened = true;
+      r.chatRetryDelay = 2500;
       r.lastReportedWatch = -1;
       // cf/p2p may have signalled before the socket finished opening.
       flushRoomWs(r);
+      if (r.joined) r.client?.reannounce?.();
       reportWatching(r);
       clearInterval(r.chatPing);
       r.chatPing = setInterval(() => {
@@ -2979,8 +3120,10 @@ function connectChat(r) {
       clearInterval(r.chatPing);
       if (r.chatWs === ws) r.chatWs = null;
       if (room !== r || !r.joined) return;
-      if (opened) {
-        r.chatRetry = setTimeout(() => connectChat(r), 2500);
+      if (r.chatEverOpened) {
+        const delay = r.chatRetryDelay || 2500;
+        r.chatRetryDelay = Math.min(10000, Math.round(delay * 1.6));
+        r.chatRetry = setTimeout(() => connectChat(r, true), delay);
       } else {
         // Fallback for local HTTP server without WebSocket upgrade
         api('chat/history', {}, r.session).then(res => {

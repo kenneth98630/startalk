@@ -24,6 +24,8 @@ const STRICT_ANTICHEAT_PROCS = new Set([
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-zero-copy');
+// Fix Windows 11 WASAPI loopback "Could not start audio source" caused by Chromium audio utility sandbox
+app.commandLine.appendSwitch('disable-features', 'AudioServiceSandbox,AudioServiceOutOfProcess');
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -47,6 +49,18 @@ let pendingCapture = null;
 let antiCheatBlocked = false;
 let lastOverlayPayload = null;
 let antiCheatTimer = null;
+let antiCheatChecked = false;
+let overlayPendingSend = false;
+
+const ALLOWED_ORIGINS = new Set(['http://127.0.0.1:8790', 'http://localhost:8790']);
+try { ALLOWED_ORIGINS.add(new URL(SERVER_URL).origin); } catch {}
+function isTrustedUrl(rawUrl) {
+  try { return ALLOWED_ORIGINS.has(new URL(String(rawUrl || '')).origin); } catch { return false; }
+}
+
+app.on('before-quit', () => {
+  isQuitting = true;
+});
 
 function destroyOverlayWindow() {
   if (overlayWindow && !overlayWindow.isDestroyed()) {
@@ -74,6 +88,7 @@ function checkStrictAntiCheat() {
 
 function offlineHtml(url, reason) {
   const safeReason = String(reason || '').replace(/[<>&"]/g, '');
+  const safeUrl = String(url || '').replace(/[<>&"']/g, '');
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
     body{margin:0;height:100vh;display:grid;place-items:center;background:#0f1012;color:#ecedef;font:14px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif;-webkit-app-region:drag}
     .card{width:min(380px,90vw);padding:22px;border-radius:10px;border:1px solid #22252b;background:#131518;-webkit-app-region:no-drag}
@@ -85,9 +100,9 @@ function offlineHtml(url, reason) {
     button:hover{filter:brightness(1.1)}
   </style></head><body><div class="card">
     <h1>暂时无法连接房间服务</h1>
-    <p>${url}<br>${safeReason}</p>
+    <p>${safeUrl}<br>${safeReason}</p>
     <div class="row">
-      <button class="primary" onclick="location.href='${url}'">重试连接</button>
+      <button class="primary" onclick="location.href='${safeUrl}'">重试连接</button>
       <button onclick="location.href='http://127.0.0.1:8790/'">连接本机备用</button>
     </div>
   </div></body></html>`;
@@ -128,7 +143,7 @@ function createWindow() {
   });
 
   mainWindow.on('close', event => {
-    if (!isQuitting && closeBehavior === 'tray') {
+    if (!isQuitting && closeBehavior === 'tray' && tray && !tray.isDestroyed()) {
       event.preventDefault();
       mainWindow.hide();
     }
@@ -136,10 +151,10 @@ function createWindow() {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
-    if (overlayWindow && !overlayWindow.isDestroyed()) {
-      overlayWindow.destroy();
-      overlayWindow = null;
-    }
+    if (antiCheatTimer) { clearInterval(antiCheatTimer); antiCheatTimer = null; }
+    lastOverlayPayload = null;
+    antiCheatChecked = false;
+    destroyOverlayWindow();
   });
 
   mainWindow.loadURL(SERVER_URL);
@@ -206,7 +221,7 @@ function ensureOverlayWindow() {
   return overlayWindow;
 }
 
-app.whenReady().then(() => {
+if (gotSingleInstanceLock) app.whenReady().then(() => {
   // Use DoH (Cloudflare + AliDNS by IP) so stale router DNS caches or ISP DNS never cause ERR_NAME_NOT_RESOLVED
   try {
     app.configureHostResolver({
@@ -220,7 +235,8 @@ app.whenReady().then(() => {
 
   const ses = session.defaultSession;
 
-  ses.setPermissionRequestHandler((_webContents, permission, callback) => {
+  ses.setPermissionRequestHandler((webContents, permission, callback) => {
+    if (!isTrustedUrl(webContents?.getURL?.())) { callback(false); return; }
     const allowed = ['media', 'audioCapture', 'videoCapture', 'display-capture', 'fullscreen', 'clipboard-read', 'clipboard-sanitized-write'];
     callback(allowed.includes(permission));
   });
@@ -231,15 +247,18 @@ app.whenReady().then(() => {
       const choice = pendingCapture || (lastCapture && Date.now() - lastCapture.ts < 5000 ? lastCapture : null);
       if (pendingCapture) lastCapture = pendingCapture;
       pendingCapture = null;
+      if (!choice?.id) {
+        callback({});
+        return;
+      }
       const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
-      let picked = choice ? sources.find(s => s.id === choice.id) : sources[0];
-      if (!picked) picked = sources[0];
+      const picked = sources.find(s => s.id === choice.id);
       if (!picked) {
         callback({});
         return;
       }
       const wantsAudio = request?.audioRequested !== false;
-      const shareAudio = wantsAudio && (choice ? Boolean(choice.audio) : true);
+      const shareAudio = wantsAudio && Boolean(choice.audio);
       callback({
         video: picked,
         audio: shareAudio ? 'loopback' : undefined,
@@ -249,7 +268,8 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('tide:list-sources', async () => {
+  ipcMain.handle('tide:list-sources', async event => {
+    if (!isTrustedUrl(event?.senderFrame?.url)) return [];
     const sources = await desktopCapturer.getSources({
       types: ['screen', 'window'],
       thumbnailSize: { width: 480, height: 270 },
@@ -266,7 +286,8 @@ app.whenReady().then(() => {
       }));
   });
 
-  ipcMain.handle('tide:prepare-capture', (_event, payload) => {
+  ipcMain.handle('tide:prepare-capture', (event, payload) => {
+    if (!isTrustedUrl(event?.senderFrame?.url)) return false;
     pendingCapture = {
       id: String(payload?.id || ''),
       audio: Boolean(payload?.audio),
@@ -275,9 +296,11 @@ app.whenReady().then(() => {
     return true;
   });
 
-  function applyOverlayPayload(payload) {
+  async function applyOverlayPayload(payload) {
     lastOverlayPayload = payload;
     const wantShow = Boolean(
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
       payload?.enabled &&
       payload?.joined &&
       Array.isArray(payload?.members) &&
@@ -286,23 +309,34 @@ app.whenReady().then(() => {
 
     if (!wantShow) {
       if (antiCheatTimer) { clearInterval(antiCheatTimer); antiCheatTimer = null; }
+      antiCheatChecked = false;
       destroyOverlayWindow();
       return;
     }
 
+    if (!antiCheatChecked) {
+      antiCheatBlocked = await checkStrictAntiCheat();
+      antiCheatChecked = true;
+      if (!mainWindow || mainWindow.isDestroyed() || lastOverlayPayload !== payload) return;
+    }
+
     if (!antiCheatTimer) {
       const poll = async () => {
+        if (!mainWindow || mainWindow.isDestroyed()) {
+          clearInterval(antiCheatTimer);
+          antiCheatTimer = null;
+          return;
+        }
         const detected = await checkStrictAntiCheat();
         if (detected !== antiCheatBlocked) {
           antiCheatBlocked = detected;
           if (detected) {
             destroyOverlayWindow();
-          } else if (lastOverlayPayload) {
+          } else if (lastOverlayPayload && mainWindow && !mainWindow.isDestroyed()) {
             applyOverlayPayload(lastOverlayPayload);
           }
         }
       };
-      poll();
       antiCheatTimer = setInterval(poll, 4000);
     }
 
@@ -312,33 +346,36 @@ app.whenReady().then(() => {
     }
 
     const win = ensureOverlayWindow();
-    const send = () => {
-      if (!win.isDestroyed() && !antiCheatBlocked) {
-        win.webContents.send('overlay:data', { origin: SERVER_URL, members: payload.members });
+    const sendLatest = () => {
+      overlayPendingSend = false;
+      const latest = lastOverlayPayload;
+      if (!win.isDestroyed() && !antiCheatBlocked && latest?.enabled && latest?.joined && latest.members?.length) {
+        win.webContents.send('overlay:data', { origin: SERVER_URL, members: latest.members });
         if (!win.isVisible()) win.showInactive();
       }
     };
     if (win.webContents.isLoading()) {
-      win.webContents.once('did-finish-load', send);
+      if (!overlayPendingSend) {
+        overlayPendingSend = true;
+        win.webContents.once('did-finish-load', sendLatest);
+      }
     } else {
-      send();
+      sendLatest();
     }
   }
 
-  ipcMain.on('tide:overlay-update', (_event, payload) => {
+  ipcMain.on('tide:overlay-update', (event, payload) => {
+    if (!isTrustedUrl(event?.senderFrame?.url)) return;
     applyOverlayPayload(payload);
   });
 
-  ipcMain.on('tide:set-close-behavior', (_event, mode) => {
+  ipcMain.on('tide:set-close-behavior', (event, mode) => {
+    if (!isTrustedUrl(event?.senderFrame?.url)) return;
     closeBehavior = mode === 'quit' ? 'quit' : 'tray';
   });
 
   createTray();
   createWindow();
-
-  app.on('before-quit', () => {
-    isQuitting = true;
-  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

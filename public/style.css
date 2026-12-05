@@ -1635,6 +1635,15 @@ body[data-has-stream="true"] .dc-main-grid {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
+}
+.dc-live-pill {
+  white-space: nowrap;
+}
+.dc-live-spec,
+.dc-live-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* Clickable 1080p 58FPS LIVE Popover */
