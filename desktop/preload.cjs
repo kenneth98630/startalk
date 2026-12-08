@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('tideDesktop', {
   isElectron: true,
-  appVersion: '1.2.6',
+  appVersion: '1.2.10',
   webOrigin: (process.env.TIDE_SERVER_URL || 'http://127.0.0.1:8790').replace(/\/$/, ''),
   listSources: () => ipcRenderer.invoke('tide:list-sources'),
   prepareCapture: (id, audio) => ipcRenderer.invoke('tide:prepare-capture', { id, audio }),

@@ -115,6 +115,7 @@ namespace StarTalkRC {
           lastX = int.MinValue;
           lastY = int.MinValue;
           ReleaseHeldButtonsLocked();
+          ReleaseHeldKeysLocked();
           return true;
         }
       }
@@ -285,19 +286,23 @@ namespace StarTalkRC {
       heldButtons.Clear();
     }
 
+    static void ReleaseHeldKeysLocked() {
+      foreach (ushort vk in new List<ushort>(heldKeys)) {
+        uint flags = KEYEVENTF_KEYUP | (IsExtended(vk) ? KEYEVENTF_EXTENDEDKEY : 0u);
+        ushort scan = (ushort)(MapVirtualKey(vk, 0) & 0xFFFF);
+        INPUT[] inp = new INPUT[1];
+        inp[0].type = INPUT_KEYBOARD;
+        inp[0].U.ki.wVk = vk;
+        inp[0].U.ki.wScan = scan;
+        inp[0].U.ki.dwFlags = flags;
+        SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+      }
+      heldKeys.Clear();
+    }
+
     static void ReleaseAll() {
       lock (syncLock) {
-        foreach (ushort vk in new List<ushort>(heldKeys)) {
-          uint flags = KEYEVENTF_KEYUP | (IsExtended(vk) ? KEYEVENTF_EXTENDEDKEY : 0u);
-          ushort scan = (ushort)(MapVirtualKey(vk, 0) & 0xFFFF);
-          INPUT[] inp = new INPUT[1];
-          inp[0].type = INPUT_KEYBOARD;
-          inp[0].U.ki.wVk = vk;
-          inp[0].U.ki.wScan = scan;
-          inp[0].U.ki.dwFlags = flags;
-          SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
-        }
-        heldKeys.Clear();
+        ReleaseHeldKeysLocked();
         ReleaseHeldButtonsLocked();
         lastX = int.MinValue;
         lastY = int.MinValue;

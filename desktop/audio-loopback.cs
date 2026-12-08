@@ -187,6 +187,13 @@ namespace StarTalkAudio {
         ? PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
         : PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
 
+      IntPtr hParent = IntPtr.Zero;
+      if (parentPid > 0) {
+        // Open parent process BEFORE ActivateAudioInterfaceAsync so an already-dead parent exits immediately.
+        hParent = OpenProcess(SYNCHRONIZE, false, parentPid);
+        if (hParent == IntPtr.Zero) return 0;
+      }
+
       AUDIOCLIENT_ACTIVATION_PARAMS actParams = new AUDIOCLIENT_ACTIVATION_PARAMS();
       actParams.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
       actParams.ProcessLoopbackParams.TargetProcessId = pid;
@@ -196,7 +203,6 @@ namespace StarTalkAudio {
       IntPtr actPtr = Marshal.AllocCoTaskMem(actSize);
       IntPtr wfxPtr = IntPtr.Zero;
       IntPtr hEvent = IntPtr.Zero;
-      IntPtr hParent = IntPtr.Zero;
       IAudioClient client = null;
       IAudioCaptureClient capture = null;
 
@@ -291,21 +297,24 @@ namespace StarTalkAudio {
         byte[] silence = new byte[48000 * 4];
         Stopwatch sw = Stopwatch.StartNew();
 
-        if (parentPid > 0) hParent = OpenProcess(SYNCHRONIZE, false, parentPid);
-
+        const int AUDCLNT_E_DEVICE_INVALIDATED = unchecked((int)0x88890004);
         var waitList = new System.Collections.Generic.List<IntPtr>();
         waitList.Add(hEvent);
         int parentIdx = -1;
         if (hParent != IntPtr.Zero) { parentIdx = waitList.Count; waitList.Add(hParent); }
         IntPtr[] waitHandles = waitList.ToArray();
 
+        bool deviceInvalidated = false;
         while (true) {
           if (maxMs > 0 && sw.ElapsedMilliseconds >= maxMs) break;
           uint w = WaitForMultipleObjects((uint)waitHandles.Length, waitHandles, false, 50);
-          if (parentIdx >= 0 && w == WAIT_OBJECT_0 + (uint)parentIdx) break;
+          if (w == 0xFFFFFFFFu || (parentIdx >= 0 && w == WAIT_OBJECT_0 + (uint)parentIdx)) break;
           uint packetFrames = 0;
           hr = capture.GetNextPacketSize(out packetFrames);
-          if (hr < 0) break;
+          if (hr < 0) {
+            if (hr == AUDCLNT_E_DEVICE_INVALIDATED) deviceInvalidated = true;
+            break;
+          }
 
           while (packetFrames > 0) {
             IntPtr dataPtr;
@@ -314,7 +323,10 @@ namespace StarTalkAudio {
             ulong devPos;
             ulong qpcPos;
             hr = capture.GetBuffer(out dataPtr, out numFrames, out bufFlags, out devPos, out qpcPos);
-            if (hr < 0) break;
+            if (hr < 0) {
+              if (hr == AUDCLNT_E_DEVICE_INVALIDATED) deviceInvalidated = true;
+              break;
+            }
             try {
               int byteCount = (int)(numFrames * 4);
               if (byteCount > 0) {
@@ -335,9 +347,17 @@ namespace StarTalkAudio {
             }
             capture.ReleaseBuffer(numFrames);
             hr = capture.GetNextPacketSize(out packetFrames);
-            if (hr < 0) break;
+            if (hr < 0) {
+              if (hr == AUDCLNT_E_DEVICE_INVALIDATED) deviceInvalidated = true;
+              break;
+            }
           }
+          if (deviceInvalidated) break;
           try { stdout.Flush(); } catch { break; }
+        }
+        if (deviceInvalidated) {
+          Console.Error.WriteLine("ERROR DEVICE_INVALIDATED");
+          return 20;
         }
         return 0;
       } catch (Exception ex) {

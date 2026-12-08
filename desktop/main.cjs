@@ -5,16 +5,19 @@ const path = require('node:path');
 
 const SERVER_URL = (process.env.TIDE_SERVER_URL || 'http://127.0.0.1:8790').replace(/\/$/, '');
 
-// Strict anti-cheat & competitive game processes — ONLY active runtime processes (never 24/7 idle tray icons like vgtray/ace-tray)
+// Strict anti-cheat & competitive game processes — ONLY active game/runtime processes (excludes always-on background services like vgc/ea/faceit services)
 const STRICT_ANTICHEAT_PROCS = new Set([
   'sguard64.exe',
   'anticheatexpert.exe',
   'deltaforceclient-win64-shipping.exe',
+  'valorant.exe',
   'valorant-win64-shipping.exe',
   'league of legends.exe',
   'easyanticheat.exe',
   'easyanticheat_eos.exe',
   'beclient_x64.exe',
+  'beclient2.exe',
+  'eaanticheat.gameservicelauncher.exe',
   'faceitclient.exe',
 ]);
 
@@ -30,17 +33,21 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      if (!mainWindow.isVisible()) mainWindow.show();
-      mainWindow.focus();
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow();
+      return;
     }
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
   });
 }
 
 let mainWindow = null;
 let overlayWindow = null;
 let stageOverlayWindow = null;
+let stageOverlayTarget = null;
+let lastOverlayOrigin = SERVER_URL;
 let tray = null;
 let closeBehavior = 'tray'; // 'tray' | 'quit'
 let isQuitting = false;
@@ -50,6 +57,7 @@ let antiCheatNotified = false;
 let lastOverlayPayload = null;
 let antiCheatTimer = null;
 let antiCheatChecked = false;
+let antiCheatClearStreak = 0;
 let overlayPendingSend = false;
 let rcHelper = null;
 let rcActive = null; // { sourceId, displayId }
@@ -57,6 +65,7 @@ let rcShortcutRegistered = false;
 const RC_EMERGENCY_SHORTCUT = 'CommandOrControl+Alt+Backspace';
 let audioLoopbackProc = null;
 let audioLoopbackIsolated = false;
+let audioLoopbackGen = 0;
 let micHotkey = '';
 const ALLOWED_MIC_HOTKEYS = new Set(['', 'F8', 'F9', 'CommandOrControl+Alt+M', 'CommandOrControl+Shift+M']);
 
@@ -66,8 +75,13 @@ function isTrustedUrl(rawUrl) {
   try { return ALLOWED_ORIGINS.has(new URL(String(rawUrl || '')).origin); } catch { return false; }
 }
 
+function getSenderOrigin(event) {
+  try { return new URL(String(event?.senderFrame?.url || '')).origin; } catch { return SERVER_URL; }
+}
+
 app.on('before-quit', () => {
   isQuitting = true;
+  destroyOverlayWindow();
   destroyStageOverlayWindow();
   stopRcHelper(null);
   stopAudioLoopback();
@@ -80,10 +94,13 @@ app.on('before-quit', () => {
 function getAudioLoopbackPath() {
   const unpacked = path.join(__dirname.replace(/app\.asar([\\/]|$)/i, 'app.asar.unpacked$1'), 'audio-loopback.exe');
   if (fs.existsSync(unpacked)) return unpacked;
+  // Never fall back inside app.asar (fs.existsSync is true but spawn always fails).
+  if (/app\.asar([\\/]|$)/i.test(__dirname)) return null;
   return path.join(__dirname, 'audio-loopback.exe');
 }
 
 function stopAudioLoopback() {
+  audioLoopbackGen++;
   audioLoopbackIsolated = false;
   const child = audioLoopbackProc;
   audioLoopbackProc = null;
@@ -102,6 +119,7 @@ function unregisterMicHotkey() {
 function getRcHelperPath() {
   const unpacked = path.join(__dirname.replace(/app\.asar([\\/]|$)/i, 'app.asar.unpacked$1'), 'rc-helper.exe');
   if (fs.existsSync(unpacked)) return unpacked;
+  if (/app\.asar([\\/]|$)/i.test(__dirname)) return null;
   return path.join(__dirname, 'rc-helper.exe');
 }
 
@@ -124,16 +142,22 @@ function resolveDisplayForRc(sourceId, displayId) {
 function startRcHelper() {
   if (rcHelper && !rcHelper.killed && rcHelper.exitCode === null) return rcHelper;
   const exePath = getRcHelperPath();
-  if (!fs.existsSync(exePath)) return null;
+  if (!exePath || !fs.existsSync(exePath)) return null;
   const child = spawn(exePath, ['--parent-pid', String(process.pid)], {
     windowsHide: true,
     stdio: ['pipe', 'ignore', 'ignore'],
   });
   child.on('exit', () => {
-    if (rcHelper === child) rcHelper = null;
+    if (rcHelper === child) {
+      rcHelper = null;
+      if (rcActive) stopRcHelper('helper-error');
+    }
   });
   child.on('error', () => {
-    if (rcHelper === child) rcHelper = null;
+    if (rcHelper === child) {
+      rcHelper = null;
+      if (rcActive) stopRcHelper('helper-error');
+    }
   });
   rcHelper = child;
   return child;
@@ -170,6 +194,7 @@ function destroyOverlayWindow() {
 }
 
 function destroyStageOverlayWindow() {
+  stageOverlayTarget = null;
   if (stageOverlayWindow && !stageOverlayWindow.isDestroyed()) {
     stageOverlayWindow.destroy();
   }
@@ -189,7 +214,8 @@ function ensureStageOverlayWindow(disp) {
     height: b.height,
     transparent: true,
     frame: false,
-    resizable: false,
+    // Keep resizable: true so setBounds() updates width/height across mixed-DPI displays on Windows.
+    resizable: true,
     movable: false,
     minimizable: false,
     maximizable: false,
@@ -204,12 +230,12 @@ function ensureStageOverlayWindow(disp) {
       preload: path.join(__dirname, 'stage-overlay-preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
   stageOverlayWindow.setAlwaysOnTop(true, 'screen-saver');
   stageOverlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  stageOverlayWindow.setIgnoreMouseEvents(true, { forward: true });
+  stageOverlayWindow.setIgnoreMouseEvents(true);
   stageOverlayWindow.loadFile(path.join(__dirname, 'stage-overlay.html'));
   stageOverlayWindow.once('ready-to-show', () => {
     if (stageOverlayWindow && !stageOverlayWindow.isDestroyed() && !antiCheatBlocked) {
@@ -225,7 +251,8 @@ function checkStrictAntiCheat() {
   antiCheatInFlight = new Promise(resolve => {
     execFile('tasklist', ['/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 3000 }, (err, stdout) => {
       antiCheatInFlight = null;
-      if (err || !stdout) { resolve(false); return; }
+      // Fail-safe: return null (indeterminate) on timeout/error so we never falsely unblock during an anti-cheat game.
+      if (err || !stdout) { resolve(null); return; }
       const lines = stdout.split(/\r?\n/);
       for (const line of lines) {
         const m = line.match(/^"([^"]+)"/);
@@ -327,6 +354,11 @@ function createWindow() {
   mainWindow.on('closed', () => {
     mainWindow = null;
     cleanupRendererSession();
+    destroyOverlayWindow();
+    destroyStageOverlayWindow();
+    if (isQuitting || closeBehavior === 'quit' || !tray || tray.isDestroyed()) {
+      if (process.platform !== 'darwin') app.quit();
+    }
   });
 
   mainWindow.loadURL(SERVER_URL);
@@ -383,12 +415,12 @@ function ensureOverlayWindow() {
       preload: path.join(__dirname, 'overlay-preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
   overlayWindow.setAlwaysOnTop(true, 'screen-saver');
   overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+  overlayWindow.setIgnoreMouseEvents(true);
   overlayWindow.loadFile(path.join(__dirname, 'overlay.html'));
   return overlayWindow;
 }
@@ -417,7 +449,8 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   let lastCapture = null;
   ses.setDisplayMediaRequestHandler(async (request, callback) => {
     try {
-      if (request?.frame?.url && !isTrustedUrl(request.frame.url)) {
+      // Fail-closed: reject if frame URL is missing or untrusted.
+      if (!isTrustedUrl(request?.frame?.url)) {
         callback({});
         return;
       }
@@ -487,15 +520,15 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     );
 
     if (!wantShow) {
-      if (!rcActive && !audioLoopbackIsolated && !stageOverlayWindow && antiCheatTimer) { clearInterval(antiCheatTimer); antiCheatTimer = null; }
+      if (!rcActive && !audioLoopbackIsolated && !stageOverlayWindow && !antiCheatBlocked && antiCheatTimer) { clearInterval(antiCheatTimer); antiCheatTimer = null; }
       antiCheatChecked = false;
       destroyOverlayWindow();
       return;
     }
 
     if (!antiCheatChecked) {
-      antiCheatBlocked = await checkStrictAntiCheat();
-      antiCheatChecked = true;
+      const detected = await checkStrictAntiCheat();
+      applyAntiCheatState(detected);
       if (!mainWindow || mainWindow.isDestroyed() || lastOverlayPayload !== payload) return;
     }
 
@@ -513,7 +546,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       overlayPendingSend = false;
       const latest = lastOverlayPayload;
       if (!win.isDestroyed() && !antiCheatBlocked && latest?.enabled && latest?.joined && latest.members?.length) {
-        win.webContents.send('overlay:data', { origin: SERVER_URL, members: latest.members });
+        win.webContents.send('overlay:data', { origin: lastOverlayOrigin || SERVER_URL, members: latest.members });
         if (!win.isVisible()) win.showInactive();
       }
     };
@@ -548,6 +581,48 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     }
   }
 
+  // Single idempotent anti-cheat state machine used by all 6 IPC/poll entry points.
+  function applyAntiCheatState(detected) {
+    if (detected === null || detected === undefined) {
+      // Indeterminate tasklist timeout/error: preserve current state and reset clear streak.
+      antiCheatClearStreak = 0;
+      return antiCheatBlocked;
+    }
+    antiCheatChecked = true;
+    if (detected) {
+      antiCheatClearStreak = 0;
+      const changed = !antiCheatBlocked;
+      antiCheatBlocked = true;
+      // Unconditionally tear down every sensitive feature whenever anti-cheat is detected.
+      destroyOverlayWindow();
+      destroyStageOverlayWindow();
+      if (rcActive || rcHelper) stopRcHelper('anticheat');
+      if (audioLoopbackIsolated) {
+        stopAudioLoopback();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          try { mainWindow.webContents.send('audio:ended', 'anticheat'); } catch {}
+        }
+      }
+      ensureAntiCheatPoll();
+      if (changed || !antiCheatNotified) notifyAntiCheatChanged(true);
+      return true;
+    }
+    // detected === false: require 2 consecutive clean checks before unblocking (prevents launcher handoff flicker).
+    if (antiCheatBlocked) {
+      antiCheatClearStreak += 1;
+      if (antiCheatClearStreak < 2) return true;
+      antiCheatClearStreak = 0;
+      antiCheatBlocked = false;
+      notifyAntiCheatChanged(false);
+      if (lastOverlayPayload && mainWindow && !mainWindow.isDestroyed()) {
+        applyOverlayPayload(lastOverlayPayload);
+      }
+    } else {
+      antiCheatClearStreak = 0;
+    }
+    return false;
+  }
+
   function ensureAntiCheatPoll() {
     if (antiCheatTimer) return;
     const poll = async () => {
@@ -557,36 +632,19 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         return;
       }
       const detected = await checkStrictAntiCheat();
-      if (detected !== antiCheatBlocked) {
-        antiCheatBlocked = detected;
-        notifyAntiCheatChanged(detected);
-        if (detected) {
-          destroyOverlayWindow();
-          destroyStageOverlayWindow();
-          if (rcActive) stopRcHelper('anticheat');
-          if (audioLoopbackIsolated) {
-            stopAudioLoopback();
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              try { mainWindow.webContents.send('audio:ended', 'anticheat'); } catch {}
-            }
-          }
-        } else if (lastOverlayPayload && mainWindow && !mainWindow.isDestroyed()) {
-          applyOverlayPayload(lastOverlayPayload);
-        }
-      }
+      applyAntiCheatState(detected);
     };
-    antiCheatTimer = setInterval(poll, 4000);
+    antiCheatTimer = setInterval(poll, 1500);
   }
 
   ipcMain.handle('tide:ac-status', async event => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return false;
     const detected = await checkStrictAntiCheat();
-    const changed = detected !== antiCheatBlocked;
-    antiCheatBlocked = detected;
-    antiCheatChecked = true;
-    if (detected) ensureAntiCheatPoll();
-    if (changed || detected) notifyAntiCheatChanged(detected);
-    return detected;
+    const blocked = applyAntiCheatState(detected);
+    // Keep polling active whenever renderer queries AC status (e.g. starting screen share).
+    ensureAntiCheatPoll();
+    if (blocked) notifyAntiCheatChanged(true);
+    return blocked;
   });
 
   ipcMain.handle('tide:audio-loopback-stop', event => {
@@ -598,16 +656,16 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   ipcMain.handle('tide:audio-loopback-start', async (event, payload) => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return { ok: false, reason: 'untrusted' };
     stopAudioLoopback();
+    const myGen = audioLoopbackGen;
     const exePath = getAudioLoopbackPath();
-    if (!fs.existsSync(exePath)) return { ok: false, reason: 'missing-helper' };
+    if (!exePath || !fs.existsSync(exePath)) return { ok: false, reason: 'missing-helper' };
 
     const sourceId = String(payload?.sourceId || '');
     const isolateWindow = Boolean(payload?.isolateWindow);
     if (isolateWindow) {
       const detected = await checkStrictAntiCheat();
-      antiCheatBlocked = detected;
-      antiCheatChecked = true;
-      if (detected) {
+      if (myGen !== audioLoopbackGen) return { ok: false, reason: 'cancelled' };
+      if (applyAntiCheatState(detected)) {
         return { ok: false, reason: 'anticheat' };
       }
     }
@@ -622,6 +680,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       args = ['--pid', String(process.pid), '--parent-pid', String(process.pid), '--mode', 'exclude'];
     }
 
+    if (myGen !== audioLoopbackGen) return { ok: false, reason: 'cancelled' };
     return new Promise(resolve => {
       let settled = false;
       let errBuf = '';
@@ -634,11 +693,19 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       });
       audioLoopbackProc = child;
 
+      const killSelf = () => {
+        if (audioLoopbackProc === child) {
+          stopAudioLoopback();
+        } else if (!child.killed && child.exitCode === null) {
+          try { child.kill(); } catch {}
+        }
+      };
+
       const finish = res => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        if (!res.ok) stopAudioLoopback();
+        if (!res.ok) killSelf();
         resolve(res);
       };
 
@@ -650,6 +717,10 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         errBuf = lines.pop() || '';
         for (const line of lines) {
           if (line.startsWith('READY ')) {
+            if (audioLoopbackProc !== child) {
+              finish({ ok: false, reason: 'cancelled' });
+              return;
+            }
             audioLoopbackIsolated = Boolean(winMatch);
             if (audioLoopbackIsolated) ensureAntiCheatPoll();
             finish({ ok: true, sampleRate: 48000, channels: 2, mode: winMatch ? 'include' : 'exclude' });
@@ -661,7 +732,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
 
       child.stdout.on('data', data => {
         if (audioLoopbackProc !== child || !mainWindow || mainWindow.isDestroyed()) {
-          stopAudioLoopback();
+          killSelf();
           return;
         }
         pcmCarry = pcmCarry.length ? Buffer.concat([pcmCarry, data]) : data;
@@ -671,7 +742,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
           try {
             mainWindow.webContents.send('audio:chunk', new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength));
           } catch {
-            stopAudioLoopback();
+            killSelf();
             return;
           }
         }
@@ -680,36 +751,47 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       child.on('error', err => finish({ ok: false, reason: err?.message || 'spawn-error' }));
       child.on('exit', code => {
         const wasActive = audioLoopbackProc === child;
-        if (wasActive) audioLoopbackProc = null;
+        if (wasActive) {
+          audioLoopbackProc = null;
+          audioLoopbackIsolated = false;
+        }
+        const reason = code === 20 ? 'device-invalidated' : ('exit-' + code);
         if (!settled) {
-          finish({ ok: false, reason: 'exit-' + code });
+          finish({ ok: false, reason });
         } else if (wasActive && mainWindow && !mainWindow.isDestroyed()) {
-          try { mainWindow.webContents.send('audio:ended', 'exit-' + code); } catch {}
+          try { mainWindow.webContents.send('audio:ended', reason); } catch {}
         }
       });
     });
   });
 
+  let rcSetGen = 0;
   ipcMain.handle('tide:rc-set-active', async (event, payload) => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return { ok: false, reason: 'untrusted' };
+    const gen = ++rcSetGen;
     if (!payload?.active) {
       stopRcHelper(null);
       const wantOverlay = Boolean(lastOverlayPayload?.enabled && lastOverlayPayload?.joined && lastOverlayPayload?.members?.length);
-      if (!wantOverlay && antiCheatTimer) { clearInterval(antiCheatTimer); antiCheatTimer = null; }
+      if (!wantOverlay && !audioLoopbackIsolated && !stageOverlayWindow && !antiCheatBlocked && antiCheatTimer) {
+        clearInterval(antiCheatTimer);
+        antiCheatTimer = null;
+      }
       return { ok: true };
     }
     const detected = await checkStrictAntiCheat();
-    antiCheatBlocked = detected;
-    antiCheatChecked = true;
-    if (detected) {
-      stopRcHelper(null);
+    if (gen !== rcSetGen) return { ok: false, reason: 'cancelled' };
+    if (applyAntiCheatState(detected)) {
       return { ok: false, reason: 'anticheat' };
     }
     rcActive = {
       sourceId: String(payload.sourceId || ''),
       displayId: String(payload.displayId || ''),
     };
-    startRcHelper();
+    const child = startRcHelper();
+    if (!child) {
+      stopRcHelper(null);
+      return { ok: false, reason: 'missing-helper' };
+    }
     ensureAntiCheatPoll();
     if (!rcShortcutRegistered) {
       try {
@@ -720,14 +802,15 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         rcShortcutRegistered = false;
       }
     }
-    return { ok: true };
+    return { ok: true, shortcutRegistered: rcShortcutRegistered };
   });
 
   ipcMain.on('tide:rc-input', (event, ev) => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return;
     if (!rcActive || antiCheatBlocked || !ev || typeof ev !== 'object') return;
-    const child = startRcHelper();
-    if (!child || !child.stdin || !child.stdin.writable) return;
+    // Never respawn rc-helper in the 60Hz input hot path; rely on tide:rc-set-active lifecycle.
+    const child = rcHelper;
+    if (!child || child.killed || child.exitCode !== null || !child.stdin || !child.stdin.writable) return;
     const kind = String(ev.kind || '');
     const out = { kind };
     if (kind === 'move' || kind === 'down' || kind === 'up' || kind === 'wheel') {
@@ -765,6 +848,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
 
   ipcMain.on('tide:overlay-update', (event, payload) => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return;
+    lastOverlayOrigin = getSenderOrigin(event);
     applyOverlayPayload(payload);
   });
 
@@ -776,26 +860,35 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   ipcMain.handle('tide:set-mic-hotkey', (event, accel) => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return false;
     const next = typeof accel === 'string' && ALLOWED_MIC_HOTKEYS.has(accel) ? accel : '';
-    if (micHotkey) {
-      try { globalShortcut.unregister(micHotkey); } catch {}
+    const prev = micHotkey;
+    if (prev) {
+      try { globalShortcut.unregister(prev); } catch {}
       micHotkey = '';
     }
     if (!next) return true;
+    const registerKey = key => globalShortcut.register(key, () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        try { mainWindow.webContents.send('mic:toggle'); } catch {}
+      }
+    });
     try {
-      const ok = globalShortcut.register(next, () => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          try { mainWindow.webContents.send('mic:toggle'); } catch {}
-        }
-      });
-      if (ok) micHotkey = next;
-      return ok;
-    } catch {
-      return false;
+      const ok = registerKey(next);
+      if (ok) {
+        micHotkey = next;
+        return true;
+      }
+    } catch {}
+    // Roll back to previous working hotkey if the new accelerator failed to register.
+    if (prev) {
+      try { if (registerKey(prev)) micHotkey = prev; } catch {}
     }
+    return false;
   });
 
+  let stageOverlayGen = 0;
   ipcMain.handle('tide:stage-overlay-set', async (event, payload) => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return false;
+    const gen = ++stageOverlayGen;
     if (!payload?.active) {
       destroyStageOverlayWindow();
       const wantOverlay = Boolean(lastOverlayPayload?.enabled && lastOverlayPayload?.joined && lastOverlayPayload?.members?.length);
@@ -806,15 +899,12 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       return true;
     }
     const detected = await checkStrictAntiCheat();
-    const changed = detected !== antiCheatBlocked;
-    antiCheatBlocked = detected;
-    antiCheatChecked = true;
-    if (changed || detected) notifyAntiCheatChanged(detected);
-    if (detected) {
-      destroyStageOverlayWindow();
+    if (gen !== stageOverlayGen) return false;
+    if (applyAntiCheatState(detected)) {
       return false;
     }
-    const disp = resolveDisplayForRc(payload.sourceId || '', payload.displayId || '');
+    stageOverlayTarget = { sourceId: String(payload.sourceId || ''), displayId: String(payload.displayId || '') };
+    const disp = resolveDisplayForRc(stageOverlayTarget.sourceId, stageOverlayTarget.displayId);
     const win = ensureStageOverlayWindow(disp);
     if (win && !win.isDestroyed() && !win.webContents.isLoading() && !win.isVisible()) {
       win.showInactive();
@@ -835,7 +925,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     try {
       const isObj = payload && typeof payload === 'object';
       stageOverlayWindow.webContents.send('stage-overlay:danmaku', {
-        origin: SERVER_URL,
+        origin: getSenderOrigin(event),
         name: isObj ? String(payload.name || '').slice(0, 24) : '',
         text: String(isObj ? payload.text : payload || '').slice(0, 80),
       });
@@ -864,6 +954,27 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     } catch {}
   });
 
+  const syncOverlayBoundsOnDisplayChange = () => {
+    if (stageOverlayWindow && !stageOverlayWindow.isDestroyed() && stageOverlayTarget) {
+      const disp = resolveDisplayForRc(stageOverlayTarget.sourceId, stageOverlayTarget.displayId);
+      if (disp?.bounds) try { stageOverlayWindow.setBounds(disp.bounds); } catch {}
+    }
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      const wa = screen.getPrimaryDisplay().workArea;
+      try {
+        overlayWindow.setBounds({
+          x: wa.x + 14,
+          y: wa.y + Math.round(wa.height * 0.18),
+          width: 260,
+          height: 540,
+        });
+      } catch {}
+    }
+  };
+  screen.on('display-metrics-changed', syncOverlayBoundsOnDisplayChange);
+  screen.on('display-removed', syncOverlayBoundsOnDisplayChange);
+  screen.on('display-added', syncOverlayBoundsOnDisplayChange);
+
   createTray();
   createWindow();
 
@@ -873,7 +984,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
-  if (isQuitting || closeBehavior === 'quit') {
+  if (isQuitting || closeBehavior === 'quit' || !tray || tray.isDestroyed()) {
     if (process.platform !== 'darwin') app.quit();
   }
 });

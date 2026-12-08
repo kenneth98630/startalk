@@ -1,13 +1,13 @@
 {
   "name": "startalk-desktop",
-  "productName": "星语",
-  "version": "1.2.6",
+  "productName": "星語",
+  "version": "1.2.10",
   "private": true,
   "description": "星语 StarTalk 私人语音与 1080p 屏幕直播桌面客户端",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "build:helpers": "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /target:exe /optimize+ /platform:x64 /r:System.Web.Extensions.dll /out:rc-helper.exe rc-helper.cs && C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /target:exe /optimize+ /platform:x64 /out:audio-loopback.exe audio-loopback.cs",
+    "build:helpers": "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /target:exe /optimize+ /platform:x64 /r:System.Web.Extensions.dll /out:rc-helper.exe rc-helper.cs && C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /target:exe /optimize+ /platform:x64 /r:System.Web.Extensions.dll /out:audio-loopback.exe audio-loopback.cs",
     "build": "npm run build:helpers && electron-builder --win portable"
   },
   "devDependencies": {
@@ -16,7 +16,7 @@
   },
   "build": {
     "appId": "app.startalk.desktop",
-    "productName": "星语",
+    "productName": "星語",
     "directories": {
       "output": "dist"
     },
@@ -39,13 +39,15 @@
       "target": [
         {
           "target": "portable",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "icon": "icon.png"
     },
     "portable": {
-      "artifactName": "星语.exe"
+      "artifactName": "星語 v${version}.exe"
     }
   }
 }

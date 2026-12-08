@@ -7,12 +7,27 @@
 
 ---
 
-## 1. Features
+## Interface Preview
+
+| Starry Lobby & 3-Route Selector | Voice Room, Real-Time Chat & Volume Popover |
+| :---: | :---: |
+| ![StarTalk Starry Lobby](./docs/screenshots/lobby.png) | ![StarTalk Voice Room & Chat](./docs/screenshots/room.png) |
+
+<p align="center">
+  <img src="./docs/screenshots/settings.jpg" alt="StarTalk Audio & Graphics Settings with Live Mic Test" width="85%" />
+</p>
+
+---
+
+## 1. Features (v1.2.10)
 
 - **Three Interchangeable WebRTC Engines (selectable on room creation & hot-switchable in-room by host)**:
-  - **Cloudflare SFU (`cf`, recommended)**: Free **1,000 GB/month** tier; publisher uploads once regardless of viewer count.
-  - **WebRTC P2P + TURN (`p2p`)**: Ultra-low latency direct mesh for 2–4 people, with Cloudflare TURN fallback for mobile/cross-NAT networks.
+  - **Cloudflare SFU (`cf`)**: Free **1,000 GB/month** tier; publisher uploads once regardless of viewer count.
+  - **WebRTC P2P + TURN (`p2p`)**: Ultra-low latency direct mesh for 2–4 people with on-demand stream subscription and Cloudflare TURN fallback.
   - **Agora RTC (`agora`, optional)**: Free **10,000 minutes/month** regional edge fallback for challenging networks.
+- **4-Stream Multi-View Grid & On-Demand Watching**: Watch up to 4 concurrent screen shares side-by-side (auto-centered 3-stream layout) with independent per-tile audio focus and hover-to-expand.
+- **Discord-Style Mic Test & Quick Volume Popovers**: Built-in loopback mic test with live level meter (auto-mutes room mic while testing); right-click or long-press the bottom Mic / Deafen pills for frosted volume sliders.
+- **Resilient Sessions & iOS PWA Polish**: Same-device `clientId` takeover (preserves host status with `4009` anti-reconnect loop), 65s WebSocket heartbeat zombie pruning, and iOS Safari/PWA Web Audio `GainNode` volume control & background keep-alive.
 - **Remote Control**: Viewers can request remote control of the host's screen (with explicit host approval), supporting mouse/keyboard input, IME text input, and mobile quick-key controls. Hosts can instantly abort anytime with `Ctrl+Alt+Backspace`.
 - **WASAPI Per-Window Audio Isolation (Windows Desktop)**: Capture audio from **only the shared game or application window** (isolating voice chat and other apps), complete with stream audio gain control.
 - **Live Laser Pen & Named Danmaku Overlay**: Viewers can draw multi-color laser pointer annotations on the stream (right-click / long-press to switch colors) and send named floating danmaku—optionally rendered as a click-through overlay directly on the host's desktop.

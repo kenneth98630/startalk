@@ -12,7 +12,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <title>星语 · StarTalk</title>
-  <link rel="stylesheet" href="/style.css?v=31">
+  <link rel="stylesheet" href="/style.css?v=34">
 </head>
 <body class="discord-shell" data-joined="false" data-has-stream="false">
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -57,7 +57,7 @@
       <div class="app-location">
         <img class="brand-logo" src="/gem.svg" alt="" width="20" height="20">
         <span class="wordmark" data-i18n="brand">星语</span>
-        <span class="brand-version" id="brandVersion">v1.2.6</span>
+        <span class="brand-version" id="brandVersion">v1.2.10</span>
         <span class="connection" id="state" data-status="idle" role="status">尚未进房</span>
       </div>
       <div class="app-bar-meta">
@@ -72,12 +72,15 @@
             <div class="engine-switch-list" id="inRoomEngineList">
               <button class="engine-switch-btn" type="button" data-engine="cf">
                 <span class="engine-opt-name" data-i18n="engineCfTitle">Cloudflare SFU</span>
+                <span class="engine-opt-desc" data-i18n="engineCfDesc">免费不限时 · 适合纯语音，跨网直播易卡</span>
               </button>
               <button class="engine-switch-btn" type="button" data-engine="p2p">
                 <span class="engine-opt-name" data-i18n="engineP2pTitle">WebRTC P2P 直连</span>
+                <span class="engine-opt-desc" data-i18n="engineP2pDesc">免费点对点 · 适合 2 人直连语音与直播</span>
               </button>
               <button class="engine-switch-btn" type="button" data-engine="agora">
                 <span class="engine-opt-name" data-i18n="engineAgoraTitle">声网高稳专线</span>
+                <span class="engine-opt-desc" data-i18n="engineAgoraDesc">最稳抗弱网 · 适合开黑直播（省着用额度）</span>
               </button>
             </div>
             <p class="engine-host-hint" id="engineHostHint" hidden data-i18n="engineHostOnlyHint">仅房主可在房间内实时切换线路</p>
@@ -112,6 +115,8 @@
           <svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>
           <span class="dc-top-label" data-i18n="chatHeading">文字聊天</span>
         </button>
+
+        <button class="button update-pill" id="desktopUpdateBtn" type="button" hidden></button>
 
         <button class="button quiet icon-button header-icon-btn" id="openSettings" type="button" data-i18n-aria="settingsBtn" data-i18n-title="settingsBtn" aria-label="设置" title="设置">
           <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
@@ -155,10 +160,6 @@
         </div>
 
         <div class="dc-lobby-form-col">
-          <div class="setup-banner" id="setupBanner" hidden>
-            <span>尚未配置 SFU / TURN / 声网线路凭据（当前仅本地 P2P 直连可用）</span>
-            <a class="button primary" href="/setup.html">配置线路凭据 →</a>
-          </div>
           <div class="entry-tabs" id="entryTabs" role="tablist">
             <button class="entry-tab" id="modeJoinBtn" type="button" role="tab" aria-selected="true" data-i18n="tabJoin">加入房间</button>
             <button class="entry-tab" id="modeCreateBtn" type="button" role="tab" aria-selected="false" data-i18n="tabCreate">创建房间</button>
@@ -184,23 +185,27 @@
               <input id="roomCode" class="nickname-input code-input" type="text" inputmode="numeric" maxlength="7" autocomplete="one-time-code" spellcheck="false" data-i18n-placeholder="roomCodePlaceholder" placeholder="6 位邀请码（如 582910）">
             </div>
 
+            <div class="entry-extra dc-lobby-field" id="pinFieldWrap" hidden>
+              <label class="dc-field-label" for="hostPin" data-i18n="hostPinLabel">建房密码</label>
+              <input id="hostPin" class="nickname-input code-input" type="password" inputmode="numeric" maxlength="32" autocomplete="off" data-i18n-placeholder="hostPinPlaceholder" placeholder="输入建房密码">
+            </div>
+
             <div class="entry-extra dc-lobby-field" id="engineFieldWrap" hidden>
-              <div class="pin-field-head">
-                <span class="dc-field-label" data-i18n="engineLabel">通话与直播线路（房主随时可切换）</span>
-                <a class="pin-setup-link" href="/setup.html">线路凭据配置 →</a>
-              </div>
+              <span class="dc-field-label" data-i18n="engineLabel">通话与直播线路（房主随时可切换）</span>
               <div class="engine-picker" id="createEnginePicker" role="radiogroup" data-i18n-aria="engineLabel" aria-label="通话与直播线路">
                 <button class="engine-opt" type="button" role="radio" data-engine="cf" aria-checked="true">
                   <span class="engine-opt-title" data-i18n="engineCfTitle">Cloudflare SFU</span>
+                  <span class="engine-opt-desc" data-i18n="engineCfDesc">免费不限时 · 适合纯语音，跨网直播易卡</span>
                 </button>
                 <button class="engine-opt" type="button" role="radio" data-engine="p2p" aria-checked="false">
                   <span class="engine-opt-title" data-i18n="engineP2pTitle">WebRTC P2P 直连</span>
+                  <span class="engine-opt-desc" data-i18n="engineP2pDesc">免费点对点 · 适合 2 人直连语音与直播</span>
                 </button>
                 <button class="engine-opt" type="button" role="radio" data-engine="agora" aria-checked="false">
                   <span class="engine-opt-title" data-i18n="engineAgoraTitle">声网高稳专线</span>
+                  <span class="engine-opt-desc" data-i18n="engineAgoraDesc">最稳抗弱网 · 适合开黑直播（省着用额度）</span>
                 </button>
               </div>
-              <p class="engine-setup-hint" id="engineSetupHint" hidden></p>
             </div>
 
             <div class="entry-extra dc-lobby-field" id="cloudKeysWrap" hidden>
@@ -230,6 +235,8 @@
               <select id="source" disabled><option>暂无共享</option></select>
               <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
             </div>
+            <button class="button quiet stage-multi-btn" id="stageMultiBtn" type="button" hidden data-i18n="multiViewBtn" title="多视角同屏">多视角</button>
+            <button class="button quiet stage-stop-watch-btn" id="stageStopWatchBtn" type="button" hidden data-i18n="stopWatchBtn" title="退出观看">退出观看</button>
           </div>
 
           <div class="dc-stage-top-right">
@@ -247,6 +254,7 @@
               <button class="button quiet icon-button stage-tool-btn" id="stagePipBtn" type="button" data-i18n-title="stagePipTitle" title="画中画小窗" disabled>
                 <svg class="icon" aria-hidden="true"><use href="#i-pip"/></svg>
               </button>
+              <span class="stage-tool-sep" aria-hidden="true"></span>
               <div class="stage-draw-wrap">
                 <button class="button quiet icon-button stage-tool-btn stage-draw-btn" id="stageDrawBtn" type="button" data-i18n-title="stageDrawTitle" title="屏幕画笔标注（右键/长按换色）" aria-pressed="false" disabled>
                   <svg class="icon" aria-hidden="true"><use href="#i-pen"/></svg>
@@ -280,7 +288,7 @@
             </div>
             <details class="quality dc-live-popover" id="quality">
               <summary class="dc-live-pill" id="livePill">
-                <span class="dc-live-spec" id="liveSpec">720p 30FPS</span>
+                <span class="dc-live-spec" id="liveSpec">720p 60FPS</span>
                 <span class="dc-live-badge" data-i18n="memberSharing">直播</span>
               </summary>
               <div class="quality-body dc-telemetry-card">
@@ -311,6 +319,7 @@
           <div class="rc-banner rc-active-banner" id="rcActiveBanner" hidden data-role="viewer">
             <svg class="icon" aria-hidden="true"><use href="#i-cursor"/></svg>
             <span class="rc-banner-text" id="rcActiveText"></span>
+            <span class="rc-kbd-group" id="rcKbdGroup" hidden aria-hidden="true"><kbd class="rc-kbd">Ctrl</kbd><span class="rc-kbd-plus">+</span><kbd class="rc-kbd">Alt</kbd><span class="rc-kbd-plus">+</span><kbd class="rc-kbd">Backspace</kbd></span>
             <input class="rc-ime-input" id="rcImeInput" type="text" autocomplete="off" spellcheck="false" hidden data-i18n-placeholder="rcInputPlaceholder" placeholder="中文输入…">
             <button class="button quiet icon-button rc-keys-toggle" id="rcKeysToggleBtn" type="button" hidden aria-expanded="false" data-i18n-title="rcKeysToggleTitle" title="快捷按键">
               <svg class="icon" aria-hidden="true"><use href="#i-keyboard"/></svg>
@@ -328,6 +337,7 @@
           </div>
           <div class="stage" id="stage">
             <div id="video"></div>
+            <div class="multi-video-grid" id="multiVideoGrid" hidden></div>
             <canvas class="stage-draw-canvas" id="stageDrawCanvas" aria-hidden="true"></canvas>
             <div class="stage-danmaku-layer" id="stageDanmakuLayer" aria-hidden="true"></div>
           </div>
@@ -335,6 +345,9 @@
 
         <!-- Discord-Style Voice Member Cards (Shown in Center when Joined & No One is Streaming) -->
         <div class="dc-voice-stage" id="voiceStage" hidden>
+          <div class="voice-multi-bar" id="voiceMultiBar" hidden>
+            <button class="button primary voice-multi-btn" id="voiceMultiBtn" type="button"></button>
+          </div>
           <div class="dc-voice-grid" id="voiceGrid" data-count="1"></div>
         </div>
 
@@ -355,16 +368,34 @@
           </div>
 
           <div class="call-controls dc-pill-bar">
-            <button class="button call-action dc-pill" id="mic" type="button" disabled aria-pressed="false">
-              <svg class="icon when-muted" aria-hidden="true"><use href="#i-mic-off"/></svg>
-              <svg class="icon when-active" aria-hidden="true"><use href="#i-mic"/></svg>
-              <span class="dc-pill-label" data-i18n="micBtn">麦克风</span>
-            </button>
-            <button class="button call-action deafen-action dc-pill" id="deafen" type="button" disabled aria-pressed="false">
-              <svg class="icon when-listening" aria-hidden="true"><use href="#i-headphones"/></svg>
-              <svg class="icon when-deafened" aria-hidden="true"><use href="#i-headphones-off"/></svg>
-              <span class="dc-pill-label" data-i18n="deafenBtn">拒听</span>
-            </button>
+            <div class="call-pill-wrap">
+              <button class="button call-action dc-pill" id="mic" type="button" disabled aria-pressed="false">
+                <svg class="icon when-muted" aria-hidden="true"><use href="#i-mic-off"/></svg>
+                <svg class="icon when-active" aria-hidden="true"><use href="#i-mic"/></svg>
+                <span class="dc-pill-label" data-i18n="micBtn">麦克风</span>
+              </button>
+              <div class="pill-vol-popover" id="micVolPopover" hidden>
+                <div class="pill-vol-head">
+                  <span data-i18n="settingsMicGain">我的麦克风音量</span>
+                  <span class="pill-vol-val" id="micPopVal">100%</span>
+                </div>
+                <input id="micPopRange" type="range" min="0" max="200" step="5" value="100">
+              </div>
+            </div>
+            <div class="call-pill-wrap">
+              <button class="button call-action deafen-action dc-pill" id="deafen" type="button" disabled aria-pressed="false">
+                <svg class="icon when-listening" aria-hidden="true"><use href="#i-headphones"/></svg>
+                <svg class="icon when-deafened" aria-hidden="true"><use href="#i-headphones-off"/></svg>
+                <span class="dc-pill-label" data-i18n="deafenBtn">拒听</span>
+              </button>
+              <div class="pill-vol-popover" id="deafenVolPopover" hidden>
+                <div class="pill-vol-head">
+                  <span data-i18n="masterOutputVol">全局收听音量</span>
+                  <span class="pill-vol-val" id="deafenPopVal">100%</span>
+                </div>
+                <input id="deafenPopRange" type="range" min="0" max="100" step="5" value="100">
+              </div>
+            </div>
             <button class="button call-action dc-pill" id="share" type="button" disabled aria-pressed="false">
               <svg class="icon" aria-hidden="true"><use href="#i-share"/></svg>
               <span class="dc-pill-label" data-i18n="shareBtn">共享屏幕</span>
@@ -442,7 +473,7 @@
           <button class="settings-nav-btn" type="button" role="tab" data-stab="video" aria-selected="false" data-i18n="settingsVideoGroup">显卡加速与直播编码</button>
           <button class="settings-nav-btn" type="button" role="tab" data-stab="prefs" aria-selected="false" data-i18n="settingsPrefGroup">房间偏好</button>
         </nav>
-        <div class="settings-version" id="appVersionBadge">Web v1.2.6</div>
+        <div class="settings-version" id="appVersionBadge">Web v1.2.10</div>
       </aside>
 
       <div class="settings-main">
@@ -498,6 +529,25 @@
             </div>
 
             <div class="field">
+              <label for="micGainRange">
+                <span data-i18n="settingsMicGain">我的麦克风音量</span>
+                <span id="micGainValue" style="float:right;opacity:.85">100%</span>
+              </label>
+              <input id="micGainRange" type="range" min="0" max="200" step="5" value="100">
+            </div>
+
+            <div class="field mic-test-field">
+              <label data-i18n="micTestLabel">麦克风测试</label>
+              <div class="mic-test-row">
+                <button class="button primary mic-test-btn" id="micTestBtn" type="button" data-i18n="micTestStart">开始测试</button>
+                <div class="mic-meter" id="micTestMeter" aria-hidden="true">
+                  <div class="mic-meter-fill" id="micTestFill"></div>
+                </div>
+              </div>
+              <p class="field-hint" id="micTestHint" data-i18n="micTestHint">测试期间会自动关闭房间内的麦克风，仅自己可听到回声并查看实时音量条。</p>
+            </div>
+
+            <div class="field">
               <label for="streamGainRange">
                 <span data-i18n="settingsStreamGain">直播发送音量增益</span>
                 <span id="streamGainValue" style="float:right;opacity:.85">160%</span>
@@ -543,8 +593,8 @@
               <div class="select-wrap">
                 <select id="settingsShareQuality">
                   <option value="480p">480p (24 fps)</option>
-                  <option value="720p" selected>720p (30 fps)</option>
-                  <option value="720p60">720p (60 fps)</option>
+                  <option value="720p">720p (30 fps)</option>
+                  <option value="720p60" selected>720p (60 fps)</option>
                   <option value="1080p">1080p (30 fps)</option>
                   <option value="1080p60">1080p (60 fps)</option>
                 </select>
@@ -600,13 +650,6 @@
                 <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
               </div>
             </div>
-            <div class="settings-setup-row">
-              <div>
-                <strong>服务端线路凭据</strong>
-                <p class="muted">配置 Cloudflare SFU / TURN 或声网密钥</p>
-              </div>
-              <a class="button" href="/setup.html">打开设置向导 →</a>
-            </div>
           </section>
         </div>
       </div>
@@ -638,8 +681,8 @@
             <div class="select-wrap">
               <select id="shareQuality">
                 <option value="480p">480p</option>
-                <option value="720p" selected>720p</option>
-                <option value="720p60">720p60</option>
+                <option value="720p">720p</option>
+                <option value="720p60" selected>720p60</option>
                 <option value="1080p">1080p</option>
                 <option value="1080p60">1080p60</option>
               </select>

@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
+<head style="display:none">
   <meta charset="utf-8">
-  <title>星语悬浮窗</title>
-  <style>
+  <style style="display:none">
+    head, title, style, script { display: none !important; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       width: 100%;
@@ -138,7 +138,7 @@
 </head>
 <body>
   <div class="list" id="list"></div>
-  <script>
+  <script style="display:none">
     const listEl = document.getElementById('list');
     const MIC_ON_SVG = '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3"/></svg>';
     const MIC_OFF_SVG = '<svg viewBox="0 0 24 24"><path d="M9 9v3a3 3 0 0 0 5.1 2.1M9 5a3 3 0 0 1 6 1v5m4 0v1a7 7 0 0 1-.8 3.2M5 11v1a7 7 0 0 0 11.9 5M12 19v3M3 3l18 18"/></svg>';
@@ -156,7 +156,7 @@
         const av = document.createElement('div');
         av.className = 'avatar';
         if (m.bg) av.style.background = m.bg;
-        if (m.avatarSrc) {
+        if (typeof m.avatarSrc === 'string' && /^(?:\/|https?:\/\/|data:image\/(?:png|jpeg|webp|gif);base64,)/i.test(m.avatarSrc)) {
           const img = document.createElement('img');
           img.src = m.avatarSrc.startsWith('/') ? baseOrigin + m.avatarSrc : m.avatarSrc;
           img.alt = '';
