@@ -508,7 +508,7 @@ function message(e) {
   if (['PERMISSION_DENIED', 'NotAllowedError'].includes(code)) return t('errPermissionDenied');
   if (code === 'DEVICE_NOT_FOUND') return t('errDeviceNotFound');
   if (['CAN_NOT_GET_GATEWAY_SERVER', 'INVALID_VENDOR_KEY', 'CAN_NOT_GET_PROXY_SERVER'].includes(code)) return t('errAgoraGateway');
-  if (isAudioReadError(e)) return '无法启动音频采集：麦克风或系统音频正被其他程序（如桌面端、Discord、微信）独占，或在系统设置中未对浏览器放行。';
+  if (isAudioReadError(e)) return t(e?._isScreenShare ? 'errScreenAudioRead' : 'errAudioRead');
   return e?.message || String(e);
 }
 
@@ -2153,7 +2153,7 @@ async function createScreenTrackForEngine(engine, opts, audioMode) {
             ? { video: true, audio: true }
             : {
                 video: videoCfg,
-                audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+                audio: true,
                 systemAudio: 'include',
               }
         );
@@ -3141,6 +3141,7 @@ async function share() {
       result = await capturePromise;
     }
   } catch (err) {
+    if (err && typeof err === 'object') err._isScreenShare = true;
     try { customAudio?.close(); } catch {}
     throw err;
   }
@@ -4303,7 +4304,7 @@ function getRoomMentionCandidates(r, query) {
   if (!r?.joined) return [];
   const q = String(query || '').toLowerCase();
   const list = [
-    { name: '全体成员', isAll: true, av: null },
+    { name: t('mentionAll'), isAll: true, av: null },
   ];
   const seen = new Set();
   const addMember = uid => {
@@ -6194,12 +6195,12 @@ const WEB_APP_VERSION = '1.3.1';
   const topEl = $('brandVersion');
   const setEl = $('appVersionBadge');
   if (topEl) {
-    topEl.textContent = outdated ? `v${WEB_APP_VERSION} · App ${deskVer ? 'v' + deskVer : '旧版'}` : `v${WEB_APP_VERSION}`;
+    topEl.textContent = outdated ? `v${WEB_APP_VERSION} · App ${deskVer ? 'v' + deskVer : t('legacyVer')}` : `v${WEB_APP_VERSION}`;
     topEl.toggleAttribute('data-outdated', outdated);
   }
   if (setEl) {
     setEl.textContent = isDesk
-      ? `Web v${WEB_APP_VERSION} · Desktop ${deskVer ? 'v' + deskVer : '旧版'}`
+      ? `Web v${WEB_APP_VERSION} · Desktop ${deskVer ? 'v' + deskVer : t('legacyVer')}`
       : `Web v${WEB_APP_VERSION}`;
     setEl.toggleAttribute('data-outdated', outdated);
   }

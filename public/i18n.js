@@ -335,6 +335,10 @@ const MESSAGES = {
     err_NICKNAME_REQUIRED: '请先填写房间昵称',
     err_NOT_FOUND: '没有这个页面',
     err_SERVER_ERROR: '服务器连接异常',
+    errAudioRead: '无法启动音频采集：麦克风或音频设备正被其他程序独占，或在系统隐私设置中未对浏览器放行。',
+    errScreenAudioRead: '无法采集系统音频：当前耳机/扬声器可能开启了空间音效、音效增强或独占模式，导致浏览器无法捕获系统声音。建议改选「浏览器标签页」共享音频、在 Windows 声音设置关闭独占/空间音效，或改用「星语桌面端」采集窗口声音。',
+    mentionAll: '全体成员',
+    legacyVer: '旧版',
   },
 
   'zh-TW': {
@@ -660,6 +664,10 @@ const MESSAGES = {
     err_NICKNAME_REQUIRED: '請先填寫房間暱稱',
     err_NOT_FOUND: '沒有這個頁面',
     err_SERVER_ERROR: '伺服器連線異常',
+    errAudioRead: '無法啟動音訊採集：麥克風或音訊裝置正被其他程式獨占，或在系統隱私設定中未對瀏覽器放行。',
+    errScreenAudioRead: '無法採集系統音訊：目前耳機／揚聲器可能開啟了空間音效、音效增強或獨占模式，導致瀏覽器無法擷取系統聲音。建議改選「瀏覽器分頁」共享音訊、在 Windows 音效設定關閉獨占／空間音效，或改用「星語桌面版」擷取視窗聲音。',
+    mentionAll: '全體成員',
+    legacyVer: '舊版',
   },
 
   en: {
@@ -985,6 +993,10 @@ const MESSAGES = {
     err_NICKNAME_REQUIRED: 'Please enter a room nickname first',
     err_NOT_FOUND: 'Page not found',
     err_SERVER_ERROR: 'Server connection error',
+    errAudioRead: 'Unable to start audio capture: your microphone or audio device may be in exclusive use by another app or blocked in OS privacy settings.',
+    errScreenAudioRead: 'Unable to capture system audio: your headset/speaker may have Spatial Audio, audio enhancements, or Exclusive Mode enabled. Try sharing a browser tab with audio, disabling Exclusive/Spatial audio in OS sound settings, or using the StarTalk desktop app.',
+    mentionAll: 'Everyone',
+    legacyVer: 'Legacy',
   },
 };
 

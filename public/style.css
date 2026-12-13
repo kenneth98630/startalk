@@ -3301,19 +3301,19 @@ body[data-has-stream="false"] .dc-dock-right {
     padding: 22px 20px;
   }
   .discord-shell .dc-titlebar {
-    padding-top: calc(env(safe-area-inset-top, 0px) + 24px);
+    padding-top: max(env(safe-area-inset-top, 0px), 4px);
   }
   .settings-page {
-    inset: calc(44px + env(safe-area-inset-top, 0px) + 24px) 0 0 0;
+    inset: calc(44px + env(safe-area-inset-top, 0px)) 0 0 0;
   }
   .quality-body,
   .engine-popover,
   .invite-popover {
-    inset-block-start: calc(env(safe-area-inset-top, 0px) + 72px);
+    inset-block-start: calc(env(safe-area-inset-top, 0px) + 52px);
   }
   body[data-joined="true"] .engine-popover,
   body[data-joined="true"] .invite-popover {
-    inset-block-start: calc(env(safe-area-inset-top, 0px) + 116px) !important;
+    inset-block-start: calc(env(safe-area-inset-top, 0px) + 92px) !important;
   }
   .chat-composer {
     padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
@@ -6351,38 +6351,17 @@ html[data-theme] .entry-tab[aria-selected="true"] {
   html[data-theme] body[data-joined="true"] .engine-pill,
   html[data-theme] body[data-joined="true"] .invite-pill,
   html[data-theme] body[data-joined="true"] .dc-top-toggle {
-    height: 31px !important;
-    padding: 0 10px !important;
-    font-size: 12px !important;
-    gap: 5px !important;
+    height: 30px !important;
+    padding: 0 clamp(7px, 2.2vw, 10px) !important;
+    font-size: clamp(11px, 3vw, 12px) !important;
+    gap: clamp(3px, 1.2vw, 5px) !important;
   }
   html[data-theme] body[data-joined="true"] .dc-top-label {
     display: inline !important;
   }
   html[data-theme] body[data-joined="true"] .engine-popover,
   html[data-theme] body[data-joined="true"] .invite-popover {
-    inset-block-start: calc(env(safe-area-inset-top, 0px) + 92px) !important;
-  }
-  /* Reclaim excess portrait letterbox height from .dc-player so 2-row topbar + stage + dock all fit cleanly within 100dvh */
-  html[data-theme] body.discord-shell[data-joined="true"] .room-shell {
-    min-height: calc(100dvh - 96px) !important;
-  }
-  html[data-theme] body[data-joined="true"] .dc-stage-col {
-    padding: 6px 10px 8px !important;
-    gap: 6px !important;
-  }
-  html[data-theme] body[data-joined="true"] .dc-player:not(:fullscreen) {
-    flex: 0 1 auto !important;
-    width: calc(100% - 12px) !important;
-    min-height: 205px !important;
-    max-height: 260px !important;
-    aspect-ratio: 16 / 9 !important;
-    height: auto !important;
-    margin: auto !important;
-  }
-  html[data-theme] body[data-joined="true"] .dc-player:not(:fullscreen) .stage {
-    height: 100% !important;
-    aspect-ratio: auto !important;
+    inset-block-start: calc(env(safe-area-inset-top, 0px) + 90px) !important;
   }
 
   /* Live Stage Topbar: tidy 2-row layout on mobile (ONLY when not hidden!) */
@@ -6518,18 +6497,21 @@ html[data-theme] .entry-tab[aria-selected="true"] {
     flex: 1 1 100% !important;
     max-width: 100% !important;
     display: flex !important;
-    flex-wrap: wrap !important;
+    flex-wrap: nowrap !important;
     justify-content: center !important;
-    gap: 6px !important;
+    padding: 5px clamp(6px, 2vw, 10px) !important;
+    gap: clamp(4px, 1.5vw, 8px) !important;
     margin-inline: auto !important;
     position: relative !important;
     z-index: 40 !important;
   }
   html[data-theme] .dc-pill-bar .dc-pill {
     height: 38px !important;
-    padding: 0 11px !important;
-    font-size: 12px !important;
-    gap: 5px !important;
+    padding: 0 clamp(8px, 2.5vw, 12px) !important;
+    font-size: clamp(11px, 3vw, 12.5px) !important;
+    gap: clamp(3px, 1.2vw, 5px) !important;
+    white-space: nowrap !important;
+    flex: 0 1 auto !important;
   }
   html[data-theme] .dc-pill-bar .dc-pill-danger {
     width: 38px !important;
@@ -8260,6 +8242,103 @@ html[data-theme="dark"] .sl-viz-bars span:nth-child(10n + 10) { background: #A4A
 html[data-theme="dark"] .sl-viz-bars.is-live span {
   opacity: 1 !important;
   filter: brightness(1.12);
+}
+
+/* Universal Adaptive Mobile Flex Shell (2026-12-13): fits any phone height/notch/Dynamic Island cleanly */
+@media (max-width: 880px) {
+  html[data-theme]:has(body[data-joined="true"]),
+  html[data-theme] body.discord-shell[data-joined="true"] {
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    min-height: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+    overscroll-behavior-y: none;
+  }
+  html[data-theme] body.discord-shell[data-joined="true"] .app-bar.dc-titlebar {
+    flex: 0 0 auto !important;
+    padding-top: max(env(safe-area-inset-top, 0px), 4px) !important;
+  }
+  html[data-theme] body.discord-shell[data-joined="true"] .room-shell {
+    flex: 1 1 0 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+  }
+  html[data-theme] body.discord-shell[data-joined="true"] .dc-main-grid {
+    flex: 1 1 0 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+  }
+  html[data-theme] body.discord-shell[data-joined="true"] .dc-stage-col {
+    flex: 1 1 0 !important;
+    min-height: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: visible !important;
+    padding: 6px 10px 0 !important;
+    gap: 6px !important;
+  }
+  html[data-theme] body.discord-shell[data-joined="true"] .dc-stage-topbar:not([hidden]) {
+    flex: 0 0 auto !important;
+  }
+  html[data-theme] body.discord-shell[data-joined="true"] .dc-voice-stage:not([hidden]) {
+    flex: 1 1 0 !important;
+    min-height: 0 !important;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    -webkit-overflow-scrolling: touch;
+    display: flex !important;
+    flex-direction: column !important;
+    padding: 4px 0 !important;
+  }
+  html[data-theme] body.discord-shell[data-joined="true"] .dc-voice-grid {
+    margin-block: auto !important;
+  }
+  html[data-theme] body.discord-shell[data-joined="true"] .dc-player:not([hidden]):not(:fullscreen) {
+    flex: 0 1 auto !important;
+    min-height: 0 !important;
+    max-height: 100% !important;
+    width: 100% !important;
+    height: auto !important;
+    aspect-ratio: 16 / 9 !important;
+    margin: auto !important;
+    overflow: hidden !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+  }
+  html[data-theme] body.discord-shell[data-joined="true"] .dc-player:not(:fullscreen) .stage {
+    width: 100% !important;
+    height: 100% !important;
+    aspect-ratio: auto !important;
+  }
+  html[data-theme] body.discord-shell[data-joined="true"] #note,
+  html[data-theme] body.discord-shell[data-joined="true"] #unmute {
+    flex: 0 0 auto !important;
+    margin: 0 !important;
+  }
+  html[data-theme] body.discord-shell[data-joined="true"] .dc-call-dock {
+    flex: 0 0 auto !important;
+    padding: 6px 4px calc(10px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+  html[data-theme] body.discord-shell[data-joined="true"] .dc-right-drawer:not([hidden]) {
+    flex: 0 0 clamp(210px, 48%, 430px) !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: 58% !important;
+    width: 100% !important;
+    border-radius: 20px 20px 0 0 !important;
+    overflow: hidden !important;
+  }
 }
 
 /* Absolute final [hidden] ironclad guard (MUST stay at very end of style.css) */

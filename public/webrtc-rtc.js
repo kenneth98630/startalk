@@ -389,6 +389,7 @@ export async function createLocalScreenTracks(opts = {}, audioMode = 'auto') {
       });
     }
   } catch (err) {
+    if (err && typeof err === 'object') err._isScreenShare = true;
     if (!wantAudio || err?.name === 'NotAllowedError' || err?.name === 'AbortError') throw err;
     audioFailReason = err?.message || err?.name || 'audio-error';
     console.warn('[StarTalk] display audio capture failed, falling back to video-only:', audioFailReason);
