@@ -12,7 +12,10 @@ let audioCtx = null;
 function getAudioContext() {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) return null;
-  if (!audioCtx || audioCtx.state === 'closed') {
+  if (!audioCtx || audioCtx.state === 'closed' || audioCtx.state === 'interrupted') {
+    if (audioCtx && audioCtx.state === 'interrupted') {
+      try { audioCtx.close().catch(() => {}); } catch {}
+    }
     try {
       audioCtx = new AudioCtx();
       if (prefs.speakerId && typeof audioCtx.setSinkId === 'function') {
@@ -24,26 +27,28 @@ function getAudioContext() {
   return audioCtx;
 }
 function playTone(ac, { freq, endFreq = null, start = 0, duration = 0.12, gain = 0.14, type = 'sine', cutoff = 3200, endCutoff = null, attack = 0.007 }) {
-  const t0 = ac.currentTime + start;
-  const t1 = t0 + duration;
-  const osc = ac.createOscillator();
-  const filter = ac.createBiquadFilter();
-  const amp = ac.createGain();
-  osc.type = type;
-  osc.frequency.setValueAtTime(freq, t0);
-  if (endFreq && endFreq !== freq) osc.frequency.exponentialRampToValueAtTime(endFreq, t1);
-  filter.type = 'lowpass';
-  filter.Q.value = 0.7;
-  filter.frequency.setValueAtTime(cutoff, t0);
-  if (endCutoff && endCutoff !== cutoff) filter.frequency.exponentialRampToValueAtTime(endCutoff, t1);
-  amp.gain.setValueAtTime(0.0001, t0);
-  amp.gain.linearRampToValueAtTime(gain, t0 + Math.min(attack, duration * 0.35));
-  amp.gain.exponentialRampToValueAtTime(0.0001, t1);
-  osc.connect(filter);
-  filter.connect(amp);
-  amp.connect(ac.destination);
-  osc.start(t0);
-  osc.stop(t1 + 0.015);
+  try {
+    const t0 = ac.currentTime + start;
+    const t1 = t0 + duration;
+    const osc = ac.createOscillator();
+    const filter = ac.createBiquadFilter();
+    const amp = ac.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t0);
+    if (endFreq && endFreq !== freq) osc.frequency.exponentialRampToValueAtTime(endFreq, t1);
+    filter.type = 'lowpass';
+    filter.Q.value = 0.7;
+    filter.frequency.setValueAtTime(cutoff, t0);
+    if (endCutoff && endCutoff !== cutoff) filter.frequency.exponentialRampToValueAtTime(endCutoff, t1);
+    amp.gain.setValueAtTime(0.0001, t0);
+    amp.gain.linearRampToValueAtTime(gain, t0 + Math.min(attack, duration * 0.35));
+    amp.gain.exponentialRampToValueAtTime(0.0001, t1);
+    osc.connect(filter);
+    filter.connect(amp);
+    amp.connect(ac.destination);
+    osc.start(t0);
+    osc.stop(t1 + 0.015);
+  } catch {}
 }
 function playStarChime(ac, { freq, endFreq = null, start = 0, duration = 0.28, gain = 0.11, shimmer = 0.24, attack = 0.005 }) {
   // Fundamental crystal sine tone
@@ -178,7 +183,81 @@ const sfx = {
     playStarChime(ac, { freq: 523.25, start: 0.14, duration: 0.28, gain: 0.10, shimmer: 0.15 });
     playStarChime(ac, { freq: 392.00, start: 0.22, duration: 0.36, gain: 0.09, shimmer: 0.12 });
   },
+  toggleOn() {
+    recordSfx('toggleOn');
+    if (!prefs.sfx) return;
+    const ac = getAudioContext(); if (!ac) return;
+    playTone(ac, { freq: 520, endFreq: 840, start: 0, duration: 0.085, gain: 0.10, type: 'sine', cutoff: 3600, attack: 0.008 });
+  },
+  toggleOff() {
+    recordSfx('toggleOff');
+    if (!prefs.sfx) return;
+    const ac = getAudioContext(); if (!ac) return;
+    playTone(ac, { freq: 520, endFreq: 340, start: 0, duration: 0.085, gain: 0.10, type: 'sine', cutoff: 2800, attack: 0.008 });
+  },
 };
+
+// Recorded StarTalk sound set (/sfx/*.wav). Falls back to the synthesized tones above until a file has loaded.
+const SFX_FILE_NAMES = ['joinRoom', 'leaveRoom', 'micOn', 'micOff', 'deafen', 'undeafen', 'streamOn', 'streamOff', 'chatMsg', 'mentionPing', 'rcRequest', 'testSpeaker', 'toggleOn', 'toggleOff'];
+const SFX_MUTED_WHEN_DEAFENED = new Set(['joinRoom', 'leaveRoom', 'streamOn', 'streamOff', 'chatMsg', 'mentionPing', 'rcRequest']);
+const SFX_FILE_VERSION = '2';
+const sfxBuffers = new Map();
+let sfxPreloadStarted = false;
+async function preloadSfxFiles() {
+  if (sfxPreloadStarted) return;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return;
+  sfxPreloadStarted = true;
+  const ac = getAudioContext();
+  if (!ac) { sfxPreloadStarted = false; return; }
+  await Promise.all(SFX_FILE_NAMES.map(async name => {
+    try {
+      const res = await fetch(`/sfx/${name}.wav?v=${SFX_FILE_VERSION}`);
+      if (!res.ok) return;
+      const buf = await ac.decodeAudioData(await res.arrayBuffer());
+      sfxBuffers.set(name, buf);
+    } catch {}
+  }));
+}
+function playSfxBuffer(ac, buffer) {
+  try {
+    const src = ac.createBufferSource();
+    src.buffer = buffer;
+    src.connect(ac.destination);
+    src.start();
+  } catch {}
+}
+for (const name of SFX_FILE_NAMES) {
+  const synth = sfx[name];
+  if (name === 'testSpeaker') {
+    sfx.testSpeaker = async function (deviceId = '') {
+      const buffer = sfxBuffers.get(name);
+      if (!buffer) return synth.call(sfx, deviceId);
+      const ac = getAudioContext(); if (!ac) return;
+      try { if (ac.state === 'suspended') await ac.resume(); } catch {}
+      if (supportsSinkId && typeof ac.setSinkId === 'function') {
+        try { await ac.setSinkId(deviceId || ''); } catch {}
+      }
+      playSfxBuffer(ac, buffer);
+    };
+    continue;
+  }
+  sfx[name] = function (...args) {
+    if (SFX_MUTED_WHEN_DEAFENED.has(name) && room?.deafened) return;
+    const buffer = sfxBuffers.get(name);
+    if (!buffer) return synth.apply(sfx, args);
+    recordSfx(name);
+    if (!prefs.sfx) return;
+    const ac = getAudioContext(); if (!ac) return;
+    playSfxBuffer(ac, buffer);
+  };
+}
+// Browsers keep an AudioContext suspended until a user gesture, so start decoding on the first one.
+window.__t = t;
+window.__playSfx = name => { if (typeof sfx[name] === 'function') sfx[name](); };
+for (const evt of ['pointerdown', 'keydown', 'touchstart']) {
+  window.addEventListener(evt, () => { preloadSfxFiles(); }, { once: true, capture: true, passive: true });
+}
 
 const $ = id => document.getElementById(id);
 const sdk = window.AgoraRTC;
@@ -222,8 +301,8 @@ const nicknameKey = 'tide-nickname';
 const prefsKey = 'tide-prefs';
 const savedShareQuality = sessionStorage.getItem(shareQualityKey);
 let shareQuality = Object.hasOwn(shareProfiles, savedShareQuality) ? savedShareQuality : '720p60';
-const SPEAKING_LEVEL_ON = 0.04;
-const REMOTE_LEVEL_WHEN_SELF_ACTIVE = 0.09;
+const SPEAKING_LEVEL_ON = 0.09;
+const REMOTE_LEVEL_WHEN_SELF_ACTIVE = 0.13;
 const SPEAKING_HOLD_MS = 240;
 
 const supportsSinkId = typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype;
@@ -393,8 +472,27 @@ function createSvgIcon(symbolId, extraClass = '') {
 async function api(endpoint, data, auth) {
   const headers = { 'Content-Type': 'application/json' };
   if (auth) headers.Authorization = 'Bearer ' + auth;
-  const res = await fetch('/api/' + endpoint, { method: 'POST', headers, body: JSON.stringify(data) });
-  const value = await res.json();
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 15000) : null;
+  let res;
+  try {
+    res = await fetch('/api/' + endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(data),
+      signal: ctrl?.signal,
+    });
+  } catch (e) {
+    if (e?.name === 'AbortError') throw Object.assign(new Error(t('errRoomRequest')), { i18nKey: 'errRoomRequest' });
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  const raw = await res.text();
+  let value = {};
+  if (raw) {
+    try { value = JSON.parse(raw); } catch {}
+  }
   if (!res.ok) {
     const err = new Error(value.error || value.errorDescription || value.errorCode || t('errRoomRequest'));
     err.serverCode = value.code;
@@ -410,6 +508,7 @@ function message(e) {
   if (['PERMISSION_DENIED', 'NotAllowedError'].includes(code)) return t('errPermissionDenied');
   if (code === 'DEVICE_NOT_FOUND') return t('errDeviceNotFound');
   if (['CAN_NOT_GET_GATEWAY_SERVER', 'INVALID_VENDOR_KEY', 'CAN_NOT_GET_PROXY_SERVER'].includes(code)) return t('errAgoraGateway');
+  if (isAudioReadError(e)) return '无法启动音频采集：麦克风或系统音频正被其他程序（如桌面端、Discord、微信）独占，或在系统设置中未对浏览器放行。';
   return e?.message || String(e);
 }
 
@@ -438,6 +537,7 @@ function setEntryMode(mode) {
   if ($('modeCreateBtn')) $('modeCreateBtn').setAttribute('aria-selected', String(entryMode === 'create'));
   if ($('codeFieldWrap')) $('codeFieldWrap').hidden = entryMode !== 'join' || Boolean(legacyInvite);
   if ($('pinFieldWrap')) $('pinFieldWrap').hidden = entryMode !== 'create';
+  // Route picker only matters when creating a room (keeps the join card compact).
   if ($('engineFieldWrap')) $('engineFieldWrap').hidden = entryMode !== 'create';
   if (!room?.joined) {
     $('stageHelp').textContent = t(entryMode === 'create' ? 'stageCreateHelp' : 'stageWatchHelp');
@@ -1462,7 +1562,6 @@ function video(track) {
   if (track) track.play($('video'), { fit: 'contain', mirror: false });
   else stageZoom = 1;
   $('stage').toggleAttribute('data-playing', Boolean(track));
-  if ($('empty')) $('empty').hidden = Boolean(track);
   $('full').disabled = !track;
   if ($('stageFitBtn')) $('stageFitBtn').disabled = !track;
   if ($('stageZoomBtn')) $('stageZoomBtn').disabled = !track;
@@ -1503,7 +1602,6 @@ function syncMultiVideoGrid(r, list) {
   grid.hidden = false;
   grid.dataset.count = String(ids.length);
   $('stage').toggleAttribute('data-playing', ids.length > 0);
-  if ($('empty')) $('empty').hidden = ids.length > 0;
   $('full').disabled = ids.length === 0;
 
   for (const [id, entry] of Array.from(multiPlaying.entries())) {
@@ -2016,6 +2114,9 @@ async function wrapMicAudioWithGain(engine, audioTrack) {
 }
 
 async function createMicTrackForEngine(engine) {
+  if (typeof window.__stopSoundLabMic === 'function' && window.__stopSoundLabMic()) {
+    await new Promise(res => setTimeout(res, 150));
+  }
   if (engine !== 'agora') {
     const raw = await createLocalMicTrack(micConfig());
     return await wrapMicAudioWithGain(engine, raw);
@@ -2025,6 +2126,7 @@ async function createMicTrackForEngine(engine) {
     track = await sdk.createMicrophoneAudioTrack(micConfig());
   } catch (err) {
     if (!isAudioReadError(err)) throw err;
+    await new Promise(res => setTimeout(res, 150));
     track = await sdk.createMicrophoneAudioTrack();
   }
   return await wrapMicAudioWithGain(engine, track);
@@ -2154,16 +2256,27 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0) {
     if (room !== r) { try { await client.leave(); } catch {} return false; }
 
     if (wantsMic) {
-      const mic = await createMicTrackForEngine(nextEngine);
-      if (room !== r) { try { mic.close(); } catch {} try { await client.leave(); } catch {} return false; }
+      // Give OS audio drivers (Windows WASAPI / iOS CoreAudio) a brief moment to release the old engine's mic
+      // before the new engine grabs it, and isolate mic restore so a driver/gesture error NEVER tears down the joined room.
+      await new Promise(res => setTimeout(res, 150));
+      if (room !== r) { try { await client.leave(); } catch {} return false; }
       try {
-        if (wasMicMuted && mic.setMuted) await mic.setMuted(true);
-        await client.publish(mic);
-        r.mic = mic;
-        r.micWanted = true;
-      } catch (pubErr) {
-        try { mic.close(); } catch {}
-        throw pubErr;
+        const mic = await createMicTrackForEngine(nextEngine);
+        if (room !== r) { try { mic.close(); } catch {} try { await client.leave(); } catch {} return false; }
+        try {
+          if (wasMicMuted && mic.setMuted) await mic.setMuted(true);
+          await client.publish(mic);
+          r.mic = mic;
+          r.micWanted = true;
+        } catch (pubErr) {
+          try { mic.close(); } catch {}
+          throw pubErr;
+        }
+      } catch (micErr) {
+        r.mic = null;
+        r.micWanted = false;
+        r.speaking.delete(r.uid);
+        noteError(micErr);
       }
     }
     // Fresh join time keeps the incoming member chimes quiet while peers re-announce.
@@ -2255,7 +2368,7 @@ async function join() {
     if (res.roomCode) {
       try { sessionStorage.setItem('tide-invite', res.roomCode); } catch {}
       if (roomCodeInput) roomCodeInput.value = formatRoomCode(res.roomCode);
-      entryMode = 'join';
+      setEntryMode('join'); // also syncs the Join/Create tab + fields (was only setting the variable)
     }
     const engine = VALID_ENGINES.includes(res.engine) ? res.engine : 'agora';
     if (engine === 'agora' && !sdk) throw Object.assign(new Error(t('noteNoSdk')), { i18nKey: 'noteNoSdk' });
@@ -2516,14 +2629,21 @@ function createStreamSoftLimiter(ctx) {
 }
 async function wrapScreenAudioWithGain(engine, audioTrack) {
   if (!audioTrack) return audioTrack;
+  if (!desktopApp?.isElectron && (Number(prefs.streamGain) || 160) <= 100) return audioTrack;
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   const rawTrack = audioTrack.getMediaStreamTrack?.();
   if (!AudioCtx || !rawTrack) return audioTrack;
   let ctx = null;
   let gain = null;
+  let closed = false;
   try {
     ctx = new AudioCtx({ sampleRate: 48000, latencyHint: 'interactive' });
     activeLoopbackCtx = ctx;
+    ctx.onstatechange = () => {
+      if (!closed && ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted')) {
+        ctx.resume().catch(() => {});
+      }
+    };
     if (ctx.state === 'suspended') {
       await Promise.race([
         ctx.resume().catch(() => {}),
@@ -2533,6 +2653,7 @@ async function wrapScreenAudioWithGain(engine, audioTrack) {
     // If browser autoplay policy kept the new AudioContext suspended (e.g. user spent >5s in picker),
     // fall back to the raw audio track so stream audio is NEVER transmitted as 100% silence!
     if (ctx.state !== 'running') {
+      ctx.onstatechange = null;
       if (activeLoopbackCtx === ctx) activeLoopbackCtx = null;
       ctx.close().catch(() => {});
       return audioTrack;
@@ -2547,6 +2668,7 @@ async function wrapScreenAudioWithGain(engine, audioTrack) {
     comp.connect(dest);
     const outTrack = dest.stream.getAudioTracks()[0];
     if (!outTrack) {
+      ctx.onstatechange = null;
       if (activeStreamGainNode === gain) activeStreamGainNode = null;
       if (activeLoopbackCtx === ctx) activeLoopbackCtx = null;
       ctx.close().catch(() => {});
@@ -2556,12 +2678,12 @@ async function wrapScreenAudioWithGain(engine, audioTrack) {
       ? sdk.createCustomAudioTrack({ mediaStreamTrack: outTrack, encoderConfig: 'high_quality_stereo' })
       : wrapLocalAudioTrack(outTrack);
     const origClose = wrapped.close.bind(wrapped);
-    let closed = false;
     wrapped.close = () => {
       if (closed) return;
       closed = true;
       if (activeStreamGainNode === gain) activeStreamGainNode = null;
       if (activeLoopbackCtx === ctx) activeLoopbackCtx = null;
+      if (ctx) ctx.onstatechange = null;
       try { src.disconnect(); gain.disconnect(); comp.disconnect(); } catch {}
       try { ctx.close().catch(() => {}); } catch {}
       try { audioTrack.close(); } catch {}
@@ -2571,6 +2693,7 @@ async function wrapScreenAudioWithGain(engine, audioTrack) {
   } catch {
     if (gain && activeStreamGainNode === gain) activeStreamGainNode = null;
     if (ctx && activeLoopbackCtx === ctx) activeLoopbackCtx = null;
+    if (ctx) ctx.onstatechange = null;
     try { ctx?.close?.().catch(() => {}); } catch {}
     return audioTrack;
   }
@@ -3087,7 +3210,7 @@ async function share() {
     } else if (v?._audioFailReason && v._audioFailReason !== 'no-audio-track') {
       noteError(new Error(`${t('noteShareNoAudio')} (${v._audioFailReason})`));
     } else {
-      noteKey('noteShareNoAudio');
+      noteKey(isElectronPicker ? 'noteShareNoAudio' : 'noteShareNoAudioWeb');
     }
     schedule(r);
     measure(r);
@@ -3333,20 +3456,27 @@ function refreshLanguageUI() {
   applyStageTransform();
   metrics(lastMetricsData);
   renderNotice();
+  if (typeof window.__onLangRefresh === 'function') window.__onLangRefresh();
 }
 
 bindLanguageSelect($('lang'), refreshLanguageUI);
 
 const settingsPanel = $('settingsPanel');
+const SETTINGS_TAB_ORDER = ['audio', 'video', 'prefs'];
 let activeSettingsTab = 'audio';
 function switchSettingsTab(tab) {
+  const prevIdx = SETTINGS_TAB_ORDER.indexOf(activeSettingsTab);
+  const nextIdx = SETTINGS_TAB_ORDER.indexOf(tab);
+  const dir = prevIdx === -1 || nextIdx === -1 || prevIdx === nextIdx ? 'none' : (nextIdx > prevIdx ? 'right' : 'left');
   activeSettingsTab = tab;
   if (!settingsPanel) return;
   for (const btn of settingsPanel.querySelectorAll('.settings-nav-btn[data-stab]')) {
     btn.setAttribute('aria-selected', String(btn.dataset.stab === tab));
   }
   for (const sec of settingsPanel.querySelectorAll('.settings-section[data-spane]')) {
-    sec.hidden = sec.dataset.spane !== tab;
+    const show = sec.dataset.spane === tab;
+    if (show) sec.dataset.sdir = dir;
+    sec.hidden = !show;
   }
 }
 function openSettingsPanel() {
@@ -3500,6 +3630,7 @@ async function stopMicTest(restoreRoomMic = true) {
     try { st.src?.disconnect?.(); st.gainNode?.disconnect?.(); st.comp?.disconnect?.(); st.analyser?.disconnect?.(); } catch {}
     try { st.ctx?.close?.().catch(() => {}); } catch {}
     try { st.stream?.getTracks?.().forEach(tr => tr.stop()); } catch {}
+    sfx.micOff();
     if (restoreRoomMic && st.pausedRoomMic && room?.joined && room.mic?.setMuted) {
       try { await room.mic.setMuted(false); } catch {}
       controls();
@@ -3598,6 +3729,7 @@ async function startMicTest(preservePausedFlag = false) {
       btn.textContent = t('micTestStop');
     }
     if ($('mic')) $('mic').dataset.testing = 'true';
+    sfx.micOn();
   } catch (err) {
     if ($('mic')) $('mic').dataset.testing = 'false';
     try { audioEl?.pause?.(); } catch {}
@@ -3721,7 +3853,7 @@ if ($('copyLinkBtn')) {
 }
 async function toggleRoomLock() {
   const r = room;
-  if (!r?.joined || r.member !== 1 || !r.roomCode) return;
+  if (!r?.joined || !isRoomHost(r)) return;
   const res = await api('lock', { locked: !r.locked }, r.session);
   r.locked = Boolean(res?.locked);
   controls();
@@ -3729,7 +3861,7 @@ async function toggleRoomLock() {
 }
 
 async function kickMember(r, uid, name) {
-  if (!r?.joined || r.member !== 1 || !r.roomCode) return;
+  if (!r?.joined || !isRoomHost(r)) return;
   await api('kick', { uid }, r.session);
   r.knownMembers.delete(uid);
   r.names.delete(uid);
@@ -3806,7 +3938,7 @@ if ($('inRoomEngineList')) {
     btn.onclick = () => {
       const next = btn.dataset.engine;
       const r = room;
-      if (!VALID_ENGINES.includes(next) || !r?.joined || r.member !== 1) return;
+      if (!VALID_ENGINES.includes(next) || !r?.joined || !isRoomHost(r)) return;
       if (r.engine === next || r.switchingEngine || busy) return;
       if ($('roomEngine')) $('roomEngine').open = false;
       action(async () => {
@@ -3819,11 +3951,70 @@ if ($('inRoomEngineList')) {
 for (const [id, fn] of Object.entries({ share, stopShare: () => stopScreen(room), leave })) {
   if ($(id)) $(id).onclick = () => action(fn);
 }
-function bindPillVolPopover(btn, pop, otherPop, onClickFn) {
+function bindLongPressAction(btn, { onLongPress, onClick, delayMs = 400 }) {
   if (!btn) return;
   let lpTimer = null;
-  let lpFired = false;
-  const cancelLp = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
+  let suppressClick = false;
+  let suppressResetTimer = null;
+  let touchActive = false;
+  let startX = 0;
+  let startY = 0;
+  const cancelLp = () => {
+    if (lpTimer) {
+      clearTimeout(lpTimer);
+      lpTimer = null;
+    }
+  };
+  const armSuppressClick = () => {
+    suppressClick = true;
+    clearTimeout(suppressResetTimer);
+    suppressResetTimer = setTimeout(() => { suppressClick = false; }, 1200);
+  };
+  btn.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    cancelLp();
+    if (touchActive || e.pointerType === 'touch') armSuppressClick();
+    onLongPress(e);
+  });
+  btn.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'touch' || btn.disabled) return;
+    touchActive = true;
+    suppressClick = false;
+    clearTimeout(suppressResetTimer);
+    startX = e.clientX;
+    startY = e.clientY;
+    cancelLp();
+    lpTimer = setTimeout(() => {
+      lpTimer = null;
+      armSuppressClick();
+      onLongPress(e);
+    }, delayMs);
+  });
+  btn.addEventListener('pointermove', e => {
+    if (!touchActive || !lpTimer || e.pointerType !== 'touch') return;
+    if (Math.hypot(e.clientX - startX, e.clientY - startY) > 14) cancelLp();
+  });
+  const endTouch = e => {
+    if (e.pointerType === 'touch') {
+      touchActive = false;
+      cancelLp();
+    }
+  };
+  btn.addEventListener('pointerup', endTouch);
+  btn.addEventListener('pointercancel', endTouch);
+  btn.addEventListener('selectstart', e => e.preventDefault());
+  btn.onclick = e => {
+    if (suppressClick) {
+      suppressClick = false;
+      clearTimeout(suppressResetTimer);
+      e.preventDefault();
+      return;
+    }
+    onClick(e);
+  };
+}
+function bindPillVolPopover(btn, pop, otherPop, onClickFn) {
+  if (!btn) return;
   const openPop = () => {
     if (!pop || btn.disabled) return;
     if (otherPop) otherPop.hidden = true;
@@ -3831,32 +4022,16 @@ function bindPillVolPopover(btn, pop, otherPop, onClickFn) {
     syncOutputGainUI();
     pop.hidden = false;
   };
-  btn.addEventListener('contextmenu', e => {
-    e.preventDefault();
-    cancelLp();
-    if (e.pointerType === 'touch' || 'ontouchstart' in window) lpFired = true;
-    openPop();
+  bindLongPressAction(btn, {
+    onLongPress: openPop,
+    onClick: () => {
+      if (pop) pop.hidden = true;
+      if (otherPop) otherPop.hidden = true;
+      onClickFn();
+    },
   });
-  btn.addEventListener('pointerdown', e => {
-    if (e.pointerType !== 'touch' || btn.disabled) return;
-    lpFired = false;
-    cancelLp();
-    lpTimer = setTimeout(() => {
-      lpTimer = null;
-      lpFired = true;
-      openPop();
-    }, 400);
-  });
-  btn.addEventListener('pointerup', cancelLp);
-  btn.addEventListener('pointercancel', cancelLp);
-  btn.addEventListener('pointerleave', cancelLp);
-  btn.onclick = () => {
-    if (lpFired) { lpFired = false; return; }
-    if (pop) pop.hidden = true;
-    if (otherPop) otherPop.hidden = true;
-    onClickFn();
-  };
   if (pop) {
+    pop.addEventListener('selectstart', e => e.preventDefault());
     document.addEventListener('pointerdown', e => {
       if (!pop.hidden && !pop.contains(e.target) && e.target !== btn && !btn.contains(e.target)) {
         pop.hidden = true;
@@ -3958,6 +4133,35 @@ $('full').onclick = async () => {
     else $('video').querySelector('video')?.webkitEnterFullscreen?.();
   } catch (e) { noteError(e); }
 };
+const exitFullBtn = $('stageExitFullBtn');
+if (exitFullBtn) {
+  let exitFullFadeTimer = 0;
+  const wakeExitFull = () => {
+    if (!document.fullscreenElement) return;
+    exitFullBtn.dataset.awake = 'true';
+    clearTimeout(exitFullFadeTimer);
+    exitFullFadeTimer = setTimeout(() => {
+      if (document.fullscreenElement) exitFullBtn.dataset.awake = 'false';
+    }, 2600);
+  };
+  const syncExitFullVisibility = () => {
+    const isFs = Boolean(document.fullscreenElement);
+    exitFullBtn.hidden = !isFs;
+    clearTimeout(exitFullFadeTimer);
+    if (isFs) wakeExitFull();
+    else exitFullBtn.dataset.awake = 'false';
+  };
+  document.addEventListener('fullscreenchange', syncExitFullVisibility);
+  const fsHost = $('playerWrap') || $('stage');
+  if (fsHost) {
+    fsHost.addEventListener('pointermove', wakeExitFull, { passive: true });
+    fsHost.addEventListener('touchstart', wakeExitFull, { passive: true });
+  }
+  exitFullBtn.onclick = async e => {
+    e.stopPropagation();
+    try { if (document.fullscreenElement) await document.exitFullscreen(); } catch {}
+  };
+}
 const resumeRemoteAudio = (fromGesture = false) => {
   resumeAudioEngine();
   if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
@@ -3986,66 +4190,10 @@ const resumeRemoteAudio = (fromGesture = false) => {
   if (fromGesture || !anySuspended) $('unmute').hidden = true;
 };
 
-let iosKeepAliveEl = null;
-let iosKeepAliveUrl = '';
-function getSilentKeepAliveUrl() {
-  if (iosKeepAliveUrl) return iosKeepAliveUrl;
-  // Minimal 1-second 8kHz 8-bit mono silent PCM WAV (~8 KB) so iOS recognizes active background voice session.
-  const sr = 8000;
-  const numSamples = sr;
-  const buf = new ArrayBuffer(44 + numSamples);
-  const v = new DataView(buf);
-  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
-  writeStr(0, 'RIFF');
-  v.setUint32(4, 36 + numSamples, true);
-  writeStr(8, 'WAVE');
-  writeStr(12, 'fmt ');
-  v.setUint32(16, 16, true);
-  v.setUint16(20, 1, true);
-  v.setUint16(22, 1, true);
-  v.setUint32(24, sr, true);
-  v.setUint32(28, sr, true);
-  v.setUint16(32, 1, true);
-  v.setUint16(34, 8, true);
-  writeStr(36, 'data');
-  v.setUint32(40, numSamples, true);
-  new Uint8Array(buf, 44).fill(128); // 128 = silence in unsigned 8-bit PCM
-  iosKeepAliveUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
-  return iosKeepAliveUrl;
-}
-function startIosKeepAlive() {
-  if (!IS_IOS_DEVICE) return;
-  try {
-    if (!iosKeepAliveEl) {
-      const el = document.createElement('audio');
-      el.loop = true;
-      el.playsInline = true;
-      el.setAttribute('playsinline', '');
-      el.src = getSilentKeepAliveUrl();
-      el.style.display = 'none';
-      document.body.appendChild(el);
-      iosKeepAliveEl = el;
-    }
-    iosKeepAliveEl.play().catch(() => {});
-  } catch {}
-}
-function stopIosKeepAlive() {
-  if (!iosKeepAliveEl) return;
-  try {
-    iosKeepAliveEl.pause();
-    iosKeepAliveEl.removeAttribute('src');
-    iosKeepAliveEl.remove();
-  } catch {}
-  iosKeepAliveEl = null;
-}
-
 function updateMediaSession(r) {
-  if (!r?.joined) {
-    stopIosKeepAlive();
-  } else {
-    startIosKeepAlive();
-  }
-  if (!('mediaSession' in navigator)) return;
+  // On iOS, do not force mediaSession playbackState='playing' or a silent looping <audio>,
+  // otherwise iOS blocks TikTok/Bilibili/WeChat video playback with "audio occupied".
+  if (IS_IOS_DEVICE || !('mediaSession' in navigator)) return;
   try {
     if (!r?.joined) {
       navigator.mediaSession.playbackState = 'none';
@@ -4078,7 +4226,6 @@ window.addEventListener('tide:autoplay-failed', () => { if (room?.joined) $('unm
 $('unmute').onclick = () => resumeRemoteAudio(true);
 document.addEventListener('pointerdown', () => {
   resumeAudioEngine();
-  if (room?.joined && IS_IOS_DEVICE) startIosKeepAlive();
   if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
   if (activeLoopbackCtx && activeLoopbackCtx.state === 'suspended') activeLoopbackCtx.resume().catch(() => {});
   if (activeMicGainCtx && activeMicGainCtx.state === 'suspended') activeMicGainCtx.resume().catch(() => {});
@@ -4562,7 +4709,7 @@ if ($('toggleChat')) {
     if (drawerOpen && drawerTab === 'chat') drawerOpen = false;
     else { drawerOpen = true; drawerTab = 'chat'; }
     syncWorkspaceLayout();
-    if (drawerOpen && drawerTab === 'chat') $('chatInput')?.focus();
+    if (drawerOpen && drawerTab === 'chat' && !isIosBrowser) $('chatInput')?.focus();
   };
 }
 if ($('closeDrawer')) {
@@ -4845,20 +4992,6 @@ if ($('chatInput')) {
       }
     }
   });
-}
-if ($('chatMentionBtn') && $('chatInput')) {
-  $('chatMentionBtn').onclick = () => {
-    const ci = $('chatInput');
-    const val = ci.value;
-    const pos = ci.selectionStart ?? val.length;
-    const needsSpace = pos > 0 && !/\s$/.test(val.slice(0, pos));
-    const insert = (needsSpace ? ' @' : '@');
-    ci.value = val.slice(0, pos) + insert + val.slice(pos);
-    const nextPos = pos + insert.length;
-    ci.focus();
-    ci.setSelectionRange(nextPos, nextPos);
-    updateMentionAutocomplete();
-  };
 }
 if ($('chatPanel')) {
   let dragDepth = 0;
@@ -5403,7 +5536,10 @@ if ($('stage')) {
   };
 
   st.addEventListener('contextmenu', e => {
-    if (isRcControlling()) e.preventDefault();
+    if (isRcControlling() || stageDrawActive) e.preventDefault();
+  });
+  st.addEventListener('selectstart', e => {
+    if (isRcControlling() || stageDrawActive) e.preventDefault();
   });
 
   st.addEventListener('pointermove', e => {
@@ -5753,16 +5889,18 @@ function scheduleStageDrawLoop() {
       const alpha = age < 2300 ? 0.95 : Math.max(0, 0.95 * (1 - (age - 2300) / 1200));
       if (alpha <= 0 || s.points.length < 2) continue;
       ctx.save();
-      ctx.globalAlpha = alpha;
       ctx.strokeStyle = s.color || '#c084fc';
-      ctx.shadowColor = s.color || '#c084fc';
-      ctx.shadowBlur = 10;
-      ctx.lineWidth = 3.5;
       ctx.beginPath();
       ctx.moveTo(box.left + s.points[0][0] * box.w, box.top + s.points[0][1] * box.h);
       for (let i = 1; i < s.points.length; i++) {
         ctx.lineTo(box.left + s.points[i][0] * box.w, box.top + s.points[i][1] * box.h);
       }
+      // Cheap glow: a wide translucent under-stroke instead of canvas shadowBlur (shadowBlur re-blurs every frame and is very slow)
+      ctx.globalAlpha = alpha * 0.28;
+      ctx.lineWidth = 9;
+      ctx.stroke();
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 3.5;
       ctx.stroke();
       if (s.fromName) {
         const tip = s.points[s.points.length - 1];
@@ -5849,8 +5987,6 @@ applyDrawColorUI();
 if ($('stageDrawBtn')) {
   const dBtn = $('stageDrawBtn');
   const pop = $('drawColorPopover');
-  let lpTimer = null;
-  let lpFired = false;
 
   const openColorPop = () => {
     if (!pop || dBtn.disabled) return;
@@ -5868,35 +6004,19 @@ if ($('stageDrawBtn')) {
     if (pop) pop.hidden = true;
   };
 
-  dBtn.addEventListener('contextmenu', e => {
-    e.preventDefault();
-    cancelLp();
-    if (e.pointerType === 'touch' || 'ontouchstart' in window) lpFired = true;
-    openColorPop();
+  bindLongPressAction(dBtn, {
+    onLongPress: openColorPop,
+    onClick: () => {
+      closeColorPop();
+      setStageDrawMode(!stageDrawActive);
+    },
   });
-  dBtn.addEventListener('pointerdown', e => {
-    if (e.pointerType !== 'touch' || dBtn.disabled) return;
-    lpFired = false;
-    clearTimeout(lpTimer);
-    lpTimer = setTimeout(() => {
-      lpTimer = null;
-      lpFired = true;
-      openColorPop();
-    }, 400);
-  });
-  const cancelLp = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
-  dBtn.addEventListener('pointerup', cancelLp);
-  dBtn.addEventListener('pointercancel', cancelLp);
-  dBtn.addEventListener('pointerleave', cancelLp);
-
-  dBtn.onclick = () => {
-    if (lpFired) { lpFired = false; return; }
-    closeColorPop();
-    setStageDrawMode(!stageDrawActive);
-  };
 
   if (pop) {
+    pop.addEventListener('contextmenu', e => e.preventDefault());
+    pop.addEventListener('selectstart', e => e.preventDefault());
     for (const sw of pop.querySelectorAll('.draw-color-swatch')) {
+      sw.addEventListener('pointerdown', e => e.stopPropagation());
       sw.onclick = e => {
         e.stopPropagation();
         if (sw.dataset.color) {
@@ -6065,8 +6185,8 @@ if ($('stageDanmakuBtn')) {
 }
 
 // ---- Desktop Client Version Check, Auto-Updater & Version Badges ----
-const LATEST_DESKTOP_VERSION = '1.2.10';
-const WEB_APP_VERSION = '1.2.10';
+const LATEST_DESKTOP_VERSION = '1.3.1';
+const WEB_APP_VERSION = '1.3.1';
 (function renderVersionBadges() {
   const isDesk = Boolean(desktopApp?.isElectron);
   const deskVer = desktopApp?.appVersion || '';

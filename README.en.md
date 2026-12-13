@@ -7,19 +7,26 @@
 
 ---
 
-## Interface Preview
+## Interface Preview (v1.3.1)
 
-| Starry Lobby & 3-Route Selector | Voice Room, Real-Time Chat & Volume Popover |
+| Pastel Light Lobby | Monochrome Dark Lobby |
 | :---: | :---: |
-| ![StarTalk Starry Lobby](./docs/screenshots/lobby.png) | ![StarTalk Voice Room & Chat](./docs/screenshots/room.png) |
+| ![StarTalk Light Lobby](./docs/screenshots/lobby-light.jpg) | ![StarTalk Dark Lobby](./docs/screenshots/lobby-dark.jpg) |
 
-<p align="center">
-  <img src="./docs/screenshots/settings.jpg" alt="StarTalk Audio & Graphics Settings with Live Mic Test" width="85%" />
-</p>
+| 4-Person Voice Room, Live Chat & Stickers | 1080p60 Screen-Share Stage |
+| :---: | :---: |
+| ![StarTalk Voice Room & Chat](./docs/screenshots/room-chat-dark.jpg) | ![StarTalk Screen-Share Stage](./docs/screenshots/room-stage-light.jpg) |
+
+| Full-Page Audio/Video Settings & Mic Test | Mobile 2-Row Topbar & 16:9 Stage |
+| :---: | :---: |
+| ![StarTalk Settings](./docs/screenshots/settings-dark.jpg) | <img src="./docs/screenshots/mobile-room-dark.jpg" alt="StarTalk Mobile Live Stage" width="240" /> |
 
 ---
 
-## 1. Features (v1.2.10)
+## 1. Features (v1.3.1)
+
+- **v1.3.1 Dual-Theme Redesign & Custom UI SFX**: Pastel Light and Monochrome Dark modes with smooth theme/drawer transitions, monochrome Sound Lab waveform, and custom Web Audio sound effects (mic/deafen/stream/join/leave/`@mention`).
+- **Compact Mobile Layout**: 2-row in-room mobile topbar paired with a responsive 16:9 widescreen stage so route switching, invite code, members, chat, and dock controls stay crisp without overflow.
 
 - **Three Interchangeable WebRTC Engines (selectable on room creation & hot-switchable in-room by host)**:
   - **Cloudflare SFU (`cf`)**: Free **1,000 GB/month** tier; publisher uploads once regardless of viewer count.

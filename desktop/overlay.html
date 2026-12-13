@@ -44,14 +44,14 @@
       font-size: 13px;
       font-weight: 700;
       color: #ffffff;
-      background: #292045;
-      border: 2px solid rgba(196, 181, 253, 0.35);
-      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+      background: linear-gradient(135deg, #A6DAFF, #7CC6FE);
+      border: 2.5px solid #ffffff;
+      box-shadow: 0 0 0 1.5px rgba(124, 198, 254, 0.6), 0 4px 12px rgba(91, 179, 245, 0.3);
       transition: border-color 120ms ease, box-shadow 120ms ease;
     }
     .row[data-speaking="true"] .avatar {
       border-color: #34d399;
-      box-shadow: 0 0 0 2.5px rgba(52, 211, 153, 0.48), 0 4px 12px rgba(0, 0, 0, 0.5);
+      box-shadow: 0 0 0 3px #6EE7B7, 0 4px 12px rgba(52, 211, 153, 0.35);
     }
     .avatar img {
       width: 100%;
@@ -64,17 +64,17 @@
       align-items: center;
       gap: 6px;
       min-width: 0;
-      padding: 5px 10px 5px 9px;
-      border-radius: 10px;
-      background: rgba(15, 17, 32, 0.78);
-      border: 1px solid rgba(167, 139, 250, 0.22);
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
-      color: #f4f3ff;
+      padding: 5px 12px 5px 11px;
+      border-radius: 9999px;
+      background: rgba(255, 255, 255, 0.94);
+      border: 1.5px solid rgba(148, 163, 184, 0.45);
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.24), 0 6px 16px -4px rgba(91, 179, 245, 0.35);
+      color: #3B4B64;
       transition: background-color 120ms ease, border-color 120ms ease;
     }
     .row[data-speaking="true"] .pill {
-      background: rgba(20, 26, 46, 0.9);
-      border-color: rgba(52, 211, 153, 0.6);
+      background: #ECFDF5;
+      border-color: #6EE7B7;
     }
     .name {
       font-size: 13px;
@@ -101,9 +101,9 @@
       stroke-linecap: round;
       stroke-linejoin: round;
     }
-    .mic[data-mic="on"] { color: #94a3b8; }
-    .row[data-speaking="true"] .mic[data-mic="on"] { color: #34d399; }
-    .mic[data-mic="off"] { color: #fb7185; }
+    .mic[data-mic="on"] { color: #7C8CA6; }
+    .row[data-speaking="true"] .mic[data-mic="on"] { color: #10B981; }
+    .mic[data-mic="off"] { color: #F4729C; }
     .eye {
       width: 15px;
       height: 15px;
@@ -111,8 +111,8 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      color: #38bdf8;
-      filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.55));
+      color: #5BB3F5;
+      filter: none;
     }
     .eye svg {
       width: 15px;
@@ -127,7 +127,7 @@
       flex: none;
       padding: 1px 6px;
       border-radius: 999px;
-      background: linear-gradient(135deg, #f43f5e, #ec4899);
+      background: linear-gradient(135deg, #FFAEC9, #FF8FB8);
       color: #ffffff;
       font-size: 10px;
       font-weight: 700;

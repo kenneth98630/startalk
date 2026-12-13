@@ -1,9 +1,13 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#14172a">
+  <meta name="theme-color" id="metaThemeColor" content="#FAFCFF">
+  <script>(function(){try{var t=localStorage.getItem('startalk_theme');if(t==='dark'||t==='light'){document.documentElement.dataset.theme=t;var m=document.getElementById('metaThemeColor');if(m)m.content=t==='dark'?'#151619':'#FAFCFF';}}catch(e){}})();</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="星语">
@@ -12,7 +16,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <title>星语 · StarTalk</title>
-  <link rel="stylesheet" href="/style.css?v=34">
+  <link rel="stylesheet" href="/style.css?v=70">
 </head>
 <body class="discord-shell" data-joined="false" data-has-stream="false">
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -49,6 +53,8 @@
     <symbol id="i-danmaku" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h6M11 13h6M7 13h1"/></symbol>
     <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M9 15h6"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6.5v5.2c0 4.6 3.4 8.7 8 9.8 4.6-1.1 8-5.2 8-9.8V6.5L12 3Z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></symbol>
   </svg>
 
   <!-- Single Clean Top Bar (No Duplicate Tabs) -->
@@ -57,7 +63,7 @@
       <div class="app-location">
         <img class="brand-logo" src="/gem.svg" alt="" width="20" height="20">
         <span class="wordmark" data-i18n="brand">星语</span>
-        <span class="brand-version" id="brandVersion">v1.2.10</span>
+        <span class="brand-version" id="brandVersion">v1.3.1</span>
         <span class="connection" id="state" data-status="idle" role="status">尚未进房</span>
       </div>
       <div class="app-bar-meta">
@@ -72,15 +78,15 @@
             <div class="engine-switch-list" id="inRoomEngineList">
               <button class="engine-switch-btn" type="button" data-engine="cf">
                 <span class="engine-opt-name" data-i18n="engineCfTitle">Cloudflare SFU</span>
-                <span class="engine-opt-desc" data-i18n="engineCfDesc">免费不限时 · 适合纯语音，跨网直播易卡</span>
+                <span class="engine-opt-desc" data-i18n="engineCfDesc">全球稳定中转</span>
               </button>
               <button class="engine-switch-btn" type="button" data-engine="p2p">
                 <span class="engine-opt-name" data-i18n="engineP2pTitle">WebRTC P2P 直连</span>
-                <span class="engine-opt-desc" data-i18n="engineP2pDesc">免费点对点 · 适合 2 人直连语音与直播</span>
+                <span class="engine-opt-desc" data-i18n="engineP2pDesc">好友点对点直连</span>
               </button>
               <button class="engine-switch-btn" type="button" data-engine="agora">
                 <span class="engine-opt-name" data-i18n="engineAgoraTitle">声网高稳专线</span>
-                <span class="engine-opt-desc" data-i18n="engineAgoraDesc">最稳抗弱网 · 适合开黑直播（省着用额度）</span>
+                <span class="engine-opt-desc" data-i18n="engineAgoraDesc">跨网抗丢包加速</span>
               </button>
             </div>
             <p class="engine-host-hint" id="engineHostHint" hidden data-i18n="engineHostOnlyHint">仅房主可在房间内实时切换线路</p>
@@ -118,6 +124,11 @@
 
         <button class="button update-pill" id="desktopUpdateBtn" type="button" hidden></button>
 
+        <button class="button quiet icon-button header-icon-btn theme-toggle-btn" id="themeToggle" type="button" aria-label="切换日间/夜间主题" title="切换日间/夜间主题">
+          <svg class="icon theme-icon-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+          <svg class="icon theme-icon-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+        </button>
+
         <button class="button quiet icon-button header-icon-btn" id="openSettings" type="button" data-i18n-aria="settingsBtn" data-i18n-title="settingsBtn" aria-label="设置" title="设置">
           <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
         </button>
@@ -142,20 +153,91 @@
       <div class="dc-lobby-inner">
         <div class="dc-lobby-preview-col">
           <h1 class="visually-hidden" id="stageTitle" data-i18n="stageWatchTitle">观看屏幕直播</h1>
-          <p class="dc-lobby-sub" id="stageHelp" data-i18n="stageWatchHelp">输入昵称与 6 位邀请码加入，麦克风默认关闭。</p>
-
-          <div class="dc-voice-card dc-preview-card" id="lobbyCardPreview">
+          <div class="dc-voice-card dc-preview-card sl-card" id="lobbyCardPreview">
             <div class="dc-preview-aura" aria-hidden="true"></div>
-            <div class="dc-voice-avatar" id="lobbyAvatarPreview"></div>
-            <div class="dc-voice-badge">
-              <span class="dc-voice-name" id="lobbyNamePreview">你的昵称</span>
-            </div>
-          </div>
 
-          <div class="dc-hero-pills" aria-hidden="true">
-            <span class="dc-hero-pill">✦ 1080p60 HD</span>
-            <span class="dc-hero-pill">✦ StarTalk Voice</span>
-            <span class="dc-hero-pill">✦ Instant Chat &amp; Files</span>
+            <!-- Sound Lab Header: Circular Avatar + Title + VOICE READY -->
+            <div class="sl-head">
+              <div class="sl-identity">
+                <div class="sl-avatar-ring">
+                  <div class="dc-voice-avatar sl-avatar" id="lobbyAvatarPreview"></div>
+                </div>
+                <div class="sl-title-wrap">
+                  <div class="sl-eyebrow">SOUND LAB <span class="sl-sparkle" aria-hidden="true">✦</span></div>
+                  <div class="dc-voice-badge sl-name-row">
+                    <span class="sl-live-dot" aria-hidden="true"></span>
+                    <span class="dc-voice-name" id="lobbyNamePreview" data-i18n="slDefaultNick">你的昵称</span>
+                  </div>
+                  <div class="sl-sub" data-i18n="slSubtitle">语音试音实验室 · 实时输入检测</div>
+                </div>
+              </div>
+              <span class="sl-ready-pill" id="slReadyBadge"><span class="sl-ready-dot" aria-hidden="true"></span><span class="sl-ready-text">VOICE READY</span><span class="sl-ready-sparkle" aria-hidden="true">✦</span></span>
+            </div>
+
+            <!-- Center Subpanel: 24-Bar Rhythm-Game Style Mic Visualizer -->
+            <div class="sl-viz-box">
+              <div class="sl-viz-head">
+                <span class="sl-viz-label" data-i18n="slVizLabel">麦克风实时波形</span>
+                <div class="sl-viz-actions">
+                  <span class="sl-db-pill" id="slDbReadout" data-i18n="slStateIdle">待机</span>
+                  <button type="button" class="sl-test-btn" id="slMicTestBtn" data-i18n="slMicTestStart">点此试麦</button>
+                </div>
+              </div>
+              <div class="sl-viz-bars" id="slVizBars" title="点击开始/停止麦克风实时波形测试">
+                <span style="--dur:0.9s;--delay:0.05s"></span><span style="--dur:1.2s;--delay:0.18s"></span>
+                <span style="--dur:0.8s;--delay:0.32s"></span><span style="--dur:1.1s;--delay:0.12s"></span>
+                <span style="--dur:0.95s;--delay:0.45s"></span><span style="--dur:1.3s;--delay:0.22s"></span>
+                <span style="--dur:0.85s;--delay:0.08s"></span><span style="--dur:1.05s;--delay:0.38s"></span>
+                <span style="--dur:0.78s;--delay:0.15s"></span><span style="--dur:1.15s;--delay:0.28s"></span>
+                <span style="--dur:0.92s;--delay:0.52s"></span><span style="--dur:1.25s;--delay:0.10s"></span>
+                <span style="--dur:0.88s;--delay:0.42s"></span><span style="--dur:1.08s;--delay:0.24s"></span>
+                <span style="--dur:0.82s;--delay:0.06s"></span><span style="--dur:1.18s;--delay:0.36s"></span>
+                <span style="--dur:0.96s;--delay:0.19s"></span><span style="--dur:1.28s;--delay:0.48s"></span>
+                <span style="--dur:0.86s;--delay:0.14s"></span><span style="--dur:1.12s;--delay:0.29s"></span>
+                <span style="--dur:0.94s;--delay:0.41s"></span><span style="--dur:1.22s;--delay:0.09s"></span>
+                <span style="--dur:0.84s;--delay:0.33s"></span><span style="--dur:1.04s;--delay:0.21s"></span>
+              </div>
+              <div class="sl-viz-foot">
+                <span data-i18n="slSampleHint">48kHz 立体声低延迟采样</span>
+                <span id="slVizHint" data-i18n="slReleaseHint">进房自动释放麦克风</span>
+              </div>
+            </div>
+
+            <!-- Bottom Quick Audio Controls (Synced with Settings Panel) -->
+            <div class="sl-controls">
+              <div class="sl-device-grid">
+                <div class="sl-field">
+                  <span class="sl-field-label" data-i18n="slMicLabel">麦克风</span>
+                  <div class="sl-dropdown" id="slMicDrop" data-open="false">
+                    <button type="button" class="sl-drop-trigger" id="slMicTrigger" aria-expanded="false">
+                      <span class="sl-drop-text" id="slMicText" data-i18n="slDefaultMic">系统默认麦克风</span>
+                      <svg class="icon sl-drop-chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+                    </button>
+                    <div class="sl-drop-menu" id="slMicMenu" role="listbox" hidden></div>
+                  </div>
+                </div>
+                <div class="sl-field">
+                  <span class="sl-field-label" data-i18n="slSpkLabel">耳机 / 扬声器</span>
+                  <div class="sl-dropdown" id="slSpkDrop" data-open="false">
+                    <button type="button" class="sl-drop-trigger" id="slSpkTrigger" aria-expanded="false">
+                      <span class="sl-drop-text" id="slSpkText" data-i18n="slDefaultSpk">系统默认输出</span>
+                      <svg class="icon sl-drop-chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+                    </button>
+                    <div class="sl-drop-menu" id="slSpkMenu" role="listbox" hidden></div>
+                  </div>
+                </div>
+              </div>
+              <div class="sl-toggle-grid">
+                <label class="sl-toggle-pill" for="slOptAec">
+                  <span data-i18n="slAecShort">回声消除</span>
+                  <input id="slOptAec" type="checkbox" checked>
+                </label>
+                <label class="sl-toggle-pill" for="slOptAns">
+                  <span data-i18n="slAnsShort">噪音抑制</span>
+                  <input id="slOptAns" type="checkbox" checked>
+                </label>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -169,25 +251,27 @@
             <div class="avatar-picker" id="avatarPicker">
               <div class="avatar-picker-head">
                 <span class="avatar-picker-label" data-i18n="avatarLabel">头像（可选）</span>
+                <span class="avatar-sub-hint" data-i18n="avatarRandomHint">点击切换或上传</span>
                 <input id="avatarFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
               </div>
               <div class="avatar-options" id="avatarOptions" role="radiogroup" data-i18n-aria="avatarLabel" aria-label="选择头像"></div>
-              <p class="avatar-sub-hint" data-i18n="avatarRandomHint">不上传头像也没关系，进房后会为你随机点亮一位专属星语角色 ✦</p>
             </div>
 
-            <div class="dc-lobby-field">
-              <label class="dc-field-label" for="nickname" data-i18n="nicknameLabel">房间昵称</label>
-              <input id="nickname" class="nickname-input" type="text" maxlength="24" autocomplete="nickname" required data-i18n-placeholder="nicknamePlaceholder" placeholder="输入你的昵称">
-            </div>
+            <div class="sl-input-row">
+              <div class="dc-lobby-field">
+                <label class="dc-field-label" for="nickname" data-i18n="nicknameLabel">房间昵称</label>
+                <input id="nickname" class="nickname-input" type="text" maxlength="24" autocomplete="nickname" required data-i18n-placeholder="nicknamePlaceholder" placeholder="输入你的昵称">
+              </div>
 
-            <div class="entry-extra dc-lobby-field" id="codeFieldWrap">
-              <label class="dc-field-label" for="roomCode" data-i18n="roomCodeLabel">6 位邀请码</label>
-              <input id="roomCode" class="nickname-input code-input" type="text" inputmode="numeric" maxlength="7" autocomplete="one-time-code" spellcheck="false" data-i18n-placeholder="roomCodePlaceholder" placeholder="6 位邀请码（如 582910）">
-            </div>
+              <div class="entry-extra dc-lobby-field" id="codeFieldWrap">
+                <label class="dc-field-label" for="roomCode" data-i18n="roomCodeLabel">6 位邀请码</label>
+                <input id="roomCode" class="nickname-input code-input" type="text" inputmode="numeric" maxlength="7" autocomplete="one-time-code" spellcheck="false" data-i18n-placeholder="roomCodePlaceholder" placeholder="6 位邀请码（如 582910）">
+              </div>
 
-            <div class="entry-extra dc-lobby-field" id="pinFieldWrap" hidden>
-              <label class="dc-field-label" for="hostPin" data-i18n="hostPinLabel">建房密码</label>
-              <input id="hostPin" class="nickname-input code-input" type="password" inputmode="numeric" maxlength="32" autocomplete="off" data-i18n-placeholder="hostPinPlaceholder" placeholder="输入建房密码">
+              <div class="entry-extra dc-lobby-field" id="pinFieldWrap" hidden>
+                <label class="dc-field-label" for="hostPin" data-i18n="hostPinLabel">建房密码</label>
+                <input id="hostPin" class="nickname-input code-input" type="password" inputmode="numeric" maxlength="32" autocomplete="off" data-i18n-placeholder="hostPinPlaceholder" placeholder="输入建房密码">
+              </div>
             </div>
 
             <div class="entry-extra dc-lobby-field" id="engineFieldWrap" hidden>
@@ -195,15 +279,15 @@
               <div class="engine-picker" id="createEnginePicker" role="radiogroup" data-i18n-aria="engineLabel" aria-label="通话与直播线路">
                 <button class="engine-opt" type="button" role="radio" data-engine="cf" aria-checked="true">
                   <span class="engine-opt-title" data-i18n="engineCfTitle">Cloudflare SFU</span>
-                  <span class="engine-opt-desc" data-i18n="engineCfDesc">免费不限时 · 适合纯语音，跨网直播易卡</span>
+                  <span class="engine-opt-desc" data-i18n="engineCfDesc">全球稳定中转</span>
                 </button>
                 <button class="engine-opt" type="button" role="radio" data-engine="p2p" aria-checked="false">
                   <span class="engine-opt-title" data-i18n="engineP2pTitle">WebRTC P2P 直连</span>
-                  <span class="engine-opt-desc" data-i18n="engineP2pDesc">免费点对点 · 适合 2 人直连语音与直播</span>
+                  <span class="engine-opt-desc" data-i18n="engineP2pDesc">好友点对点直连</span>
                 </button>
                 <button class="engine-opt" type="button" role="radio" data-engine="agora" aria-checked="false">
                   <span class="engine-opt-title" data-i18n="engineAgoraTitle">声网高稳专线</span>
-                  <span class="engine-opt-desc" data-i18n="engineAgoraDesc">最稳抗弱网 · 适合开黑直播（省着用额度）</span>
+                  <span class="engine-opt-desc" data-i18n="engineAgoraDesc">跨网抗丢包加速</span>
                 </button>
               </div>
             </div>
@@ -214,12 +298,19 @@
               <input id="cloudAppCert" class="nickname-input code-input" type="password" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Agora App Certificate (32 hex)">
             </div>
 
-            <button class="button primary join-submit dc-lobby-submit" id="join" type="submit" disabled data-i18n="joinBtn">加入房间</button>
+            <div class="lobby-cta-foot">
+              <button class="button primary join-submit dc-lobby-submit" id="join" type="submit" disabled data-i18n="joinBtn">加入房间</button>
+              <p class="dc-lobby-sub" id="stageHelp" data-i18n="stageWatchHelp">输入昵称与 6 位邀请码加入</p>
+            </div>
           </form>
 
           <p id="lobbyNote" class="notice" role="status"></p>
           <p class="pwa-hint" id="iosPwaHint" hidden data-i18n="iosPwaHint">iPhone 用 Safari 点底部分享 →「添加到主屏幕」，即可作为全屏 App 使用。</p>
         </div>
+      </div>
+
+      <div class="sl-lobby-footer">
+        <span class="sl-footer-brand" aria-hidden="true">StarTalk Studio · Pastel Lab ✦</span>
       </div>
     </section>
 
@@ -230,10 +321,14 @@
         <div class="dc-stage-topbar" id="stageTopbar" hidden>
           <div class="view-controls">
             <label class="visually-hidden" for="source" data-i18n="watchingLabel">正在观看</label>
-            <div class="source-picker">
+            <div class="source-picker sl-source-picker" id="slSourceDrop" data-open="false">
               <svg class="icon" aria-hidden="true"><use href="#i-screen"/></svg>
-              <select id="source" disabled><option>暂无共享</option></select>
-              <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+              <select id="source" class="sl-native-hidden" disabled><option>暂无共享</option></select>
+              <button type="button" class="sl-source-trigger" id="slSourceTrigger" aria-expanded="false">
+                <span class="sl-drop-text" id="slSourceText">暂无共享</span>
+                <svg class="icon sl-drop-chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+              </button>
+              <div class="sl-drop-menu sl-drop-down" id="slSourceMenu" role="listbox" hidden></div>
             </div>
             <button class="button quiet stage-multi-btn" id="stageMultiBtn" type="button" hidden data-i18n="multiViewBtn" title="多视角同屏">多视角</button>
             <button class="button quiet stage-stop-watch-btn" id="stageStopWatchBtn" type="button" hidden data-i18n="stopWatchBtn" title="退出观看">退出观看</button>
@@ -340,6 +435,10 @@
             <div class="multi-video-grid" id="multiVideoGrid" hidden></div>
             <canvas class="stage-draw-canvas" id="stageDrawCanvas" aria-hidden="true"></canvas>
             <div class="stage-danmaku-layer" id="stageDanmakuLayer" aria-hidden="true"></div>
+            <button class="stage-exit-full-btn" id="stageExitFullBtn" type="button" hidden data-i18n-title="exitFullscreenBtn" title="退出全屏">
+              <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+              <span data-i18n="exitFullscreenBtn">退出全屏</span>
+            </button>
           </div>
         </div>
 
@@ -473,7 +572,7 @@
           <button class="settings-nav-btn" type="button" role="tab" data-stab="video" aria-selected="false" data-i18n="settingsVideoGroup">显卡加速与直播编码</button>
           <button class="settings-nav-btn" type="button" role="tab" data-stab="prefs" aria-selected="false" data-i18n="settingsPrefGroup">房间偏好</button>
         </nav>
-        <div class="settings-version" id="appVersionBadge">Web v1.2.10</div>
+        <div class="settings-version" id="appVersionBadge">Web v1.3.1</div>
       </aside>
 
       <div class="settings-main">
@@ -735,6 +834,484 @@
     <img class="chat-lightbox-img" id="chatLightboxImg" src="" alt="">
   </div>
 
+  <script>
+    (function () {
+      // 1. Light / Dark theme toggle (+ keep desktop native window buttons colour-matched)
+      function syncDesktopTitleBar() {
+        try {
+          if (window.tideDesktop && typeof window.tideDesktop.setTitleBarTheme === 'function') {
+            window.tideDesktop.setTitleBarTheme(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
+          }
+        } catch (e) {}
+      }
+      syncDesktopTitleBar();
+      var btn = document.getElementById('themeToggle');
+      if (btn) {
+        btn.addEventListener('click', function () {
+          var next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+          var applyTheme = function () {
+            document.documentElement.dataset.theme = next;
+            try { localStorage.setItem('startalk_theme', next); } catch (e) {}
+            var meta = document.getElementById('metaThemeColor');
+            if (meta) meta.content = next === 'dark' ? '#151619' : '#FAFCFF';
+            syncDesktopTitleBar();
+          };
+          var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          if (!reduceMotion && typeof document.startViewTransition === 'function') {
+            var r = btn.getBoundingClientRect();
+            var x = r.left + r.width / 2;
+            var y = r.top + r.height / 2;
+            var endR = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+            var vt = document.startViewTransition(applyTheme);
+            if (vt && vt.finished) vt.finished.catch(function () {});
+            vt.ready.then(function () {
+              document.documentElement.animate(
+                { clipPath: ['circle(0px at ' + x + 'px ' + y + 'px)', 'circle(' + endR + 'px at ' + x + 'px ' + y + 'px)'] },
+                { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', pseudoElement: '::view-transition-new(root)' }
+              );
+            }).catch(function () {});
+          } else {
+            if (!reduceMotion) {
+              document.documentElement.classList.add('theme-switching');
+              setTimeout(function () { document.documentElement.classList.remove('theme-switching'); }, 320);
+            }
+            applyTheme();
+          }
+          btn.classList.remove('is-popping');
+          void btn.offsetWidth;
+          btn.classList.add('is-popping');
+        });
+      }
+
+      // 2. Unified Toggle SFX (delegates to room.js pipeline to respect prefs.sfx & speakerId)
+      function slT(key, fallback, vars) {
+        return typeof window.__t === 'function' ? window.__t(key, vars) : fallback;
+      }
+      function playToggleSfx(isOn) {
+        if (typeof window.__playSfx === 'function') {
+          window.__playSfx(isOn ? 'toggleOn' : 'toggleOff');
+        }
+      }
+
+      // 3. Custom Rounded Device Dropdowns + Real enumerateDevices() + Bidirectional Sync
+      var micDrop = document.getElementById('slMicDrop');
+      var spkDrop = document.getElementById('slSpkDrop');
+      var srcDrop = document.getElementById('slSourceDrop');
+      var micTrig = document.getElementById('slMicTrigger');
+      var spkTrig = document.getElementById('slSpkTrigger');
+      var srcTrig = document.getElementById('slSourceTrigger');
+      var micMenu = document.getElementById('slMicMenu');
+      var spkMenu = document.getElementById('slSpkMenu');
+      var srcMenu = document.getElementById('slSourceMenu');
+      var micText = document.getElementById('slMicText');
+      var spkText = document.getElementById('slSpkText');
+      var srcText = document.getElementById('slSourceText');
+      var nativeSrc = document.getElementById('source');
+
+      function closeAllDrops() {
+        document.querySelectorAll('.sl-dropdown, .sl-source-picker').forEach(function (d) {
+          if (!d) return;
+          d.dataset.open = 'false';
+          var b = d.querySelector('.sl-drop-trigger, .sl-source-trigger');
+          var m = d.querySelector('.sl-drop-menu');
+          if (b) b.setAttribute('aria-expanded', 'false');
+          if (m) m.hidden = true;
+        });
+      }
+
+      // Sync #source (live stream picker) -> custom pastel dropdown
+      function syncSourceDrop() {
+        if (!nativeSrc || !srcMenu || !srcText || !srcTrig) return;
+        srcTrig.disabled = !!nativeSrc.disabled;
+        srcMenu.innerHTML = '';
+        var opts = Array.from(nativeSrc.options || []);
+        var curVal = nativeSrc.value;
+        var activeText = opts.length ? opts[0].textContent : '暂无共享';
+        opts.forEach(function (o) {
+          var isSel = (o.value === curVal);
+          if (isSel) activeText = o.textContent;
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'sl-drop-item' + (isSel ? ' is-selected' : '');
+          b.setAttribute('role', 'option');
+          b.setAttribute('aria-selected', String(isSel));
+          b.innerHTML = '<span class="sl-drop-item-label"></span><span class="sl-drop-check" aria-hidden="true">' + (isSel ? '✓' : '') + '</span>';
+          b.querySelector('.sl-drop-item-label').textContent = o.textContent;
+          b.addEventListener('click', function () {
+            nativeSrc.value = o.value;
+            nativeSrc.dispatchEvent(new Event('change', { bubbles: true }));
+            closeAllDrops();
+            syncSourceDrop();
+          });
+          srcMenu.appendChild(b);
+        });
+        srcText.textContent = activeText;
+      }
+      if (nativeSrc) {
+        syncSourceDrop();
+        new MutationObserver(syncSourceDrop).observe(nativeSrc, { childList: true, subtree: true, attributes: true });
+        nativeSrc.addEventListener('change', syncSourceDrop);
+      }
+      if (srcTrig) {
+        srcTrig.addEventListener('click', function (e) {
+          e.stopPropagation();
+          if (srcTrig.disabled) return;
+          var willOpen = srcDrop.dataset.open !== 'true';
+          closeAllDrops();
+          if (willOpen) {
+            syncSourceDrop();
+            srcDrop.dataset.open = 'true';
+            srcTrig.setAttribute('aria-expanded', 'true');
+            srcMenu.hidden = false;
+          }
+        });
+      }
+
+      function renderDropOptions(kind, items, currentVal, needsAuth) {
+        var menu = kind === 'audioinput' ? micMenu : spkMenu;
+        var labelEl = kind === 'audioinput' ? micText : spkText;
+        var nativeSel = document.getElementById(kind === 'audioinput' ? 'micSelect' : 'speakerSelect');
+        if (!menu || !labelEl) return;
+        menu.innerHTML = '';
+        var defaultLabel = kind === 'audioinput' ? slT('slDefaultMic', '系统默认麦克风') : slT('slDefaultSpk', '系统默认输出');
+        var all = [{ id: '', label: defaultLabel }].concat(items);
+        var activeLabel = defaultLabel;
+
+        all.forEach(function (it) {
+          var isSel = (it.id === (currentVal || ''));
+          if (isSel) activeLabel = it.label;
+          var optBtn = document.createElement('button');
+          optBtn.type = 'button';
+          optBtn.className = 'sl-drop-item' + (isSel ? ' is-selected' : '');
+          optBtn.setAttribute('role', 'option');
+          optBtn.setAttribute('aria-selected', String(isSel));
+          optBtn.innerHTML = '<span class="sl-drop-item-label"></span><span class="sl-drop-check" aria-hidden="true">' + (isSel ? '✓' : '') + '</span>';
+          optBtn.querySelector('.sl-drop-item-label').textContent = it.label;
+          optBtn.addEventListener('click', function () {
+            labelEl.textContent = it.label;
+            if (nativeSel) {
+              if (!Array.from(nativeSel.options).some(function (o) { return o.value === it.id; })) {
+                var o = document.createElement('option');
+                o.value = it.id;
+                o.textContent = it.label;
+                nativeSel.appendChild(o);
+              }
+              nativeSel.value = it.id;
+              nativeSel.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            closeAllDrops();
+            refreshSoundLabDevices(false);
+          });
+          menu.appendChild(optBtn);
+        });
+
+        if (needsAuth) {
+          var authBtn = document.createElement('button');
+          authBtn.type = 'button';
+          authBtn.className = 'sl-drop-item sl-drop-auth';
+          authBtn.textContent = '↻ 点击授权并读取全部设备';
+          authBtn.addEventListener('click', function () {
+            refreshSoundLabDevices(true);
+          });
+          menu.appendChild(authBtn);
+        }
+        labelEl.textContent = activeLabel;
+      }
+
+      async function refreshSoundLabDevices(requestPermission) {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+        try {
+          if (requestPermission && navigator.mediaDevices.getUserMedia) {
+            var tmp = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            tmp.getTracks().forEach(function (t) { t.stop(); });
+          }
+          var devs = await navigator.mediaDevices.enumerateDevices();
+          var mics = [];
+          var spks = [];
+          var hasEmptyLabels = false;
+          devs.forEach(function (d) {
+            if (d.kind === 'audioinput') {
+              if (!d.label) {
+                hasEmptyLabels = true;
+              } else if (d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications') {
+                mics.push({ id: d.deviceId, label: d.label });
+              }
+            } else if (d.kind === 'audiooutput') {
+              if (!d.label) {
+                hasEmptyLabels = true;
+              } else if (d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications') {
+                spks.push({ id: d.deviceId, label: d.label });
+              }
+            }
+          });
+          var nativeMic = document.getElementById('micSelect');
+          var nativeSpk = document.getElementById('speakerSelect');
+          var needAuth = hasEmptyLabels || (mics.length === 0 && spks.length === 0);
+          renderDropOptions('audioinput', mics, nativeMic ? nativeMic.value : '', needAuth);
+          renderDropOptions('audiooutput', spks, nativeSpk ? nativeSpk.value : '', needAuth);
+          if (requestPermission) {
+            var refBtn = document.getElementById('refreshDevices');
+            if (refBtn) refBtn.click();
+          }
+        } catch (e) {}
+      }
+
+      function toggleDrop(dropEl) {
+        if (!dropEl) return;
+        var willOpen = dropEl.dataset.open !== 'true';
+        closeAllDrops();
+        if (willOpen) {
+          refreshSoundLabDevices(false);
+          dropEl.dataset.open = 'true';
+          var b = dropEl.querySelector('.sl-drop-trigger');
+          var m = dropEl.querySelector('.sl-drop-menu');
+          if (b) b.setAttribute('aria-expanded', 'true');
+          if (m) m.hidden = false;
+        }
+      }
+      if (micTrig) micTrig.addEventListener('click', function (e) { e.stopPropagation(); toggleDrop(micDrop); });
+      if (spkTrig) spkTrig.addEventListener('click', function (e) { e.stopPropagation(); toggleDrop(spkDrop); });
+      document.addEventListener('click', function (e) {
+        if (!e.target.closest('.sl-dropdown') && !e.target.closest('.sl-source-picker')) closeAllDrops();
+      });
+      refreshSoundLabDevices(false);
+      if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+        navigator.mediaDevices.addEventListener('devicechange', function () { refreshSoundLabDevices(false); });
+      }
+
+      function syncCheck(srcId, dstId) {
+        var src = document.getElementById(srcId);
+        var dst = document.getElementById(dstId);
+        if (!src || !dst) return;
+        dst.checked = src.checked;
+        src.addEventListener('change', function () { dst.checked = src.checked; });
+        dst.addEventListener('change', function () {
+          playToggleSfx(dst.checked);
+          src.checked = dst.checked;
+          src.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+      }
+      syncCheck('optAec', 'slOptAec');
+      syncCheck('optAns', 'slOptAns');
+
+      // 2.5 Upgrade Settings <select> controls to unified pastel .sl-dropdown UI (BUG-006)
+      var SETTINGS_SELECT_IDS = ['micSelect', 'speakerSelect', 'codecSelect', 'optModeSelect', 'settingsShareQuality', 'lang', 'closeActionSelect', 'micHotkeySelect'];
+      var settingsDropSyncers = [];
+      function upgradeSettingsSelect(id) {
+        var sel = document.getElementById(id);
+        if (!sel || !sel.parentElement || sel.dataset.slUpgraded === '1') return;
+        sel.dataset.slUpgraded = '1';
+        var wrap = sel.parentElement;
+        wrap.classList.add('sl-dropdown', 'sl-settings-drop');
+        wrap.dataset.open = 'false';
+        sel.classList.add('sl-native-hidden');
+        var oldChev = wrap.querySelector(':scope > .chevron');
+        if (oldChev) oldChev.setAttribute('hidden', '');
+
+        var trig = document.createElement('button');
+        trig.type = 'button';
+        trig.className = 'sl-drop-trigger sl-settings-trigger';
+        trig.setAttribute('aria-haspopup', 'listbox');
+        trig.setAttribute('aria-expanded', 'false');
+        var txt = document.createElement('span');
+        txt.className = 'sl-drop-text';
+        var chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        chev.setAttribute('class', 'icon sl-drop-chev');
+        chev.setAttribute('aria-hidden', 'true');
+        var useEl = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+        useEl.setAttribute('href', '#i-chevron');
+        chev.appendChild(useEl);
+        trig.append(txt, chev);
+
+        var menu = document.createElement('div');
+        menu.className = 'sl-drop-menu sl-drop-down';
+        menu.setAttribute('role', 'listbox');
+        menu.hidden = true;
+        wrap.append(trig, menu);
+
+        function sync() {
+          trig.disabled = !!sel.disabled;
+          var opts = Array.from(sel.options || []);
+          var curVal = sel.value;
+          var activeText = opts.length ? opts[0].textContent : '';
+          menu.innerHTML = '';
+          opts.forEach(function (o) {
+            var isSel = o.value === curVal;
+            if (isSel) activeText = o.textContent;
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'sl-drop-item' + (isSel ? ' is-selected' : '');
+            b.setAttribute('role', 'option');
+            b.setAttribute('aria-selected', String(isSel));
+            if (o.disabled) b.disabled = true;
+            var lbl = document.createElement('span');
+            lbl.className = 'sl-drop-item-label';
+            lbl.textContent = o.textContent;
+            var chk = document.createElement('span');
+            chk.className = 'sl-drop-check';
+            chk.setAttribute('aria-hidden', 'true');
+            chk.textContent = isSel ? '✓' : '';
+            b.append(lbl, chk);
+            b.addEventListener('click', function () {
+              if (o.disabled) return;
+              sel.value = o.value;
+              sel.dispatchEvent(new Event('change', { bubbles: true }));
+              closeAllDrops();
+              sync();
+            });
+            menu.appendChild(b);
+          });
+          txt.textContent = activeText;
+        }
+
+        trig.addEventListener('click', function (e) {
+          e.stopPropagation();
+          if (sel.disabled) return;
+          var willOpen = wrap.dataset.open !== 'true';
+          closeAllDrops();
+          if (willOpen) {
+            sync();
+            var rect = trig.getBoundingClientRect();
+            var sc = trig.closest('.settings-main-scroll');
+            var scRect = sc ? sc.getBoundingClientRect() : { top: 8, bottom: window.innerHeight - 8 };
+            var spaceBelow = Math.min(window.innerHeight - 10, scRect.bottom - 8) - rect.bottom;
+            var spaceAbove = rect.top - Math.max(10, scRect.top + 8);
+            var flipUp = spaceBelow < 180 && spaceAbove > spaceBelow;
+            var avail = Math.max(120, Math.min(220, Math.floor((flipUp ? spaceAbove : spaceBelow) - 8)));
+            menu.style.maxHeight = avail + 'px';
+            menu.classList.toggle('sl-drop-down', !flipUp);
+            wrap.dataset.open = 'true';
+            trig.setAttribute('aria-expanded', 'true');
+            menu.hidden = false;
+          }
+        });
+
+        sel.addEventListener('change', sync);
+        new MutationObserver(sync).observe(sel, { childList: true, subtree: true, attributes: true, characterData: true });
+        sync();
+        settingsDropSyncers.push(sync);
+      }
+      SETTINGS_SELECT_IDS.forEach(upgradeSettingsSelect);
+      var openSetSync = document.getElementById('openSettings');
+      if (openSetSync) openSetSync.addEventListener('click', function () { setTimeout(function () { settingsDropSyncers.forEach(function (fn) { fn(); }); }, 60); });
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeAllDrops(); });
+      // Ensure <details> popovers replay their open animation every single time in Chromium
+      ['roomEngine', 'roomInvite', 'quality', 'stageAcPill'].forEach(function (id) {
+        var det = document.getElementById(id);
+        if (!det) return;
+        det.addEventListener('toggle', function () {
+          if (!det.open) return;
+          var pop = det.querySelector('.engine-popover, .invite-popover, .dc-telemetry-card, .stage-ac-card');
+          if (!pop) return;
+          pop.style.animation = 'none';
+          void pop.offsetWidth;
+          pop.style.animation = '';
+        });
+      });
+
+      // 3. Click-to-test live mic visualizer with ironclad auto-release
+      var testBtn = document.getElementById('slMicTestBtn');
+      var barsWrap = document.getElementById('slVizBars');
+      var dbEl = document.getElementById('slDbReadout');
+      var slStream = null, slCtx = null, slRaf = 0;
+
+      function stopSoundLabMic() {
+        var wasActive = Boolean(slStream || slCtx || slRaf);
+        if (slRaf) { cancelAnimationFrame(slRaf); slRaf = 0; }
+        if (slStream) {
+          try { slStream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+          slStream = null;
+        }
+        if (slCtx) {
+          try { slCtx.close(); } catch (e) {}
+          slCtx = null;
+        }
+        if (barsWrap) {
+          barsWrap.classList.remove('is-live');
+          barsWrap.querySelectorAll('span').forEach(function (s) { s.style.transform = ''; });
+        }
+        if (testBtn) { testBtn.textContent = slT('slMicTestStart', '点此试麦'); testBtn.classList.remove('is-active'); }
+        if (dbEl) dbEl.textContent = slT('slStateIdle', '待机');
+        return wasActive;
+      }
+      window.__stopSoundLabMic = stopSoundLabMic;
+      window.__onLangRefresh = function () {
+        refreshSoundLabDevices(false);
+        settingsDropSyncers.forEach(function (fn) { fn(); });
+        if (!slStream) {
+          if (testBtn) testBtn.textContent = slT('slMicTestStart', '点此试麦');
+          if (dbEl) dbEl.textContent = slT('slStateIdle', '待机');
+        } else if (testBtn) {
+          testBtn.textContent = slT('slMicTestStop', '停止试麦');
+        }
+      };
+
+      async function toggleSoundLabMic() {
+        if (slStream) {
+          stopSoundLabMic();
+          if (typeof window.__playSfx === 'function') window.__playSfx('micOff');
+          else playToggleSfx(false);
+          return;
+        }
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          if (dbEl) dbEl.textContent = slT('slStateUnsupported', '不支持');
+          return;
+        }
+        try {
+          var micSel = document.getElementById('micSelect');
+          var devId = micSel && micSel.value ? micSel.value : '';
+          slStream = await navigator.mediaDevices.getUserMedia({
+            audio: devId ? { deviceId: { exact: devId } } : true,
+            video: false
+          });
+          refreshSoundLabDevices(false);
+          var AC = window.AudioContext || window.webkitAudioContext;
+          slCtx = new AC();
+          var srcNode = slCtx.createMediaStreamSource(slStream);
+          var analyser = slCtx.createAnalyser();
+          analyser.fftSize = 64;
+          analyser.smoothingTimeConstant = 0.72;
+          srcNode.connect(analyser);
+          var data = new Uint8Array(analyser.frequencyBinCount);
+          var bars = barsWrap ? Array.from(barsWrap.querySelectorAll('span')) : [];
+          if (barsWrap) barsWrap.classList.add('is-live');
+          if (testBtn) { testBtn.textContent = slT('slMicTestStop', '停止试麦'); testBtn.classList.add('is-active'); }
+          if (typeof window.__playSfx === 'function') window.__playSfx('micOn');
+          else playToggleSfx(true);
+
+          function tick() {
+            if (!slStream) return;
+            analyser.getByteFrequencyData(data);
+            var sum = 0;
+            for (var i = 0; i < bars.length; i++) {
+              var v = data[Math.min(i + 1, data.length - 1)] / 255;
+              sum += v;
+              var scale = Math.max(0.14, Math.min(1, 0.14 + v * 1.15));
+              bars[i].style.transform = 'scaleY(' + scale.toFixed(3) + ')';
+            }
+            var avg = sum / Math.max(1, bars.length);
+            if (dbEl) dbEl.textContent = avg > 0.04 ? slT('slStateClear', Math.round(-48 + avg * 44) + ' dB · 清晰', { db: Math.round(-48 + avg * 44) }) : slT('slStateMuted', '静音中');
+            slRaf = requestAnimationFrame(tick);
+          }
+          tick();
+        } catch (err) {
+          stopSoundLabMic();
+          if (dbEl) dbEl.textContent = slT('slStateDenied', '未授权');
+        }
+      }
+
+      if (testBtn) testBtn.addEventListener('click', toggleSoundLabMic);
+      if (barsWrap) barsWrap.addEventListener('click', toggleSoundLabMic);
+      var joinForm = document.getElementById('joinForm');
+      if (joinForm) joinForm.addEventListener('submit', stopSoundLabMic, true);
+      var joinBtn = document.getElementById('join');
+      if (joinBtn) joinBtn.addEventListener('click', stopSoundLabMic, true);
+      var openSet = document.getElementById('openSettings');
+      if (openSet) openSet.addEventListener('click', stopSoundLabMic, true);
+      document.addEventListener('visibilitychange', function () { if (document.hidden) stopSoundLabMic(); });
+      window.addEventListener('pagehide', stopSoundLabMic);
+    })();
+  </script>
   <script src="/sdk.js" defer></script>
   <script type="module" src="/room.js"></script>
 </body>

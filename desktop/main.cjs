@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Notification, Tray, desktopCapturer, globalShortcut, ipcMain, nativeImage, screen, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, desktopCapturer, globalShortcut, ipcMain, nativeImage, powerMonitor, screen, session, shell } = require('electron');
 const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -89,6 +89,14 @@ app.on('before-quit', () => {
     try { globalShortcut.unregister(micHotkey); } catch {}
     micHotkey = '';
   }
+});
+
+app.on('will-quit', () => {
+  try { globalShortcut.unregisterAll(); } catch {}
+  if (rcHelper && !rcHelper.killed && rcHelper.exitCode === null) {
+    try { rcHelper.kill(); } catch {}
+  }
+  stopAudioLoopback();
 });
 
 function getAudioLoopbackPath() {
@@ -300,9 +308,9 @@ function createWindow() {
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
     titleBarOverlay: {
-      color: '#14172a',
-      symbolColor: '#f4f3ff',
-      height: 44,
+      color: '#00000000',
+      symbolColor: '#3B4B64',
+      height: 56,
     },
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -343,6 +351,13 @@ function createWindow() {
     cleanupRendererSession();
     mainWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(offlineHtml(SERVER_URL, errorDescription)));
   });
+
+  mainWindow.on('focus', syncOverlayVisibility);
+  mainWindow.on('blur', syncOverlayVisibility);
+  mainWindow.on('minimize', syncOverlayVisibility);
+  mainWindow.on('restore', syncOverlayVisibility);
+  mainWindow.on('hide', syncOverlayVisibility);
+  mainWindow.on('show', syncOverlayVisibility);
 
   mainWindow.on('close', event => {
     if (!isQuitting && closeBehavior === 'tray' && tray && !tray.isDestroyed()) {
@@ -400,7 +415,8 @@ function ensureOverlayWindow() {
     y: wa.y + Math.round(wa.height * 0.18),
     transparent: true,
     frame: false,
-    resizable: false,
+    // Keep resizable: true so setBounds() handles mixed-DPI display changes cleanly on Windows.
+    resizable: true,
     movable: false,
     minimizable: false,
     maximizable: false,
@@ -423,6 +439,28 @@ function ensureOverlayWindow() {
   overlayWindow.setIgnoreMouseEvents(true);
   overlayWindow.loadFile(path.join(__dirname, 'overlay.html'));
   return overlayWindow;
+}
+
+function shouldHideOverlayForForeground() {
+  return Boolean(
+    mainWindow &&
+    !mainWindow.isDestroyed() &&
+    mainWindow.isVisible() &&
+    !mainWindow.isMinimized() &&
+    mainWindow.isFocused()
+  );
+}
+
+function syncOverlayVisibility() {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  if (shouldHideOverlayForForeground() || antiCheatBlocked) {
+    if (overlayWindow.isVisible()) overlayWindow.hide();
+    return;
+  }
+  const latest = lastOverlayPayload;
+  if (latest?.enabled && latest?.joined && Array.isArray(latest.members) && latest.members.length > 0) {
+    if (!overlayWindow.isVisible()) overlayWindow.showInactive();
+  }
 }
 
 if (gotSingleInstanceLock) app.whenReady().then(() => {
@@ -486,8 +524,11 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       thumbnailSize: { width: 480, height: 270 },
       fetchWindowIcons: true,
     });
+    const selfMediaId = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getMediaSourceId() : '';
+    const selfTitle = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getTitle() : '';
+    const SELF_TITLES = new Set(['同频', '星语', '星語', '星语悬浮窗', '星语直播叠加层', '星语 · StarTalk', '星語 · StarTalk', 'StarTalk · Screen Room']);
     return sources
-      .filter(s => s.name && s.name !== '同频' && s.name !== '星语' && s.name !== '星语悬浮窗' && s.name !== '星语直播叠加层')
+      .filter(s => s.name && s.id !== selfMediaId && s.name !== selfTitle && !SELF_TITLES.has(s.name))
       .map(s => ({
         id: s.id,
         displayId: s.display_id || '',
@@ -547,7 +588,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       const latest = lastOverlayPayload;
       if (!win.isDestroyed() && !antiCheatBlocked && latest?.enabled && latest?.joined && latest.members?.length) {
         win.webContents.send('overlay:data', { origin: lastOverlayOrigin || SERVER_URL, members: latest.members });
-        if (!win.isVisible()) win.showInactive();
+        syncOverlayVisibility();
       }
     };
     if (win.webContents.isLoading()) {
@@ -852,6 +893,20 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     applyOverlayPayload(payload);
   });
 
+  // Keep native min/max/close buttons colour-matched with the web theme (light / dark)
+  ipcMain.on('tide:set-titlebar-theme', (event, theme) => {
+    if (!isTrustedUrl(event?.senderFrame?.url)) return;
+    if (!mainWindow || mainWindow.isDestroyed() || typeof mainWindow.setTitleBarOverlay !== 'function') return;
+    const dark = theme === 'dark';
+    try {
+      mainWindow.setTitleBarOverlay({
+        color: '#00000000',
+        symbolColor: dark ? '#F2F3F5' : '#3B4B64',
+        height: 56,
+      });
+    } catch {}
+  });
+
   ipcMain.on('tide:set-close-behavior', (event, mode) => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return;
     closeBehavior = mode === 'quit' ? 'quit' : 'tray';
@@ -974,6 +1029,19 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   screen.on('display-metrics-changed', syncOverlayBoundsOnDisplayChange);
   screen.on('display-removed', syncOverlayBoundsOnDisplayChange);
   screen.on('display-added', syncOverlayBoundsOnDisplayChange);
+
+  const restoreOverlaysAfterWake = () => {
+    if (antiCheatBlocked) return;
+    if (stageOverlayWindow && !stageOverlayWindow.isDestroyed()) {
+      try { stageOverlayWindow.setAlwaysOnTop(true, 'screen-saver'); } catch {}
+    }
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      try { overlayWindow.setAlwaysOnTop(true, 'screen-saver'); } catch {}
+      syncOverlayVisibility();
+    }
+  };
+  powerMonitor.on('resume', restoreOverlaysAfterWake);
+  powerMonitor.on('unlock-screen', restoreOverlaysAfterWake);
 
   createTray();
   createWindow();

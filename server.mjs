@@ -313,6 +313,10 @@ async function route(owner, req, res) {
       const target = path.join(base, 'public', p.slice(1));
       if (existsSync(target)) return sendFile(res, ['public/' + p.slice(1), 'image/svg+xml']);
     }
+    if (req.method === 'GET' && /^\/sfx\/[a-zA-Z0-9_-]+\.wav$/.test(p)) {
+      const target = path.join(base, 'public', p.slice(1));
+      if (existsSync(target)) return sendFile(res, ['public/' + p.slice(1), 'audio/wav']);
+    }
     if (req.method === 'GET' && p.startsWith('/api/file/')) {
       const fileId = p.slice('/api/file/'.length);
       const token = url.searchParams.get('token') || req.headers.authorization?.replace(/^Bearer /, '');

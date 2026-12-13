@@ -4,6 +4,9 @@ node_modules/
 runtime/
 work/
 .env
+.dev.vars
+_backup/
+backups/
 desktop/node_modules/
 desktop/dist/
 desktop/dist-next/

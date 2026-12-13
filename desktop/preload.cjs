@@ -2,12 +2,13 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('tideDesktop', {
   isElectron: true,
-  appVersion: '1.2.10',
+  appVersion: '1.3.1',
   webOrigin: (process.env.TIDE_SERVER_URL || 'http://127.0.0.1:8790').replace(/\/$/, ''),
   listSources: () => ipcRenderer.invoke('tide:list-sources'),
   prepareCapture: (id, audio) => ipcRenderer.invoke('tide:prepare-capture', { id, audio }),
   updateOverlay: payload => ipcRenderer.send('tide:overlay-update', payload),
   setCloseBehavior: mode => ipcRenderer.send('tide:set-close-behavior', mode),
+  setTitleBarTheme: theme => ipcRenderer.send('tide:set-titlebar-theme', theme === 'dark' ? 'dark' : 'light'),
   setMicHotkey: accel => ipcRenderer.invoke('tide:set-mic-hotkey', accel),
   onMicToggle: cb => {
     const handler = () => cb();

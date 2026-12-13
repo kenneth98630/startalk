@@ -4,8 +4,8 @@
   "description": "私人低延迟语音与 1080p 屏幕直播房间",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0d0f1d",
-  "theme_color": "#14172a",
+  "background_color": "#FAFCFF",
+  "theme_color": "#7CC6FE",
   "icons": [
     {
       "src": "/icon-192.png",

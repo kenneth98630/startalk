@@ -82,6 +82,6 @@
 
 ## 四、开发者维护备忘
 
-- **更新云端网页与后端**：在 `E:\tide-room` 运行 `npx wrangler deploy`。
-- **重新打包 Windows 桌面版**：在项目 `desktop/` 目录运行 `npm run build`（生成 `desktop/dist/星语.exe`）。
-- **运行自动化测试**：在 `E:\tide-room` 运行 `npm test`。
+- **更新云端网页与后端**：在项目根目录运行 `npx wrangler deploy`。
+- **重新打包 Windows 桌面版**：在项目 `desktop/` 目录运行 `npm run build`（生成 `desktop/dist/星語 v<version>.exe`）。
+- **运行自动化测试**：在项目根目录运行 `npm test`。

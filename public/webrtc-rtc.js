@@ -328,7 +328,32 @@ export async function createLocalMicTrack(cfg = {}) {
     stream = await navigator.mediaDevices.getUserMedia({ audio, video: false });
   } catch (err) {
     if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') throw err;
-    stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    await new Promise(r => setTimeout(r, 150));
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    } catch (err2) {
+      if (err2?.name === 'NotAllowedError' || err2?.name === 'PermissionDeniedError') throw err2;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+          video: false,
+        });
+      } catch (err3) {
+        let recovered = null;
+        try {
+          const devs = await navigator.mediaDevices.enumerateDevices();
+          const others = devs.filter(d => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications' && d.deviceId !== cfg.microphoneId);
+          for (const d of others) {
+            try {
+              recovered = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: d.deviceId } }, video: false });
+              break;
+            } catch {}
+          }
+        } catch {}
+        if (!recovered) throw err3;
+        stream = recovered;
+      }
+    }
   }
   const track = stream.getAudioTracks()[0];
   return new WebRtcAudioTrack(track, true);
@@ -360,6 +385,7 @@ export async function createLocalScreenTracks(opts = {}, audioMode = 'auto') {
       stream = await navigator.mediaDevices.getDisplayMedia({
         video: videoCfg,
         audio: wantAudio ? true : false,
+        systemAudio: wantAudio ? 'include' : 'exclude',
       });
     }
   } catch (err) {
@@ -1322,14 +1348,19 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
           if (signal.type === 'sub') {
             set.add(kind);
             const pub = localPub[slot];
-            if (pub?.wrap && !entry.senders.has(slot)) {
-              const mt = pub.wrap.getMediaStreamTrack();
-              const sender = pc.addTrack(mt, new MediaStream([mt]));
-              entry.senders.set(slot, sender);
-              if (pub.wrap.trackMediaType === 'video') {
-                pub.wrap._bindSender?.(sender);
-                if (pub.wrap._encoderConfig) applySenderBitrate(sender, pub.wrap._encoderConfig);
+            if (pub?.wrap) {
+              if (!entry.senders.has(slot)) {
+                const mt = pub.wrap.getMediaStreamTrack();
+                const sender = pc.addTrack(mt, new MediaStream([mt]));
+                entry.senders.set(slot, sender);
+                if (pub.wrap.trackMediaType === 'video') {
+                  pub.wrap._bindSender?.(sender);
+                  if (pub.wrap._encoderConfig) applySenderBitrate(sender, pub.wrap._encoderConfig);
+                }
+              } else if (pub.wrap.trackMediaType === 'video' && pub.wrap._encoderConfig) {
+                applySenderBitrate(entry.senders.get(slot), pub.wrap._encoderConfig);
               }
+              negotiatePeer(fromUid, entry);
             }
           } else {
             set.delete(kind);
@@ -1628,6 +1659,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
     async unsubscribe(user, kind) {
       const uid = Number(user.uid);
       const base = uid - (uid % 2);
+      const oldTrackId = (kind === 'video' ? user.videoTrack : user.audioTrack)?.getMediaStreamTrack?.()?.id || '';
       if (kind === 'video') {
         user.videoTrack?.close();
         user.videoTrack = null;
@@ -1637,7 +1669,12 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
       }
       if (uid % 2 === 1 && (kind === 'video' || kind === 'audio')) {
         const slot = kind === 'video' ? 'screenVideo' : 'screenAudio';
-        pcs.get(base)?.slotTracks?.delete(slot);
+        const entry = pcs.get(base);
+        entry?.slotTracks?.delete(slot);
+        if (oldTrackId) {
+          entry?.retiredTrackIds?.add(oldTrackId);
+          incomingTracks.get(base)?.delete(oldTrackId);
+        }
         sendWs({ type: 'rtc-signal', toUid: base, signal: { type: 'unsub', kind } });
       }
     },

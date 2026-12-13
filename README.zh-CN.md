@@ -7,19 +7,26 @@
 
 ---
 
-## 界面预览（UI Showcase）
+## 界面预览（UI Showcase · v1.3.1）
 
-| 星空大厅与三线路选择 | 语音房、实时聊天与右键音量气泡 |
+| 粉彩亮色大厅（Light Mode） | 极简黑白灰暗色大厅（Dark Mode） |
 | :---: | :---: |
-| ![StarTalk 星空大厅](./docs/screenshots/lobby.png) | ![StarTalk 语音房与聊天](./docs/screenshots/room.png) |
+| ![StarTalk 亮色大厅](./docs/screenshots/lobby-light.jpg) | ![StarTalk 暗色大厅](./docs/screenshots/lobby-dark.jpg) |
 
-<p align="center">
-  <img src="./docs/screenshots/settings.jpg" alt="StarTalk 全页音视频设置与麦克风测试" width="85%" />
-</p>
+| 四人语音房、实时聊天与贴图 | 1080p60 屏幕直播舞台 |
+| :---: | :---: |
+| ![StarTalk 四人语音房与聊天](./docs/screenshots/room-chat-dark.jpg) | ![StarTalk 屏幕直播舞台](./docs/screenshots/room-stage-light.jpg) |
+
+| 全页音视频设置与麦克风测试 | 手机端双行顶栏与 16:9 宽屏幕舞台 |
+| :---: | :---: |
+| ![StarTalk 音视频设置](./docs/screenshots/settings-dark.jpg) | <img src="./docs/screenshots/mobile-room-dark.jpg" alt="StarTalk 手机端直播舞台" width="240" /> |
 
 ---
 
-## 一、核心功能一览（v1.2.10）
+## 一、核心功能一览（v1.3.1）
+
+- **全新 v1.3.1 双主题视觉重构与定制音效管线**：默认粉彩日间模式 + 质感极简黑白灰夜间模式（支持流畅主题过渡动画、Sound Lab 单色声纹），搭配全套定制操作提示音效（开关麦、拒听、开播、进退房与 `@提及`）。
+- **手机端紧凑布局适配**：进房后自动切换双行顶部控制栏与 16:9 宽屏幕直播舞台，完整容纳线路切换、邀请码、成员与聊天入口。
 
 - **三条通话与直播线路（开房前可选，房内随时热切换）**：
   - **Cloudflare SFU**：每月免费 **1,000 GB** 流量，主播只上传 1 份画面即可让多人同时观看。
