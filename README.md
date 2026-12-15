@@ -53,32 +53,39 @@
 ## System Architecture
 
 ```mermaid
-%%{init: {'flowchart': {'htmlLabels': false, 'nodeSpacing': 30, 'rankSpacing': 50}}}%%
+%%{init: {'flowchart': {'htmlLabels': false, 'nodeSpacing': 36, 'rankSpacing': 54, 'padding': 16}}}%%
 flowchart TB
   subgraph Clients["Cross-Platform Clients"]
     direction LR
-    Web["Web / PWA\nES Modules\n100dvh UI"]
-    Win["Windows\nElectron +\n3 C# Helpers"]
-    iOS["iOS Hybrid\nWKWebView +\nNative Audio"]
+    WEB["Web / Mobile PWA\nES Modules · 100dvh\n4-Stream Multi-View"]
+    WIN["Windows Desktop\nElectron · WASAPI Loopback\nrc-helper · ac-watch\nSandboxed Overlays"]
+    IOS["iOS Native Hybrid\nWKWebView UI & Watch\nNative AgoraAudio_iOS\nBackground Voice Mix"]
   end
 
   subgraph Edge["Cloudflare Edge"]
     direction TB
-    Worker["CF Workers\nAssets & API"]
-    DO["Durable Object\nRoomHub WS"]
-    DB[("SQLite\nRooms & Chat")]
-    Worker --> DO --> DB
+    WORKER["Cloudflare Worker\nStatic Assets · Token API\n/setup.html Wizard"]
+    DO["Durable Object: RoomHub\nWS Hibernation\nSignaling · Chat · RC"]
+    SQLITE[("Embedded SQLite\nRooms · Sessions · Mod\nMessages · 10MB Files")]
+    WORKER --> DO
+    DO <--> SQLITE
   end
 
-  subgraph Media["Media Engines (Hot-Switch)"]
+  subgraph Media["Hot-Switchable Media Engines"]
     direction TB
-    SFU["CF Calls SFU\n1 TB/mo Free"]
-    P2P["WebRTC P2P\n+ CF TURN"]
-    Agora["Agora RTC\n10k min/mo"]
+    SFU["Cloudflare Calls SFU\n1,000 GB/mo Free\nMulti-Viewer Stream"]
+    P2P["WebRTC P2P + TURN\nUltra-Low Latency\nOn-Demand Subscribe"]
+    AGORA["Agora RTC (Optional)\n10,000 min/mo Free\niOS Native Voice"]
   end
 
-  Clients <-->|"WSS Signaling & Chat"| Edge
-  Clients <-->|"Unified Media (voiceEpoch)"| Media
+  WEB <-->|"HTTPS / WSS"| WORKER
+  WIN <-->|"HTTPS / WSS"| WORKER
+  IOS <-->|"HTTPS / WSS\n(watchOnly UID)"| WORKER
+
+  WEB <-->|"WebRTC / Agora"| Media
+  WIN <-->|"WebRTC / Agora"| Media
+  IOS <-->|"Native Audio\n(Voice UID)"| AGORA
+  IOS -.->|"WKWebView\nScreen Watch"| Media
 ```
 
 ---

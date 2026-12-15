@@ -53,32 +53,39 @@
 ## 系統架構圖
 
 ```mermaid
-%%{init: {'flowchart': {'htmlLabels': false, 'nodeSpacing': 30, 'rankSpacing': 50}}}%%
+%%{init: {'flowchart': {'htmlLabels': false, 'nodeSpacing': 36, 'rankSpacing': 54, 'padding': 16}}}%%
 flowchart TB
   subgraph Clients["全平台客戶端"]
     direction LR
-    Web["Web / PWA\n原生 ES 模組\n100dvh 介面"]
-    Win["Windows\nElectron +\n3 支 C# 助手"]
-    iOS["iOS 混血端\nWKWebView +\n原生語音引擎"]
+    WEB["Web / 手機 PWA\n原生 ES 模組 · 100dvh\n4 路多視角分屏"]
+    WIN["Windows 桌面端\nElectron · WASAPI 內錄\nrc-helper · ac-watch\n沙盒語音與彈幕層"]
+    IOS["iOS 原生混血端\nWKWebView 介面與觀看\n原生 AgoraAudio_iOS\n背景混音語音"]
   end
 
   subgraph Edge["Cloudflare 邊緣後端"]
     direction TB
-    Worker["CF Workers\n靜態資源與 API"]
-    DO["Durable Object\nRoomHub WS"]
-    DB[("SQLite\n房間與聊天")]
-    Worker --> DO --> DB
+    WORKER["Cloudflare Worker\n靜態資源 · 票據 API\n/setup.html 設定精靈"]
+    DO["Durable Object: RoomHub\nWS Hibernation\n信令 · 聊天 · 遠控"]
+    SQLITE[("內建 SQLite\n房間 · 會話 · 管制\n訊息 · 10MB 檔案")]
+    WORKER --> DO
+    DO <--> SQLITE
   end
 
-  subgraph Media["音視訊線路（不斷線熱切）"]
+  subgraph Media["可熱切換音視訊線路"]
     direction TB
-    SFU["CF Calls SFU\n1 TB/月 免費"]
-    P2P["WebRTC P2P\n+ CF TURN"]
-    Agora["Agora 聲網\n1 萬分鐘/月"]
+    SFU["Cloudflare Calls SFU\n免費 1,000 GB/月\n多人觀看直播"]
+    P2P["WebRTC P2P + TURN\n超低延遲直連\n按需訂閱畫面"]
+    AGORA["Agora 聲網（選用）\n免費 10,000 分鐘/月\niOS 原生語音"]
   end
 
-  Clients <-->|"WSS 信令與聊天"| Edge
-  Clients <-->|"統一媒體層 (voiceEpoch)"| Media
+  WEB <-->|"HTTPS / WSS"| WORKER
+  WIN <-->|"HTTPS / WSS"| WORKER
+  IOS <-->|"HTTPS / WSS\n(watchOnly UID)"| WORKER
+
+  WEB <-->|"WebRTC / Agora"| Media
+  WIN <-->|"WebRTC / Agora"| Media
+  IOS <-->|"原生語音\n(語音 UID)"| AGORA
+  IOS -.->|"WKWebView\n觀看直播"| Media
 ```
 
 ---
