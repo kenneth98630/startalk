@@ -53,32 +53,32 @@
 ## System Architecture
 
 ```mermaid
+%%{init: {'flowchart': {'htmlLabels': false, 'nodeSpacing': 30, 'rankSpacing': 50}}}%%
 flowchart TB
-  subgraph Clients["Cross-Platform Clients (Shared Live Web Frontend)"]
+  subgraph Clients["Cross-Platform Clients"]
     direction LR
-    Web["Web / Mobile PWA<br/>ES Modules · 100dvh"]
-    Win["Windows Desktop<br/>Electron + 3 C# Helpers"]
-    iOS["iOS Native Hybrid<br/>WKWebView + Native Audio"]
+    Web["Web / PWA\nES Modules\n100dvh UI"]
+    Win["Windows\nElectron +\n3 C# Helpers"]
+    iOS["iOS Hybrid\nWKWebView +\nNative Audio"]
   end
 
-  subgraph Edge["Cloudflare Edge (Serverless)"]
+  subgraph Edge["Cloudflare Edge"]
     direction TB
-    Worker["Cloudflare Workers<br/>Assets · Auth · API"]
-    DO["Durable Object: RoomHub<br/>WS Hibernation · State"]
-    DB[("Embedded SQLite<br/>Rooms · Chat · Files")]
+    Worker["CF Workers\nAssets & API"]
+    DO["Durable Object\nRoomHub WS"]
+    DB[("SQLite\nRooms & Chat")]
     Worker --> DO --> DB
   end
 
-  subgraph Media["Hot-Switchable Media Engines (Zero-Disconnect)"]
+  subgraph Media["Media Engines (Hot-Switch)"]
     direction TB
-    SFU["Cloudflare Calls SFU<br/>1,000 GB/mo Free"]
-    P2P["WebRTC P2P + TURN<br/>Low-Latency Mesh"]
-    Agora["Agora RTC (Optional)<br/>10,000 min/mo Free"]
+    SFU["CF Calls SFU\n1 TB/mo Free"]
+    P2P["WebRTC P2P\n+ CF TURN"]
+    Agora["Agora RTC\n10k min/mo"]
   end
 
-  Clients <-->|"HTTPS / WSS (Signaling · Chat · RC)"| Edge
-  Clients <-->|"Unified Media Layer (voiceEpoch)"| Media
-  iOS -.->|"Native Audio + watchOnly UID"| Media
+  Clients <-->|"WSS Signaling & Chat"| Edge
+  Clients <-->|"Unified Media (voiceEpoch)"| Media
 ```
 
 ---

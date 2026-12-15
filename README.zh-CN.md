@@ -53,32 +53,32 @@
 ## 系统架构图
 
 ```mermaid
+%%{init: {'flowchart': {'htmlLabels': false, 'nodeSpacing': 30, 'rankSpacing': 50}}}%%
 flowchart TB
-  subgraph Clients["全平台客户端（共用在线前端）"]
+  subgraph Clients["全平台客户端"]
     direction LR
-    Web["Web / 手机 PWA<br/>ES Modules · 100dvh"]
-    Win["Windows 桌面端<br/>Electron + 3 支 C# 助手"]
-    iOS["iOS 原生混血端<br/>WKWebView + 原生语音"]
+    Web["Web / PWA\n原生 ES 模块\n100dvh 界面"]
+    Win["Windows\nElectron +\n3 支 C# 助手"]
+    iOS["iOS 混血端\nWKWebView +\n原生语音引擎"]
   end
 
-  subgraph Edge["Cloudflare 边缘后端（无服务器）"]
+  subgraph Edge["Cloudflare 边缘后端"]
     direction TB
-    Worker["Cloudflare Workers<br/>静态资源 · 验证 · API"]
-    DO["Durable Object: RoomHub<br/>WS Hibernation · 状态机"]
-    DB[("内置 SQLite<br/>房间 · 聊天 · 文件")]
+    Worker["CF Workers\n静态资源与 API"]
+    DO["Durable Object\nRoomHub WS"]
+    DB[("SQLite\n房间与聊天")]
     Worker --> DO --> DB
   end
 
-  subgraph Media["三条可热切换音视频线路（不断线秒切）"]
+  subgraph Media["音视频线路（不断线热切）"]
     direction TB
-    SFU["Cloudflare Calls SFU<br/>免费 1,000 GB/月"]
-    P2P["WebRTC P2P + TURN<br/>低延迟 Mesh 直连"]
-    Agora["Agora 声网（可选）<br/>免费 10,000 分钟/月"]
+    SFU["CF Calls SFU\n1 TB/月 免费"]
+    P2P["WebRTC P2P\n+ CF TURN"]
+    Agora["Agora 声网\n1 万分钟/月"]
   end
 
-  Clients <-->|"HTTPS / WSS（信令 · 聊天 · 远控）"| Edge
-  Clients <-->|"统一媒体抽象层 (voiceEpoch)"| Media
-  iOS -.->|"原生语音 + watchOnly UID"| Media
+  Clients <-->|"WSS 信令与聊天"| Edge
+  Clients <-->|"统一媒体层 (voiceEpoch)"| Media
 ```
 
 ---
