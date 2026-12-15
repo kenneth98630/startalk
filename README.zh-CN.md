@@ -1,4 +1,4 @@
-<p align="right"><a href="./README.md">繁體中文</a> | <strong>简体中文</strong> | <a href="./README.en.md">English</a></p>
+<p align="right"><a href="./README.md">English</a> | <a href="./README.zh-TW.md">繁體中文</a> | <strong>简体中文</strong></p>
 
 # StarTalk (星语) — 私人语音、1080p60 屏幕直播与实时聊天室
 
