@@ -268,6 +268,14 @@ function getAcWatchPath() {
   return path.join(__dirname, 'ac-watch.exe');
 }
 
+function stopAntiCheatPoll() {
+  antiCheatPolling = false;
+  if (antiCheatTimer) {
+    clearTimeout(antiCheatTimer);
+    antiCheatTimer = null;
+  }
+}
+
 function stopAcWatchProc() {
   if (acWatchPending) {
     const p = acWatchPending;
@@ -808,14 +816,6 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       antiCheatClearStreak = 0;
     }
     return false;
-  }
-
-  function stopAntiCheatPoll() {
-    antiCheatPolling = false;
-    if (antiCheatTimer) {
-      clearTimeout(antiCheatTimer);
-      antiCheatTimer = null;
-    }
   }
 
   function maybeStopAntiCheatPoll() {
