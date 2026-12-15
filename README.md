@@ -55,33 +55,30 @@
 ```mermaid
 flowchart TB
   subgraph Clients["Cross-Platform Clients (Shared Live Web Frontend)"]
-    WEB["Web / Mobile PWA<br/>ES Modules · 100dvh · 4-Stream Grid"]
-    WIN["Windows Desktop (Electron)<br/>WASAPI audio-loopback · rc-helper · ac-watch<br/>Sandboxed Voice & Danmaku Overlays"]
-    IOS["iOS Native Hybrid (Swift IPA)<br/>WKWebView (UI / Chat / Stream Watch)<br/>Native AgoraAudio_iOS (Background Mix Voice)"]
+    direction LR
+    Web["Web / Mobile PWA<br/>ES Modules · 100dvh"]
+    Win["Windows Desktop<br/>Electron + 3 C# Helpers"]
+    iOS["iOS Native Hybrid<br/>WKWebView + Native Audio"]
   end
 
   subgraph Edge["Cloudflare Edge (Serverless)"]
-    WORKER["Cloudflare Worker<br/>Static Assets · Token API · /setup.html"]
-    DO["Durable Object: RoomHub<br/>WebSocket Hibernation · Signaling · Chat · RC"]
-    SQLITE[("Embedded SQLite<br/>Rooms · Sessions · Moderation · Messages · 10MB Files")]
-    WORKER --> DO
-    DO <--> SQLITE
+    direction TB
+    Worker["Cloudflare Workers<br/>Assets · Auth · API"]
+    DO["Durable Object: RoomHub<br/>WS Hibernation · State"]
+    DB[("Embedded SQLite<br/>Rooms · Chat · Files")]
+    Worker --> DO --> DB
   end
 
-  subgraph Media["Hot-Switchable Media Engines (In-Room Zero-Disconnect)"]
-    SFU["Cloudflare Calls SFU<br/>1,000 GB/mo Free · Multi-Viewer"]
-    P2P["WebRTC P2P Mesh + Cloudflare TURN<br/>Ultra-Low Latency · On-Demand Sub"]
-    AGORA["Agora RTC (Optional)<br/>10,000 min/mo Free · iOS Native Voice"]
+  subgraph Media["Hot-Switchable Media Engines (Zero-Disconnect)"]
+    direction TB
+    SFU["Cloudflare Calls SFU<br/>1,000 GB/mo Free"]
+    P2P["WebRTC P2P + TURN<br/>Low-Latency Mesh"]
+    Agora["Agora RTC (Optional)<br/>10,000 min/mo Free"]
   end
 
-  WEB <-->|"HTTPS / WSS"| WORKER
-  WIN <-->|"HTTPS / WSS"| WORKER
-  IOS <-->|"HTTPS / WSS (watchOnly UID)"| WORKER
-
-  WEB <-->|"WebRTC / Agora Web"| Media
-  WIN <-->|"WebRTC / Agora Web"| Media
-  IOS <-->|"Native Audio (Voice UID)"| AGORA
-  IOS -.->|"WKWebView Screen Watch"| Media
+  Clients <-->|"HTTPS / WSS (Signaling · Chat · RC)"| Edge
+  Clients <-->|"Unified Media Layer (voiceEpoch)"| Media
+  iOS -.->|"Native Audio + watchOnly UID"| Media
 ```
 
 ---

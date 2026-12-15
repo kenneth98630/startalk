@@ -55,33 +55,30 @@
 ```mermaid
 flowchart TB
   subgraph Clients["全平台客户端（共用在线前端）"]
-    WEB["Web / 手机 PWA<br/>原生 ES Modules · 100dvh · 4 路分屏"]
-    WIN["Windows 桌面端 (Electron)<br/>WASAPI 独立收音 · 远控助手 · ac-watch 反作弊<br/>沙盒语音浮窗与穿透弹幕层"]
-    IOS["iOS 原生混血端 (Swift IPA)<br/>WKWebView（界面 / 聊天 / 看直播）<br/>原生 AgoraAudio_iOS（后台混音语音）"]
+    direction LR
+    Web["Web / 手机 PWA<br/>ES Modules · 100dvh"]
+    Win["Windows 桌面端<br/>Electron + 3 支 C# 助手"]
+    iOS["iOS 原生混血端<br/>WKWebView + 原生语音"]
   end
 
   subgraph Edge["Cloudflare 边缘后端（无服务器）"]
-    WORKER["Cloudflare Worker<br/>静态资源 · 动态票据 API · /setup.html"]
-    DO["Durable Object: RoomHub<br/>WS Hibernation · 信令 · 聊天 · 远控转发"]
-    SQLITE[("内置 SQLite<br/>房间 · 会话 · 管制状态 · 消息 · 10MB 文件")]
-    WORKER --> DO
-    DO <--> SQLITE
+    direction TB
+    Worker["Cloudflare Workers<br/>静态资源 · 验证 · API"]
+    DO["Durable Object: RoomHub<br/>WS Hibernation · 状态机"]
+    DB[("内置 SQLite<br/>房间 · 聊天 · 文件")]
+    Worker --> DO --> DB
   end
 
-  subgraph Media["三条可热切换音视频线路（房内不断线秒切）"]
-    SFU["Cloudflare Calls SFU<br/>免费 1,000 GB/月 · 多人观看"]
-    P2P["WebRTC P2P 直连 + Cloudflare TURN<br/>超低延迟 · 按需订阅"]
-    AGORA["Agora 声网（可选）<br/>免费 10,000 分钟/月 · iOS 原生语音"]
+  subgraph Media["三条可热切换音视频线路（不断线秒切）"]
+    direction TB
+    SFU["Cloudflare Calls SFU<br/>免费 1,000 GB/月"]
+    P2P["WebRTC P2P + TURN<br/>低延迟 Mesh 直连"]
+    Agora["Agora 声网（可选）<br/>免费 10,000 分钟/月"]
   end
 
-  WEB <-->|"HTTPS / WSS"| WORKER
-  WIN <-->|"HTTPS / WSS"| WORKER
-  IOS <-->|"HTTPS / WSS（watchOnly 独立 UID）"| WORKER
-
-  WEB <-->|"WebRTC / Agora Web"| Media
-  WIN <-->|"WebRTC / Agora Web"| Media
-  IOS <-->|"原生语音（语音 UID）"| AGORA
-  IOS -.->|"WKWebView 观看直播"| Media
+  Clients <-->|"HTTPS / WSS（信令 · 聊天 · 远控）"| Edge
+  Clients <-->|"统一媒体抽象层 (voiceEpoch)"| Media
+  iOS -.->|"原生语音 + watchOnly UID"| Media
 ```
 
 ---
