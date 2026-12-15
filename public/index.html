@@ -2,12 +2,13 @@
 <html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" id="metaThemeColor" content="#FAFCFF">
   <script>(function(){try{var t=localStorage.getItem('startalk_theme');if(t==='dark'||t==='light'){document.documentElement.dataset.theme=t;var m=document.getElementById('metaThemeColor');if(m)m.content=t==='dark'?'#151619':'#FAFCFF';}}catch(e){}})();</script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet"></noscript>
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="星语">
@@ -16,7 +17,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <title>星语 · StarTalk</title>
-  <link rel="stylesheet" href="/style.css?v=70">
+  <link rel="stylesheet" href="/style.css?v=81">
 </head>
 <body class="discord-shell" data-joined="false" data-has-stream="false">
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -55,6 +56,7 @@
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6.5v5.2c0 4.6 3.4 8.7 8 9.8 4.6-1.1 8-5.2 8-9.8V6.5L12 3Z"/></symbol>
     <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="m9 14-5-5 5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11"/></symbol>
   </svg>
 
   <!-- Single Clean Top Bar (No Duplicate Tabs) -->
@@ -63,7 +65,7 @@
       <div class="app-location">
         <img class="brand-logo" src="/gem.svg" alt="" width="20" height="20">
         <span class="wordmark" data-i18n="brand">星语</span>
-        <span class="brand-version" id="brandVersion">v1.3.1</span>
+        <span class="brand-version" id="brandVersion">v1.4.0</span>
         <span class="connection" id="state" data-status="idle" role="status">尚未进房</span>
       </div>
       <div class="app-bar-meta">
@@ -479,6 +481,13 @@
                   <span class="pill-vol-val" id="micPopVal">100%</span>
                 </div>
                 <input id="micPopRange" type="range" min="0" max="200" step="5" value="100">
+                <div class="pill-dev-section" id="micDevSection">
+                  <div class="pill-dev-head">
+                    <span data-i18n="popMicDeviceTitle">输入设备</span>
+                    <button class="pill-dev-refresh" id="micDevRefresh" type="button" data-i18n-title="settingsRefreshDevices" title="刷新设备列表">↻</button>
+                  </div>
+                  <div class="pill-dev-list" id="micDevList" role="menu"></div>
+                </div>
               </div>
             </div>
             <div class="call-pill-wrap">
@@ -493,6 +502,13 @@
                   <span class="pill-vol-val" id="deafenPopVal">100%</span>
                 </div>
                 <input id="deafenPopRange" type="range" min="0" max="100" step="5" value="100">
+                <div class="pill-dev-section" id="deafenDevSection">
+                  <div class="pill-dev-head">
+                    <span data-i18n="popSpkDeviceTitle">输出设备</span>
+                    <button class="pill-dev-refresh" id="deafenDevRefresh" type="button" data-i18n-title="settingsRefreshDevices" title="刷新设备列表">↻</button>
+                  </div>
+                  <div class="pill-dev-list" id="deafenDevList" role="menu"></div>
+                </div>
               </div>
             </div>
             <button class="button call-action dc-pill" id="share" type="button" disabled aria-pressed="false">
@@ -539,6 +555,15 @@
             <div class="chat-mention-menu" id="mentionMenu" role="listbox" hidden></div>
             <div class="chat-emoji-popover" id="chatEmojiPopover" hidden></div>
             <form class="chat-composer" id="chatForm">
+              <div class="chat-reply-bar" id="chatReplyBar" hidden>
+                <div class="chat-reply-bar-body">
+                  <span class="chat-reply-bar-author" id="chatReplyAuthor"></span>
+                  <span class="chat-reply-bar-text" id="chatReplyText"></span>
+                </div>
+                <button class="button quiet icon-button chat-reply-cancel" id="chatReplyCancel" type="button" data-i18n-aria="chatReplyCancel" aria-label="取消引用">
+                  <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+                </button>
+              </div>
               <div class="chat-composer-pill">
                 <input id="chatFileInput" type="file" hidden>
                 <button class="button quiet icon-button chat-icon-btn" id="chatAttach" type="button" data-i18n-aria="chatAttachTitle" data-i18n-title="chatAttachTitle" aria-label="上传文件或图片" title="上传文件或图片">
@@ -572,7 +597,7 @@
           <button class="settings-nav-btn" type="button" role="tab" data-stab="video" aria-selected="false" data-i18n="settingsVideoGroup">显卡加速与直播编码</button>
           <button class="settings-nav-btn" type="button" role="tab" data-stab="prefs" aria-selected="false" data-i18n="settingsPrefGroup">房间偏好</button>
         </nav>
-        <div class="settings-version" id="appVersionBadge">Web v1.3.1</div>
+        <div class="settings-version" id="appVersionBadge">Web v1.4.0</div>
       </aside>
 
       <div class="settings-main">
@@ -750,6 +775,10 @@
               </div>
             </div>
           </section>
+
+          <div class="settings-reset-row">
+            <button class="button quiet settings-reset-btn" id="resetSettingsBtn" type="button" data-i18n="settingsResetBtn">恢复默认设置</button>
+          </div>
         </div>
       </div>
     </div>
@@ -822,6 +851,16 @@
       <input id="memberMenuRange" class="member-vol-range" type="range" min="0" max="100" value="100">
       <span class="member-vol-value" id="memberMenuValue">100%</span>
     </div>
+    <div class="member-menu-host" id="memberMenuHost" hidden>
+      <button class="member-menu-action" id="memberMenuServerMute" type="button" role="menuitemcheckbox" aria-checked="false">
+        <span data-i18n="serverMuteAction">服务器端静音</span>
+        <span class="member-menu-check" aria-hidden="true"></span>
+      </button>
+      <button class="member-menu-action" id="memberMenuServerDeafen" type="button" role="menuitemcheckbox" aria-checked="false">
+        <span data-i18n="serverDeafenAction">服务器端拒听</span>
+        <span class="member-menu-check" aria-hidden="true"></span>
+      </button>
+    </div>
   </div>
 
   <div class="chat-lightbox" id="chatLightbox" hidden role="dialog" aria-modal="true">
@@ -832,6 +871,15 @@
       </button>
     </div>
     <img class="chat-lightbox-img" id="chatLightboxImg" src="" alt="">
+  </div>
+
+  <div class="ios-tip-backdrop" id="iosBgTipModal" hidden role="dialog" aria-modal="true" aria-labelledby="iosBgTipTitle">
+    <div class="ios-tip-card">
+      <div class="ios-tip-badge" aria-hidden="true">🎧</div>
+      <h3 class="ios-tip-title" id="iosBgTipTitle" data-i18n="iosBgTipTitle">背景语音小贴士</h3>
+      <p class="ios-tip-body" id="iosBgTipBody" data-i18n="iosBgTipBody">想边刷抖音 / B站 / YouTube 边和朋友语音聊天？目前仅「声网线路」支持背景混音不断麦，建房或切线路时记得选择声网哦！</p>
+      <button class="button primary ios-tip-btn" id="iosBgTipBtn" type="button" data-i18n="iosBgTipBtn">知道了</button>
+    </div>
   </div>
 
   <script>
@@ -1187,7 +1235,6 @@
         });
 
         sel.addEventListener('change', sync);
-        new MutationObserver(sync).observe(sel, { childList: true, subtree: true, attributes: true, characterData: true });
         sync();
         settingsDropSyncers.push(sync);
       }
@@ -1312,7 +1359,6 @@
       window.addEventListener('pagehide', stopSoundLabMic);
     })();
   </script>
-  <script src="/sdk.js" defer></script>
-  <script type="module" src="/room.js"></script>
+  <script type="module" src="/room.js?v=81"></script>
 </body>
 </html>

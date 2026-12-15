@@ -7,19 +7,20 @@ const IS_IOS = typeof navigator !== 'undefined' && (
 );
 
 let sharedMeterCtx = null;
+const activeRemoteAudioTracks = new Set();
+
 function getMeterAudioCtx() {
   const Ctx = window.AudioContext || window.webkitAudioContext;
   if (!Ctx) return null;
   if (!sharedMeterCtx || sharedMeterCtx.state === 'closed') {
     try {
-      sharedMeterCtx = new Ctx({ latencyHint: 'interactive' });
-      if (IS_IOS) {
-        sharedMeterCtx.onstatechange = () => {
-          if (sharedMeterCtx && (sharedMeterCtx.state === 'suspended' || sharedMeterCtx.state === 'interrupted')) {
-            sharedMeterCtx.resume().catch(() => {});
-          }
-        };
-      }
+      const ctx = new Ctx({ latencyHint: 'interactive' });
+      sharedMeterCtx = ctx;
+      ctx.onstatechange = () => {
+        if (sharedMeterCtx === ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted')) {
+          ctx.resume().catch(() => {});
+        }
+      };
     } catch { return null; }
   }
   if (sharedMeterCtx.state === 'suspended' || sharedMeterCtx.state === 'interrupted') {
@@ -28,9 +29,50 @@ function getMeterAudioCtx() {
   return sharedMeterCtx;
 }
 
-export function resumeAudioEngine() {
-  if (sharedMeterCtx && sharedMeterCtx.state === 'suspended') {
-    sharedMeterCtx.resume().catch(() => {});
+function rebuildSharedMeterCtx() {
+  const oldCtx = sharedMeterCtx;
+  sharedMeterCtx = null;
+  if (oldCtx && oldCtx.state !== 'closed') {
+    try { oldCtx.onstatechange = null; } catch {}
+    try { oldCtx.close().catch(() => {}); } catch {}
+  }
+  const fresh = getMeterAudioCtx();
+  if (!fresh) return null;
+  for (const t of activeRemoteAudioTracks) {
+    try { t._meter?.dispose(); t._meter = null; } catch {}
+    try { t._rebuildIosPipeline?.(); } catch {}
+  }
+  return fresh;
+}
+
+export function suspendOrCloseMeterCtx() {
+  if (activeRemoteAudioTracks.size > 0) return;
+  const ctx = sharedMeterCtx;
+  if (!ctx) return;
+  sharedMeterCtx = null;
+  try { ctx.onstatechange = null; } catch {}
+  if (ctx.state !== 'closed') {
+    try { ctx.close().catch(() => {}); } catch {}
+  }
+}
+
+export async function resumeAudioEngine() {
+  const ctx = sharedMeterCtx;
+  if (!ctx) return;
+  if (ctx.state === 'closed') {
+    rebuildSharedMeterCtx();
+    return;
+  }
+  if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+    try {
+      await Promise.race([
+        ctx.resume(),
+        new Promise(res => setTimeout(res, 300)),
+      ]);
+    } catch {}
+    if (sharedMeterCtx === ctx && ctx.state !== 'running') {
+      rebuildSharedMeterCtx();
+    }
   }
 }
 
@@ -47,7 +89,7 @@ function createLevelMeter(mediaTrack) {
     const buf = new Uint8Array(analyser.fftSize);
     return {
       read() {
-        if (mediaTrack.readyState === 'ended' || !mediaTrack.enabled) return 0;
+        if (mediaTrack.readyState === 'ended' || !mediaTrack.enabled || mediaTrack.muted) return 0;
         analyser.getByteTimeDomainData(buf);
         let sum = 0;
         for (let i = 0; i < buf.length; i++) {
@@ -75,10 +117,66 @@ class WebRtcAudioTrack {
     this._volume = 100;
     this._sinkId = '';
     this._audioEl = null;
+    this._iosCtx = null;
     this._iosSrc = null;
     this._iosGain = null;
     this._unmuteBound = false;
     this._meter = isLocal ? createLevelMeter(mediaTrack) : null;
+  }
+  _rebuildIosPipeline() {
+    if (!IS_IOS || this._isLocal || !this.isPlaying || !this._track || this._track.readyState === 'ended') return;
+    if (this._iosSrc) { try { this._iosSrc.disconnect(); } catch {} this._iosSrc = null; }
+    if (this._iosGain) { try { this._iosGain.disconnect(); } catch {} this._iosGain = null; }
+    this._iosCtx = null;
+    if (this._meter) { try { this._meter.dispose(); } catch {} this._meter = null; }
+    const ctx = getMeterAudioCtx();
+    if (!ctx) return;
+    try {
+      this._track.enabled = this._volume > 0;
+      const stream = new MediaStream([this._track]);
+      const src = ctx.createMediaStreamSource(stream);
+      const gain = ctx.createGain();
+      gain.gain.value = this._volume / 100;
+      src.connect(gain);
+      gain.connect(ctx.destination);
+      this._iosCtx = ctx;
+      this._iosSrc = src;
+      this._iosGain = gain;
+      if (ctx.state !== 'running') ctx.resume().catch(() => {});
+    } catch {}
+  }
+  recoverPlayback() {
+    if (this._isLocal || !this._track || this._track.readyState === 'ended') return;
+    if (IS_IOS) {
+      try { this._track.enabled = this._volume > 0; } catch {}
+      const ctx = getMeterAudioCtx();
+      if (!this._iosGain || !ctx || this._iosCtx !== ctx || ctx.state !== 'running') {
+        this._rebuildIosPipeline();
+      } else {
+        try { this._iosGain.gain.value = this._volume / 100; } catch {}
+      }
+      this.isPlaying = true;
+      return;
+    }
+    const el = this._audioEl;
+    if (!el) {
+      this.play();
+      return;
+    }
+    if (el.paused || el.ended || this._track.readyState === 'live') {
+      try {
+        el.srcObject = new MediaStream([this._track]);
+        el.volume = Math.min(1, this._volume / 100);
+        el.muted = this._volume <= 0;
+      } catch {}
+      el.play().then(() => {
+        if (this._audioEl === el) this.isPlaying = true;
+      }).catch(err => {
+        if (err?.name === 'NotAllowedError') {
+          window.dispatchEvent(new CustomEvent('tide:autoplay-failed'));
+        }
+      });
+    }
   }
   getMediaStreamTrack() { return this._track; }
   get muted() { return this._track ? !this._track.enabled : true; }
@@ -126,6 +224,7 @@ class WebRtcAudioTrack {
   }
   play() {
     if (this._isLocal) return;
+    activeRemoteAudioTracks.add(this);
     if (IS_IOS) {
       if (this._track) {
         try { this._track.enabled = this._volume > 0; } catch {}
@@ -133,7 +232,9 @@ class WebRtcAudioTrack {
       // On iOS WebKit, attaching a remote WebRTC track to an <audio> element routes it straight to the OS speaker at 100% bypassing GainNode.
       // Play EXCLUSIVELY through Web Audio GainNode on iOS so 0%-100% volume & mute both work cleanly!
       const ctx = getMeterAudioCtx();
-      if (!this._iosGain && ctx) {
+      if ((!this._iosGain || this._iosCtx !== ctx) && ctx) {
+        if (this._iosSrc) { try { this._iosSrc.disconnect(); } catch {} this._iosSrc = null; }
+        if (this._iosGain) { try { this._iosGain.disconnect(); } catch {} this._iosGain = null; }
         try {
           const stream = new MediaStream([this._track]);
           const src = ctx.createMediaStreamSource(stream);
@@ -141,6 +242,7 @@ class WebRtcAudioTrack {
           gain.gain.value = this._volume / 100;
           src.connect(gain);
           gain.connect(ctx.destination);
+          this._iosCtx = ctx;
           this._iosSrc = src;
           this._iosGain = gain;
         } catch {}
@@ -168,9 +270,8 @@ class WebRtcAudioTrack {
       if (!IS_IOS && this._sinkId && typeof el.setSinkId === 'function') {
         el.setSinkId(this._sinkId).catch(() => {});
       }
-      if (!this._unmuteBound && this._track) {
-        this._unmuteBound = true;
-        this._track.addEventListener('unmute', () => {
+      if (!this._onUnmute && this._track) {
+        this._onUnmute = () => {
           const cur = this._audioEl;
           if (!cur) return;
           cur.play().then(() => {
@@ -181,7 +282,8 @@ class WebRtcAudioTrack {
               window.dispatchEvent(new CustomEvent('tide:autoplay-failed'));
             }
           });
-        });
+        };
+        this._track.addEventListener('unmute', this._onUnmute);
       }
     }
     const cur = this._audioEl;
@@ -197,6 +299,10 @@ class WebRtcAudioTrack {
   }
   stop() {
     this.isPlaying = false;
+    activeRemoteAudioTracks.delete(this);
+    this._meter?.dispose();
+    this._meter = null;
+    this._iosCtx = null;
     if (this._iosSrc) {
       try { this._iosSrc.disconnect(); } catch {}
       this._iosSrc = null;
@@ -212,7 +318,10 @@ class WebRtcAudioTrack {
   }
   close() {
     this.stop();
-    this._meter?.dispose();
+    if (this._onUnmute && this._track) {
+      try { this._track.removeEventListener('unmute', this._onUnmute); } catch {}
+      this._onUnmute = null;
+    }
     if (this._isLocal) {
       try { this._track.stop(); } catch {}
     }
@@ -228,9 +337,10 @@ class WebRtcVideoTrack {
     this._videoEl = null;
     this._endedCbs = [];
     this._senders = new Set();
-    mediaTrack.addEventListener('ended', () => {
+    this._onEnded = () => {
       for (const cb of this._endedCbs) { try { cb(); } catch {} }
-    });
+    };
+    mediaTrack.addEventListener('ended', this._onEnded);
   }
   _bindSender(sender) { if (sender) this._senders.add(sender); }
   _unbindSender(sender) { if (sender) this._senders.delete(sender); }
@@ -291,11 +401,11 @@ class WebRtcVideoTrack {
     };
     tryPlay();
     v.addEventListener('loadedmetadata', () => { if (this._videoEl === v && v.paused) tryPlay(); });
-    if (this._track && !this._unmuteBound) {
-      this._unmuteBound = true;
-      this._track.addEventListener('unmute', () => {
+    if (this._track && !this._onUnmute) {
+      this._onUnmute = () => {
         if (this._videoEl && this._videoEl.paused) this._videoEl.play().catch(() => {});
-      });
+      };
+      this._track.addEventListener('unmute', this._onUnmute);
     }
   }
   stop() {
@@ -306,6 +416,16 @@ class WebRtcVideoTrack {
   }
   close() {
     this.stop();
+    if (this._onEnded && this._track) {
+      try { this._track.removeEventListener('ended', this._onEnded); } catch {}
+      this._onEnded = null;
+    }
+    if (this._onUnmute && this._track) {
+      try { this._track.removeEventListener('unmute', this._onUnmute); } catch {}
+      this._onUnmute = null;
+    }
+    this._endedCbs.length = 0;
+    this._senders.clear();
     if (this._isLocal) {
       try { this._track.stop(); } catch {}
     }
@@ -794,6 +914,57 @@ export function createCloudflareSfuClient({ apiFn, sessionToken, sendWs, isScree
       }
       setConn('CONNECTING');
       iceServers = await fetchIceServers(apiFn, sessionToken);
+      let iceServersFetchedAt = Date.now();
+      let disconnectTimer = null;
+      let iceRestartTimer = null;
+      let iceRestartAttempts = 0;
+      const clearRecoveryTimers = () => {
+        if (disconnectTimer) { clearTimeout(disconnectTimer); disconnectTimer = null; }
+        if (iceRestartTimer) { clearTimeout(iceRestartTimer); iceRestartTimer = null; }
+      };
+      client._clearRecoveryTimers = clearRecoveryTimers;
+      const runIceRestart = (forceRefreshIce = false) => {
+        if (!pc || closed || pc.connectionState === 'connected') return;
+        serial(async () => {
+          if (!pc || closed || pc.connectionState === 'connected') return;
+          try {
+            if (forceRefreshIce || (Date.now() - iceServersFetchedAt > 30 * 60 * 1000)) {
+              const freshIce = await fetchIceServers(apiFn, sessionToken);
+              if (!closed && pc && freshIce?.length) {
+                iceServers = freshIce;
+                iceServersFetchedAt = Date.now();
+                try { pc.setConfiguration({ iceServers, bundlePolicy: 'max-bundle' }); } catch {}
+              }
+            }
+            if (!pc || closed || pc.connectionState === 'connected') return;
+            if (typeof pc.restartIce === 'function') pc.restartIce();
+            const iceOffer = await pc.createOffer({ iceRestart: true });
+            await pc.setLocalDescription(iceOffer);
+            const r = await cfCall('renegotiate', {
+              sessionDescription: { type: 'offer', sdp: pc.localDescription.sdp },
+            });
+            if (r?.sessionDescription) {
+              await pc.setRemoteDescription(new RTCSessionDescription(r.sessionDescription));
+              iceRestartAttempts = 0;
+            } else {
+              await rollbackPc();
+              throw new Error('renegotiate missing answer');
+            }
+          } catch {
+            await rollbackPc();
+            if (!closed && pc && pc.connectionState !== 'connected' && iceRestartAttempts < 3) {
+              const delay = 2000 * Math.pow(2, iceRestartAttempts);
+              iceRestartAttempts += 1;
+              clearTimeout(iceRestartTimer);
+              iceRestartTimer = setTimeout(() => {
+                iceRestartTimer = null;
+                runIceRestart(true);
+              }, delay);
+            }
+          }
+        }).catch(() => {});
+      };
+      client._runIceRestart = runIceRestart;
       if (closed) return myUid;
       pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
       pc.ontrack = ev => {
@@ -804,57 +975,68 @@ export function createCloudflareSfuClient({ apiFn, sessionToken, sendWs, isScree
         else midTracks.set(mid, ev.track);
       };
       pc.onconnectionstatechange = () => {
-        if (closed) return;
+        if (closed || !pc) return;
         const st = pc.connectionState;
-        if (st === 'connected') setConn('CONNECTED');
-        else if (st === 'disconnected' || st === 'failed') {
+        if (st === 'connected') {
+          clearRecoveryTimers();
+          iceRestartAttempts = 0;
+          setConn('CONNECTED');
+        } else if (st === 'disconnected') {
           setConn('RECONNECTING');
-          if (st === 'failed' && typeof pc.restartIce === 'function') {
-            serial(async () => {
-              if (!pc || closed || pc.connectionState === 'connected') return;
-              try {
-                pc.restartIce();
-                const iceOffer = await pc.createOffer({ iceRestart: true });
-                await pc.setLocalDescription(iceOffer);
-                const r = await cfCall('renegotiate', {
-                  sessionDescription: { type: 'offer', sdp: pc.localDescription.sdp },
-                });
-                if (r?.sessionDescription) {
-                  await pc.setRemoteDescription(new RTCSessionDescription(r.sessionDescription));
-                } else {
-                  await rollbackPc();
-                }
-              } catch {
-                await rollbackPc();
+          if (!disconnectTimer) {
+            disconnectTimer = setTimeout(() => {
+              disconnectTimer = null;
+              if (!closed && pc && pc.connectionState !== 'connected') {
+                runIceRestart(false);
               }
-            }).catch(() => {});
+            }, 4000);
           }
+        } else if (st === 'failed') {
+          clearRecoveryTimers();
+          setConn('RECONNECTING');
+          runIceRestart(false);
         }
       };
       // Create SFU session and immediately establish ICE/DTLS via a 0-gain keepalive track
       // so even mic-muted viewers have an active connected PeerConnection for pulling tracks.
       const sess = await cfCall('new', null);
-      if (closed) { try { pc?.close(); } catch {} pc = null; return myUid; }
+      if (closed) { clearRecoveryTimers(); try { pc?.close(); } catch {} pc = null; return myUid; }
       sfuSessionId = sess.sessionId;
       const keepTrack = createSilentKeepaliveTrack();
       client._keepTrack = keepTrack;
-      const initTr = pc.addTransceiver(keepTrack, { direction: 'sendonly' });
-      const offer = await pc.createOffer();
-      if (closed) { keepTrack._cleanup?.(); try { pc?.close(); } catch {} pc = null; return myUid; }
-      await pc.setLocalDescription(offer);
-      const initRes = await cfCall('tracksNew', {
-        sessionDescription: { type: 'offer', sdp: pc.localDescription.sdp },
-        tracks: [{ location: 'local', mid: initTr.mid, trackName: `init-${myUid}-${Math.random().toString(36).slice(2, 7)}` }],
-      });
-      if (closed) { keepTrack._cleanup?.(); try { pc?.close(); } catch {} pc = null; return myUid; }
-      if (initRes?.sessionDescription) {
-        await pc.setRemoteDescription(new RTCSessionDescription(initRes.sessionDescription));
+      try {
+        const initTr = pc.addTransceiver(keepTrack, { direction: 'sendonly' });
+        const offer = await pc.createOffer();
+        if (closed) { clearRecoveryTimers(); keepTrack._cleanup?.(); client._keepTrack = null; try { pc?.close(); } catch {} pc = null; return myUid; }
+        await pc.setLocalDescription(offer);
+        const initRes = await cfCall('tracksNew', {
+          sessionDescription: { type: 'offer', sdp: pc.localDescription.sdp },
+          tracks: [{ location: 'local', mid: initTr.mid, trackName: `init-${myUid}-${Math.random().toString(36).slice(2, 7)}` }],
+        });
+        if (closed) { clearRecoveryTimers(); keepTrack._cleanup?.(); client._keepTrack = null; try { pc?.close(); } catch {} pc = null; return myUid; }
+        if (initRes?.sessionDescription) {
+          await pc.setRemoteDescription(new RTCSessionDescription(initRes.sessionDescription));
+        }
+        await waitForPcConnected(pc, 5000);
+        if (closed) { clearRecoveryTimers(); keepTrack._cleanup?.(); client._keepTrack = null; try { pc?.close(); } catch {} pc = null; return myUid; }
+      } catch (err) {
+        clearRecoveryTimers();
+        keepTrack._cleanup?.();
+        client._keepTrack = null;
+        try { pc?.close(); } catch {}
+        pc = null;
+        setConn('DISCONNECTED');
+        throw err;
       }
-      await waitForPcConnected(pc, 5000);
-      if (closed) { keepTrack._cleanup?.(); try { pc?.close(); } catch {} pc = null; return myUid; }
       setConn('CONNECTED');
       sendWs({ type: 'rtc-join', cfSessionId: sfuSessionId, tracks: {} });
       return myUid;
+    },
+    recoverConnection() {
+      if (closed || isScreenClient || !pc) return;
+      if (pc.connectionState !== 'connected') {
+        client._runIceRestart?.(true);
+      }
     },
     async _publishSlots(arr, forScreen = false) {
       return serial(async () => {
@@ -969,6 +1151,20 @@ export function createCloudflareSfuClient({ apiFn, sessionToken, sendWs, isScree
       }
       return client._unpublishWraps(arr);
     },
+    async replaceMicTrack(newWrap) {
+      if (isScreenClient || !pc || closed || !newWrap) return false;
+      const info = localPub.mic;
+      const sender = info?.tr?.sender;
+      const mTrack = newWrap.getMediaStreamTrack?.();
+      if (!sender || !mTrack) return false;
+      try {
+        await sender.replaceTrack(mTrack);
+        info.wrap = newWrap;
+        return true;
+      } catch {
+        return false;
+      }
+    },
     async subscribe(user, kind) {
       return serial(async () => {
         if (!pc || closed) return;
@@ -1057,6 +1253,7 @@ export function createCloudflareSfuClient({ apiFn, sessionToken, sendWs, isScree
     },
     async leave() {
       closed = true;
+      client._clearRecoveryTimers?.();
       if (isScreenClient && client._mainClient) {
         await client._mainClient._closeScreenSlots();
         setConn('DISCONNECTED');
@@ -1106,8 +1303,50 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
   const em = new SimpleEmitter();
   let myUid = 0;
   let iceServers = [];
+  let iceServersFetchedAt = 0;
   let closed = false;
   let connectionState = 'DISCONNECTED';
+
+  function addRetiredTrackId(entry, id) {
+    if (!entry || !id) return;
+    entry.retiredTrackIds.add(id);
+    if (entry.retiredTrackIds.size > 64) {
+      const oldest = entry.retiredTrackIds.values().next().value;
+      if (oldest) entry.retiredTrackIds.delete(oldest);
+    }
+  }
+
+  function updateAggregateConnState() {
+    if (closed || isScreenClient || !ready) return;
+    if (pcs.size === 0) {
+      setConn('CONNECTED');
+      return;
+    }
+    let anyFailedOrDisc = false;
+    for (const entry of pcs.values()) {
+      const st = entry.pc?.connectionState;
+      const ist = entry.pc?.iceConnectionState;
+      if (st === 'failed' || st === 'disconnected' || ist === 'failed' || ist === 'disconnected') {
+        anyFailedOrDisc = true;
+        break;
+      }
+    }
+    setConn(anyFailedOrDisc ? 'RECONNECTING' : 'CONNECTED');
+  }
+
+  async function refreshIceServersIfStale(force = false) {
+    if (!force && iceServersFetchedAt && (Date.now() - iceServersFetchedAt < 30 * 60 * 1000)) return;
+    try {
+      const fresh = await fetchIceServers(apiFn, sessionToken);
+      if (!closed && fresh?.length) {
+        iceServers = fresh;
+        iceServersFetchedAt = Date.now();
+        for (const entry of pcs.values()) {
+          try { entry.pc.setConfiguration({ iceServers }); } catch {}
+        }
+      }
+    } catch {}
+  }
 
   const localPub = {};
   const pcs = new Map();
@@ -1143,20 +1382,25 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
     return mids;
   }
 
-  function negotiatePeer(remoteUid, entry) {
+  function negotiatePeer(remoteUid, entry, opts = null) {
     if (closed) return;
+    const iceRestart = Boolean(opts?.iceRestart);
     entry.sigQueue = entry.sigQueue.then(async () => {
       if (closed) return;
       if (entry.makingOffer || entry.pc.signalingState !== 'stable') {
         entry.needsNegotiation = true;
+        if (iceRestart) entry.needsIceRestart = true;
         return;
       }
       try {
         entry.makingOffer = true;
         entry.needsNegotiation = false;
-        const offer = await entry.pc.createOffer();
+        const doRestart = iceRestart || Boolean(entry.needsIceRestart);
+        entry.needsIceRestart = false;
+        const offer = await entry.pc.createOffer(doRestart ? { iceRestart: true } : undefined);
         if (closed || entry.pc.signalingState !== 'stable') {
           entry.needsNegotiation = true;
+          if (doRestart) entry.needsIceRestart = true;
           return;
         }
         const offerSdp = offer.sdp ? preferStereoOpus(offer.sdp) : offer.sdp;
@@ -1169,7 +1413,9 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
       } catch {} finally {
         entry.makingOffer = false;
         if (!closed && entry.needsNegotiation && entry.pc.signalingState === 'stable') {
-          negotiatePeer(remoteUid, entry);
+          const againRestart = Boolean(entry.needsIceRestart);
+          entry.needsIceRestart = false;
+          negotiatePeer(remoteUid, entry, againRestart ? { iceRestart: true } : null);
         }
       }
     });
@@ -1201,30 +1447,35 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
       negotiatePeer(remoteUid, entry);
     };
 
-    const triggerIceRestart = () => {
+    const triggerIceRestart = async (forceRefresh = false) => {
       if (closed || pcs.get(remoteUid) !== entry) return;
       if (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') return;
+      await refreshIceServersIfStale(forceRefresh);
+      if (closed || pcs.get(remoteUid) !== entry) return;
       if (typeof pc.restartIce === 'function') {
         try { pc.restartIce(); } catch {}
-        negotiatePeer(remoteUid, entry);
       }
+      negotiatePeer(remoteUid, entry, { iceRestart: true });
     };
+    entry.triggerIceRestart = triggerIceRestart;
     pc.onconnectionstatechange = () => {
       if (closed || pcs.get(remoteUid) !== entry) return;
       clearTimeout(entry.iceTimer);
+      updateAggregateConnState();
       if (pc.connectionState === 'failed') {
-        triggerIceRestart();
+        triggerIceRestart(false);
       } else if (pc.connectionState === 'disconnected') {
-        entry.iceTimer = setTimeout(triggerIceRestart, 4000);
+        entry.iceTimer = setTimeout(() => triggerIceRestart(false), 4000);
       }
     };
     pc.oniceconnectionstatechange = () => {
       if (closed || pcs.get(remoteUid) !== entry) return;
       clearTimeout(entry.iceTimer);
+      updateAggregateConnState();
       if (pc.iceConnectionState === 'failed') {
-        triggerIceRestart();
+        triggerIceRestart(false);
       } else if (pc.iceConnectionState === 'disconnected') {
-        entry.iceTimer = setTimeout(triggerIceRestart, 4000);
+        entry.iceTimer = setTimeout(() => triggerIceRestart(false), 4000);
       }
     };
 
@@ -1389,6 +1640,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
           } catch (sdpErr) {
             // Peer recreated its RTCPeerConnection after a WS reconnect; recreate ours cleanly and retry.
             if (desc.type === 'offer' && pcs.get(fromUid) === entry) {
+              clearTimeout(entry.iceTimer);
               try { entry.pc.close(); } catch {}
               pcs.delete(fromUid);
               peerSamplers.delete(fromUid);
@@ -1473,7 +1725,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
       if (vu.hasAudio && !p.tracks?.mic?.trackId) {
         const oldMicId = vu.audioTrack?.getMediaStreamTrack?.()?.id;
         if (oldMicId) {
-          entry.retiredTrackIds.add(oldMicId);
+          addRetiredTrackId(entry, oldMicId);
           incomingTracks.get(uid)?.delete(oldMicId);
         }
         vu.hasAudio = false;
@@ -1507,7 +1759,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
         if (su.hasVideo && !nowHasSV) {
           const oldId = su.videoTrack?.getMediaStreamTrack?.()?.id;
           if (oldId) {
-            entry.retiredTrackIds.add(oldId);
+            addRetiredTrackId(entry, oldId);
             incomingTracks.get(uid)?.delete(oldId);
           }
           su.hasVideo = false;
@@ -1519,7 +1771,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
         if (su.hasAudio && !nowHasSA) {
           const oldId = su.audioTrack?.getMediaStreamTrack?.()?.id;
           if (oldId) {
-            entry.retiredTrackIds.add(oldId);
+            addRetiredTrackId(entry, oldId);
             incomingTracks.get(uid)?.delete(oldId);
           }
           su.hasAudio = false;
@@ -1540,8 +1792,8 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
           const entry = pcs.get(base);
           const vId = u.videoTrack?.getMediaStreamTrack?.()?.id;
           const aId = u.audioTrack?.getMediaStreamTrack?.()?.id;
-          if (vId) { entry?.retiredTrackIds?.add(vId); incomingTracks.get(base)?.delete(vId); }
-          if (aId) { entry?.retiredTrackIds?.add(aId); incomingTracks.get(base)?.delete(aId); }
+          if (vId) { addRetiredTrackId(entry, vId); incomingTracks.get(base)?.delete(vId); }
+          if (aId) { addRetiredTrackId(entry, aId); incomingTracks.get(base)?.delete(aId); }
           entry?.slotTracks?.delete('screenVideo');
           entry?.slotTracks?.delete('screenAudio');
         }
@@ -1592,6 +1844,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
       myUid = Number(uid);
       setConn('CONNECTING');
       iceServers = await fetchIceServers(apiFn, sessionToken);
+      iceServersFetchedAt = Date.now();
       if (closed) return myUid;
       ready = true;
       setConn('CONNECTED');
@@ -1602,6 +1855,16 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
         sendWs({ type: 'rtc-join', cfSessionId: '', tracks: {} });
       }
       return myUid;
+    },
+    recoverConnection() {
+      if (closed || isScreenClient || !ready) return;
+      for (const entry of pcs.values()) {
+        const st = entry.pc?.connectionState;
+        const ist = entry.pc?.iceConnectionState;
+        if (st !== 'connected' && ist !== 'connected' && ist !== 'completed') {
+          entry.triggerIceRestart?.(true);
+        }
+      }
     },
     _publishSlot(slot, wrap) {
       const mTrack = wrap.getMediaStreamTrack();
@@ -1649,6 +1912,30 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
         host._unpublishSlot(slot);
       }
     },
+    async replaceMicTrack(newWrap) {
+      if (isScreenClient || closed || !newWrap) return false;
+      const mTrack = newWrap.getMediaStreamTrack?.();
+      if (!mTrack) return false;
+      localPub.mic = { wrap: newWrap, trackId: mTrack.id };
+      let replacedAny = false;
+      for (const entry of pcs.values()) {
+        if (!entry.pc || entry.pc.signalingState === 'closed') continue;
+        const sender = entry.senders.get('mic');
+        if (sender) {
+          try {
+            await sender.replaceTrack(mTrack);
+            replacedAny = true;
+          } catch {}
+        } else {
+          try {
+            const added = entry.pc.addTrack(mTrack, new MediaStream([mTrack]));
+            entry.senders.set('mic', added);
+            replacedAny = true;
+          } catch {}
+        }
+      }
+      return replacedAny || pcs.size === 0;
+    },
     async subscribe(user, kind) {
       const uid = Number(user.uid);
       const base = uid - (uid % 2);
@@ -1673,7 +1960,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
         const entry = pcs.get(base);
         entry?.slotTracks?.delete(slot);
         if (oldTrackId) {
-          entry?.retiredTrackIds?.add(oldTrackId);
+          addRetiredTrackId(entry, oldTrackId);
           incomingTracks.get(base)?.delete(oldTrackId);
         }
         sendWs({ type: 'rtc-signal', toUid: base, signal: { type: 'unsub', kind } });
@@ -1681,6 +1968,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
     },
     async leave() {
       closed = true;
+      client._clearRecoveryTimers?.();
       if (isScreenClient && client._mainClient) {
         client._mainClient._unpublishSlot('screenVideo');
         client._mainClient._unpublishSlot('screenAudio');

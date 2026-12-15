@@ -38,6 +38,12 @@ const RANDOM_AVATAR_PRESETS = [
   'preset:mint',
   'preset:peach',
   'preset:red',
+  'preset:indigo',
+  'preset:sage',
+  'preset:berry',
+  'preset:lemon',
+  'preset:coral',
+  'preset:silver',
 ];
 
 function sanitizeAvatar(value) {
@@ -58,6 +64,17 @@ function sanitizeClientId(value) {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
   return CLIENT_ID_RE.test(trimmed) ? trimmed : '';
+}
+
+function sanitizeReply(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const clean = (v, max) => String(v || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+  const id = clean(raw.id, 64);
+  const nickname = clean(raw.nickname, 32);
+  const text = clean(raw.text, 160);
+  const fileName = clean(raw.fileName, 64);
+  if (!nickname && !text && !fileName) return null;
+  return { id, nickname, text, ...(fileName ? { fileName } : {}) };
 }
 
 function corsHeaders() {
@@ -144,9 +161,24 @@ export class RoomHub extends DurableObject {
     this.ensureColumn('sessions', 'cf_session_id', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('sessions', 'draw_disabled', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('sessions', 'client_id', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('sessions', 'server_muted', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('sessions', 'server_deafened', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('messages', 'reply_json', "TEXT NOT NULL DEFAULT ''");
+    this.sql.exec(`
+      CREATE INDEX IF NOT EXISTS idx_messages_room_created ON messages(room_code, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_sessions_room_member ON sessions(room_code, member);
+      CREATE INDEX IF NOT EXISTS idx_sessions_channel ON sessions(channel);
+      CREATE INDEX IF NOT EXISTS idx_sessions_seen ON sessions(seen);
+      CREATE INDEX IF NOT EXISTS idx_sessions_room_client ON sessions(room_code, client_id);
+      CREATE INDEX IF NOT EXISTS idx_sessions_room_cfsid ON sessions(room_code, cf_session_id);
+      CREATE INDEX IF NOT EXISTS idx_files_room ON files(room_code);
+      CREATE INDEX IF NOT EXISTS idx_rooms_seen ON rooms(seen);
+    `);
     this.chatRate = new Map();
     this.drawRate = new Map();
     this.pinFails = new Map();
+    this.lastCleanupAt = 0;
+    this.alarmScheduled = false;
   }
 
   allowRate(map, key, limit, windowMs, now) {
@@ -200,10 +232,13 @@ export class RoomHub extends DurableObject {
     const nextHost = Number(nextRow?.nextHost || 0);
     if (!nextHost) return;
     this.sql.exec('UPDATE rooms SET host_member = ? WHERE code = ?', nextHost, roomCode);
+    this.sql.exec('UPDATE sessions SET server_muted = 0, server_deafened = 0 WHERE room_code = ? AND member = ?', roomCode, nextHost);
     const payload = JSON.stringify({ type: 'host-changed', hostMember: nextHost });
+    const modPayload = JSON.stringify({ type: 'member-moderated', uid: nextHost * 2, serverMuted: false, serverDeafened: false });
     for (const sock of this.ctx.getWebSockets(roomCode)) {
       if (sock.readyState !== 1) continue;
       try { sock.send(payload); } catch {}
+      try { sock.send(modPayload); } catch {}
     }
   }
 
@@ -214,26 +249,6 @@ export class RoomHub extends DurableObject {
 
   setConfig(key, value) {
     this.sql.exec('INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)', key, value);
-  }
-
-  setupStatus() {
-    return {
-      cfSfu: Boolean(this.resolveCfSfu()),
-      cfTurn: Boolean(this.resolveCfTurn()),
-      agora: Boolean(this.resolveKeys()),
-    };
-  }
-
-  resolveCfSfu() {
-    const id = this.getConfig('cf_sfu_id') || this.env.CF_SFU_APP_ID || '';
-    const secret = this.getConfig('cf_sfu_secret') || this.env.CF_SFU_APP_SECRET || '';
-    return id && secret ? { id, secret } : null;
-  }
-
-  resolveCfTurn() {
-    const id = this.getConfig('cf_turn_id') || this.env.CF_TURN_KEY_ID || '';
-    const secret = this.getConfig('cf_turn_secret') || this.env.CF_TURN_KEY_SECRET || '';
-    return id && secret ? { id, secret } : null;
   }
 
   resolveKeys() {
@@ -247,10 +262,7 @@ export class RoomHub extends DurableObject {
   }
 
   deleteRoomData(roomCode) {
-    const fileRows = this.sql.exec('SELECT id FROM files WHERE room_code = ?', roomCode).toArray();
-    for (const f of fileRows) {
-      this.sql.exec('DELETE FROM file_chunks WHERE file_id = ?', f.id);
-    }
+    this.sql.exec('DELETE FROM file_chunks WHERE file_id IN (SELECT id FROM files WHERE room_code = ?)', roomCode);
     this.sql.exec('DELETE FROM files WHERE room_code = ?', roomCode);
     this.sql.exec('DELETE FROM messages WHERE room_code = ?', roomCode);
     this.sql.exec('DELETE FROM sessions WHERE room_code = ?', roomCode);
@@ -389,7 +401,7 @@ export class RoomHub extends DurableObject {
   }
 
   activeProfiles(channel) {
-    const rows = this.sql.exec('SELECT id, room_code, member, nickname, avatar, avatar_bg, seen FROM sessions WHERE channel = ?', channel).toArray();
+    const rows = this.sql.exec('SELECT id, room_code, member, nickname, avatar, avatar_bg, server_muted, server_deafened, seen FROM sessions WHERE channel = ?', channel).toArray();
     if (!rows.length) return {};
     const now = Date.now();
     const online = this.onlineSessionTokensForRoom(rows[0].room_code);
@@ -400,20 +412,23 @@ export class RoomHub extends DurableObject {
           name: r.nickname,
           avatar: r.avatar || '',
           bg: r.avatar_bg || '',
+          serverMuted: Boolean(r.server_muted),
+          serverDeafened: Boolean(r.server_deafened),
         };
       }
     }
     return map;
   }
 
-  buildTicket(keys, channel, member, screen) {
-    const uid = member * 2 + Number(screen);
+  buildTicket(keys, channel, member, screen, watchOnly = false) {
+    const uid = watchOnly ? (100000000 + member * 2) : (member * 2 + Number(screen));
+    const role = watchOnly ? tokens.RtcRole.SUBSCRIBER : tokens.RtcRole.PUBLISHER;
     const token = tokens.RtcTokenBuilder.buildTokenWithUid(
       keys.id,
       keys.cert,
       channel,
       uid,
-      tokens.RtcRole.PUBLISHER,
+      role,
       LIFETIME,
       LIFETIME
     );
@@ -431,37 +446,53 @@ export class RoomHub extends DurableObject {
 
   recentMessages(roomCode) {
     const rows = this.sql.exec(
-      `SELECT id, uid, nickname, text, file_id, file_name, file_type, file_size, created_at
+      `SELECT id, uid, nickname, text, file_id, file_name, file_type, file_size, reply_json, created_at
        FROM messages WHERE room_code = ? ORDER BY created_at DESC LIMIT ?`,
       roomCode,
       MAX_MESSAGES_PER_ROOM
     ).toArray().reverse();
-    return rows.map(r => ({
-      id: r.id,
-      uid: r.uid,
-      nickname: r.nickname,
-      text: r.text,
-      file: r.file_id ? { id: r.file_id, name: r.file_name, type: r.file_type, size: r.file_size } : null,
-      createdAt: r.created_at,
-    }));
+    return rows.map(r => {
+      let reply = null;
+      if (r.reply_json) {
+        try { reply = sanitizeReply(JSON.parse(r.reply_json)); } catch {}
+      }
+      return {
+        id: r.id,
+        uid: r.uid,
+        nickname: r.nickname,
+        text: r.text,
+        file: r.file_id ? { id: r.file_id, name: r.file_name, type: r.file_type, size: r.file_size } : null,
+        ...(reply ? { reply } : {}),
+        createdAt: r.created_at,
+      };
+    });
   }
 
   async alarm() {
+    this.alarmScheduled = false;
     const now = Date.now();
+    this.lastCleanupAt = now;
     this.cleanup(now);
     const hasRooms = this.sql.exec('SELECT 1 FROM rooms LIMIT 1').toArray().length > 0;
     if (hasRooms) {
-      try { await this.ctx.storage.setAlarm(now + 10 * 60 * 1000); } catch {}
+      try {
+        await this.ctx.storage.setAlarm(now + 60 * 1000);
+        this.alarmScheduled = true;
+      } catch {}
     }
   }
 
   scheduleCleanupAlarm(now) {
+    if (this.alarmScheduled) return;
+    this.alarmScheduled = true;
     try {
       const p = this.ctx.storage.getAlarm().then(cur => {
-        if (!cur) return this.ctx.storage.setAlarm(now + 10 * 60 * 1000);
-      }).catch(() => {});
+        if (!cur) return this.ctx.storage.setAlarm(now + 60 * 1000);
+      }).catch(() => { this.alarmScheduled = false; });
       this.ctx.waitUntil?.(p);
-    } catch {}
+    } catch {
+      this.alarmScheduled = false;
+    }
   }
 
   sanitizeRtcTracks(raw, forcedSessionId = '') {
@@ -534,9 +565,8 @@ export class RoomHub extends DurableObject {
   }
 
   closeCfSfuSessionAsync(cfSid) {
-    const sfu = this.resolveCfSfu();
-    const appId = sfu?.id || '';
-    const appSecret = sfu?.secret || '';
+    const appId = this.env.CF_SFU_APP_ID || '';
+    const appSecret = this.env.CF_SFU_APP_SECRET || '';
     const cleanSid = String(cfSid || '').replace(/[^a-zA-Z0-9_-]/g, '');
     if (!appId || !appSecret || !cleanSid) return;
     const job = (async () => {
@@ -564,13 +594,14 @@ export class RoomHub extends DurableObject {
     try { this.ctx.waitUntil(job); } catch {}
   }
 
-  appendMessage(session, text, file = null) {
+  appendMessage(session, text, file = null, reply = null) {
     const now = Date.now();
     const id = randomBytes(12).toString('base64url');
     const uid = session.member * 2;
+    const cleanReply = sanitizeReply(reply);
     this.sql.exec(
-      `INSERT INTO messages (id, room_code, uid, nickname, text, file_id, file_name, file_type, file_size, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO messages (id, room_code, uid, nickname, text, file_id, file_name, file_type, file_size, reply_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       session.room_code,
       uid,
@@ -580,15 +611,16 @@ export class RoomHub extends DurableObject {
       file ? file.name : null,
       file ? file.type : null,
       file ? file.size : null,
+      cleanReply ? JSON.stringify(cleanReply) : '',
       now
     );
     this.sql.exec(
-      `DELETE FROM messages WHERE room_code = ? AND id NOT IN (
-        SELECT id FROM messages WHERE room_code = ? ORDER BY created_at DESC LIMIT ?
-      )`,
+      `DELETE FROM messages WHERE room_code = ? AND created_at < COALESCE((
+        SELECT created_at FROM messages WHERE room_code = ? ORDER BY created_at DESC LIMIT 1 OFFSET ?
+      ), -1)`,
       session.room_code,
       session.room_code,
-      MAX_MESSAGES_PER_ROOM
+      MAX_MESSAGES_PER_ROOM - 1
     );
     const msg = {
       id,
@@ -596,6 +628,7 @@ export class RoomHub extends DurableObject {
       nickname: session.nickname,
       text,
       file,
+      ...(cleanReply ? { reply: cleanReply } : {}),
       createdAt: now,
     };
     const payload = JSON.stringify({ type: 'message', message: msg });
@@ -709,9 +742,14 @@ export class RoomHub extends DurableObject {
     }
     let data;
     try { data = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch { return; }
-    // Refresh WS heartbeat timestamp on ANY valid incoming message so active users are never pruned.
+    // Refresh WS heartbeat timestamp (throttled to 10s so 60Hz rc-input/stage-draw never thrash Hibernation storage).
+    const prevHb = Number(meta.hb || 0);
+    const needHbPersist = now - prevHb >= 10000;
     meta.hb = now;
-    try { ws.serializeAttachment(meta); } catch {}
+    const isSelfSerializing = data?.type === 'watching' || data?.type === 'rtc-join' || data?.type === 'rtc-tracks' || data?.type === 'rc-ready';
+    if (needHbPersist && !isSelfSerializing) {
+      try { ws.serializeAttachment(meta); } catch {}
+    }
     if (data?.type === 'ping') {
       try { ws.send('{"type":"pong"}'); } catch {}
       return;
@@ -911,17 +949,23 @@ export class RoomHub extends DurableObject {
       const fromUid = session.member * 2;
       const sockets = this.ctx.getWebSockets(session.room_code);
       if (fromUid !== targetUid) {
-        const targetMember = Math.floor(targetUid / 2);
-        const dbDisabled = this.sql.exec(
-          'SELECT 1 FROM sessions WHERE room_code = ? AND member = ? AND draw_disabled = 1 LIMIT 1',
-          session.room_code,
-          targetMember
-        ).toArray().length > 0;
-        if (dbDisabled) return;
+        let sawTargetSocket = false;
         for (const sock of sockets) {
           if (sock.readyState !== 1) continue;
           const sm = sock.deserializeAttachment();
-          if (sm?.uid === targetUid && sm?.drawDisabled) return;
+          if (sm?.uid === targetUid) {
+            sawTargetSocket = true;
+            if (sm.drawDisabled) return;
+          }
+        }
+        if (!sawTargetSocket) {
+          const targetMember = Math.floor(targetUid / 2);
+          const dbDisabled = this.sql.exec(
+            'SELECT 1 FROM sessions WHERE room_code = ? AND member = ? AND draw_disabled = 1 LIMIT 1',
+            session.room_code,
+            targetMember
+          ).toArray().length > 0;
+          if (dbDisabled) return;
         }
       }
       const pts = Array.isArray(data.points) ? data.points.slice(0, 64) : [];
@@ -956,7 +1000,7 @@ export class RoomHub extends DurableObject {
       if (!this.allowRate(this.chatRate, session.id, 8, 5000, now)) return;
       const text = typeof data.text === 'string' ? data.text.trim().slice(0, 2000) : '';
       if (!text) return;
-      this.appendMessage(session, text, null);
+      this.appendMessage(session, text, null, data.reply);
     }
   }
 
@@ -1000,7 +1044,10 @@ export class RoomHub extends DurableObject {
     const url = new URL(request.url);
     const p = url.pathname;
     const now = Date.now();
-    this.cleanup(now);
+    if (now - this.lastCleanupAt >= 15000) {
+      this.lastCleanupAt = now;
+      this.cleanup(now);
+    }
     this.scheduleCleanupAlarm(now);
 
     // WebSocket chat endpoint
@@ -1173,10 +1220,6 @@ export class RoomHub extends DurableObject {
       return jsonResponse({ ok: true, message: msg });
     }
 
-    if (p === '/api/setup' && request.method === 'GET') {
-      return jsonResponse(this.setupStatus());
-    }
-
     if (request.method !== 'POST') {
       return jsonResponse({ error: '没有这个页面', code: 'NOT_FOUND' }, 404);
     }
@@ -1197,66 +1240,31 @@ export class RoomHub extends DurableObject {
 
     const hostPin = String(this.env.HOST_PIN || '').trim();
 
-    if (p === '/api/setup') {
-      if (data.clearCfSfu) {
-        this.setConfig('cf_sfu_id', '');
-        this.setConfig('cf_sfu_secret', '');
-      } else if (data.cfSfuAppId || data.cfSfuAppSecret) {
-        const sid = String(data.cfSfuAppId || '').trim();
-        const ssec = String(data.cfSfuAppSecret || '').trim();
-        if (!sid || !ssec) return jsonResponse({ error: '请同时填写 Cloudflare SFU App ID 与 Secret', code: 'BAD_JSON' }, 400);
-        this.setConfig('cf_sfu_id', sid);
-        this.setConfig('cf_sfu_secret', ssec);
-      }
-      if (data.clearCfTurn) {
-        this.setConfig('cf_turn_id', '');
-        this.setConfig('cf_turn_secret', '');
-      } else if (data.cfTurnKeyId || data.cfTurnKeySecret) {
-        const tid = String(data.cfTurnKeyId || '').trim();
-        const tsec = String(data.cfTurnKeySecret || '').trim();
-        if (!tid || !tsec) return jsonResponse({ error: '请同时填写 Cloudflare TURN Key ID 与 API Token', code: 'BAD_JSON' }, 400);
-        this.setConfig('cf_turn_id', tid);
-        this.setConfig('cf_turn_secret', tsec);
-      }
-      if (data.clearAgora) {
-        this.setConfig('agora_id', '');
-        this.setConfig('agora_cert', '');
-      } else if (data.agoraAppId || data.agoraAppCert) {
-        const aid = String(data.agoraAppId || '').trim();
-        const acert = String(data.agoraAppCert || '').trim();
-        if (!validKeys(aid, acert)) {
-          return jsonResponse({ error: 'Agora App ID 和 App Certificate 各需 32 位十六进制字符', code: 'INVALID_KEYS' }, 400);
-        }
-        this.setConfig('agora_id', aid);
-        this.setConfig('agora_cert', acert);
-      }
-      return jsonResponse({ ok: true, ...this.setupStatus() });
-    }
-
     if (p === '/api/create') {
-      if (hostPin) {
-        const clientIp = request.headers.get('cf-connecting-ip') || 'unknown';
-        if (this.pinFails.size > 512) {
-          for (const [k, ent] of this.pinFails) {
-            if (!ent || (ent.until <= now && now - (ent.last || 0) > 60000)) this.pinFails.delete(k);
-          }
-        }
-        const failEntry = this.pinFails.get(clientIp);
-        if (failEntry && failEntry.until > now) {
-          return jsonResponse({ error: '密码尝试次数过多，请稍后再试', code: 'RATE_LIMITED' }, 429);
-        }
-        if (String(data.pin || '').trim() !== hostPin) {
-          const prev = failEntry && failEntry.until <= now && failEntry.until > 0 ? 0 : (failEntry?.count || 0);
-          const nextCount = prev + 1;
-          this.pinFails.set(clientIp, {
-            count: nextCount >= 5 ? 0 : nextCount,
-            until: nextCount >= 5 ? now + 60000 : 0,
-            last: now,
-          });
-          return jsonResponse({ error: '建房密码错误', code: 'INVALID_PIN' }, 403);
-        }
-        this.pinFails.delete(clientIp);
+      if (!hostPin) {
+        return jsonResponse({ error: '服务端尚未配置建房密码', code: 'NOT_CONFIGURED' }, 503);
       }
+      const clientIp = request.headers.get('cf-connecting-ip') || 'unknown';
+      if (this.pinFails.size > 512) {
+        for (const [k, ent] of this.pinFails) {
+          if (!ent || (ent.until <= now && now - (ent.last || 0) > 60000)) this.pinFails.delete(k);
+        }
+      }
+      const failEntry = this.pinFails.get(clientIp);
+      if (failEntry && failEntry.until > now) {
+        return jsonResponse({ error: '密码尝试次数过多，请稍后再试', code: 'RATE_LIMITED' }, 429);
+      }
+      if (String(data.pin || '').trim() !== hostPin) {
+        const prev = failEntry && failEntry.until <= now && failEntry.until > 0 ? 0 : (failEntry?.count || 0);
+        const nextCount = prev + 1;
+        this.pinFails.set(clientIp, {
+          count: nextCount >= 5 ? 0 : nextCount,
+          until: nextCount >= 5 ? now + 60000 : 0,
+          last: now,
+        });
+        return jsonResponse({ error: '建房密码错误', code: 'INVALID_PIN' }, 403);
+      }
+      this.pinFails.delete(clientIp);
       const engine = ['cf', 'p2p', 'agora'].includes(data.engine) ? data.engine : 'cf';
       let keys = this.resolveKeys();
       if (engine === 'agora') {
@@ -1350,9 +1358,11 @@ export class RoomHub extends DurableObject {
       const replacedUids = [];
 
       // Same-device seamless takeover: only match valid non-empty clientId (>= 8 chars).
+      let carriedServerMuted = 0;
+      let carriedServerDeafened = 0;
       if (clientId) {
         const oldSessions = this.sql.exec(
-          'SELECT id, member, cf_session_id FROM sessions WHERE room_code = ? AND client_id = ?',
+          'SELECT id, member, cf_session_id, server_muted, server_deafened FROM sessions WHERE room_code = ? AND client_id = ?',
           rm.code,
           clientId
         ).toArray();
@@ -1360,6 +1370,9 @@ export class RoomHub extends DurableObject {
           if (oldSessions.some(s => Number(s.member) === effectiveHostMember)) {
             effectiveHostMember = member;
             hostTransferredToSelf = true;
+          } else {
+            carriedServerMuted = oldSessions.some(s => Number(s.server_muted)) ? 1 : 0;
+            carriedServerDeafened = oldSessions.some(s => Number(s.server_deafened)) ? 1 : 0;
           }
           this.sql.exec('DELETE FROM sessions WHERE room_code = ? AND client_id = ?', rm.code, clientId);
           for (const old of oldSessions) {
@@ -1400,7 +1413,7 @@ export class RoomHub extends DurableObject {
       }
       const sessionId = randomBytes(24).toString('base64url');
       this.sql.exec(
-        'INSERT INTO sessions (id, room_code, channel, member, nickname, avatar, avatar_bg, seen, client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO sessions (id, room_code, channel, member, nickname, avatar, avatar_bg, seen, client_id, server_muted, server_deafened) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         sessionId,
         rm.code,
         rm.channel,
@@ -1409,7 +1422,9 @@ export class RoomHub extends DurableObject {
         avatar,
         avatarBg,
         now,
-        clientId
+        clientId,
+        carriedServerMuted,
+        carriedServerDeafened
       );
       if (replacedUids.length) {
         this.broadcastWatchers(rm.code);
@@ -1436,6 +1451,8 @@ export class RoomHub extends DurableObject {
         avatarBg,
         engine,
         locked: Boolean(rm.locked),
+        serverMuted: Boolean(carriedServerMuted),
+        serverDeafened: Boolean(carriedServerDeafened),
         roomCode: rm.code,
         members: this.activeMembers(rm.channel),
         profiles: this.activeProfiles(rm.channel),
@@ -1443,7 +1460,7 @@ export class RoomHub extends DurableObject {
       });
     }
 
-    if (['/api/ticket', '/api/members', '/api/sample', '/api/leave', '/api/close', '/api/engine', '/api/lock', '/api/kick', '/api/chat/send', '/api/chat/history', '/api/rtc/ice', '/api/rtc/cf'].includes(p)) {
+    if (['/api/ticket', '/api/members', '/api/sample', '/api/leave', '/api/close', '/api/engine', '/api/lock', '/api/kick', '/api/moderate', '/api/chat/send', '/api/chat/history', '/api/rtc/ice', '/api/rtc/cf'].includes(p)) {
       const token = request.headers.get('authorization')?.replace(/^Bearer /, '') || '';
       const session = this.getValidSession(token, now);
       if (!session) {
@@ -1468,9 +1485,8 @@ export class RoomHub extends DurableObject {
       }
 
       if (p === '/api/rtc/ice') {
-        const turn = this.resolveCfTurn();
-        const turnId = turn?.id || '';
-        const turnSecret = turn?.secret || '';
+        const turnId = this.env.CF_TURN_KEY_ID || '';
+        const turnSecret = this.env.CF_TURN_KEY_SECRET || '';
         const fallback = { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] };
         if (!turnId || !turnSecret) return jsonResponse(fallback);
         try {
@@ -1493,9 +1509,8 @@ export class RoomHub extends DurableObject {
       }
 
       if (p === '/api/rtc/cf') {
-        const sfu = this.resolveCfSfu();
-        const appId = sfu?.id || '';
-        const appSecret = sfu?.secret || '';
+        const appId = this.env.CF_SFU_APP_ID || '';
+        const appSecret = this.env.CF_SFU_APP_SECRET || '';
         if (!appId || !appSecret) {
           return jsonResponse({ error: 'Cloudflare SFU 未配置', code: 'NOT_CONFIGURED' }, 503);
         }
@@ -1577,7 +1592,7 @@ export class RoomHub extends DurableObject {
       if (p === '/api/ticket') {
         const keys = this.resolveKeys();
         if (!keys) return jsonResponse({ error: '服务端尚未配置声网凭据', code: 'NOT_CONFIGURED' }, 503);
-        return jsonResponse(this.buildTicket(keys, session.channel, session.member, data.screen === true));
+        return jsonResponse(this.buildTicket(keys, session.channel, session.member, data.screen === true, data.watchOnly === true));
       }
       if (p === '/api/lock') {
         if (!this.isRoomHost(session)) {
@@ -1629,6 +1644,53 @@ export class RoomHub extends DurableObject {
         this.broadcastRcPeerLeft(session.room_code, targetUid);
         return jsonResponse({ ok: true, member: targetMember });
       }
+      if (p === '/api/moderate') {
+        if (!this.isRoomHost(session)) {
+          return jsonResponse({ error: '仅房主可管理成员麦克风与收听权限', code: 'FORBIDDEN' }, 403);
+        }
+        const rawUid = Number(data.uid);
+        const targetMember = Number.isFinite(data.member)
+          ? Number(data.member)
+          : (Number.isFinite(rawUid) && rawUid > 0 ? Math.floor(rawUid / 2) : 0);
+        const currentHost = this.getRoomHostMember(session.room_code);
+        if (!targetMember || targetMember === currentHost || targetMember === session.member) {
+          return jsonResponse({ error: '无法对该成员执行此操作', code: 'BAD_JSON' }, 400);
+        }
+        const row = this.sql.exec(
+          'SELECT server_muted, server_deafened FROM sessions WHERE room_code = ? AND member = ? LIMIT 1',
+          session.room_code,
+          targetMember
+        ).toArray()[0];
+        if (!row) {
+          return jsonResponse({ error: '该成员已离开房间', code: 'NOT_FOUND' }, 404);
+        }
+        const nextMuted = typeof data.serverMuted === 'boolean' ? (data.serverMuted ? 1 : 0) : Number(row.server_muted || 0);
+        const nextDeafened = typeof data.serverDeafened === 'boolean' ? (data.serverDeafened ? 1 : 0) : Number(row.server_deafened || 0);
+        this.sql.exec(
+          'UPDATE sessions SET server_muted = ?, server_deafened = ? WHERE room_code = ? AND member = ?',
+          nextMuted,
+          nextDeafened,
+          session.room_code,
+          targetMember
+        );
+        const targetUid = targetMember * 2;
+        const modPayload = JSON.stringify({
+          type: 'member-moderated',
+          uid: targetUid,
+          serverMuted: Boolean(nextMuted),
+          serverDeafened: Boolean(nextDeafened),
+        });
+        for (const sock of this.ctx.getWebSockets(session.room_code)) {
+          if (sock.readyState !== 1) continue;
+          try { sock.send(modPayload); } catch {}
+        }
+        return jsonResponse({
+          ok: true,
+          uid: targetUid,
+          serverMuted: Boolean(nextMuted),
+          serverDeafened: Boolean(nextDeafened),
+        });
+      }
       if (p === '/api/members') {
         const rm = this.sql.exec('SELECT locked, host_member FROM rooms WHERE code = ?', session.room_code).toArray()[0];
         return jsonResponse({
@@ -1647,7 +1709,7 @@ export class RoomHub extends DurableObject {
         }
         const text = typeof data.text === 'string' ? data.text.trim().slice(0, 2000) : '';
         if (!text) return jsonResponse({ error: '消息不能为空', code: 'BAD_JSON' }, 400);
-        const msg = this.appendMessage(session, text, null);
+        const msg = this.appendMessage(session, text, null, data.reply);
         return jsonResponse({ ok: true, message: msg });
       }
       if (p === '/api/close') {

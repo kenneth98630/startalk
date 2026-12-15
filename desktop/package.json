@@ -1,13 +1,13 @@
 {
   "name": "startalk-desktop",
   "productName": "星語",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "private": true,
   "description": "星语 StarTalk 私人语音与 1080p 屏幕直播桌面客户端",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "build:helpers": "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /target:exe /optimize+ /platform:x64 /r:System.Web.Extensions.dll /out:rc-helper.exe rc-helper.cs && C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /target:exe /optimize+ /platform:x64 /r:System.Web.Extensions.dll /out:audio-loopback.exe audio-loopback.cs",
+    "build:helpers": "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /target:exe /optimize+ /platform:x64 /r:System.Web.Extensions.dll /out:rc-helper.exe rc-helper.cs && C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /target:exe /optimize+ /platform:x64 /r:System.Web.Extensions.dll /out:audio-loopback.exe audio-loopback.cs && C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe /nologo /target:exe /optimize+ /platform:x64 /out:ac-watch.exe ac-watch.cs",
     "build": "npm run build:helpers && electron-builder --win portable"
   },
   "devDependencies": {
@@ -29,11 +29,13 @@
       "stage-overlay.html",
       "icon.png",
       "rc-helper.exe",
-      "audio-loopback.exe"
+      "audio-loopback.exe",
+      "ac-watch.exe"
     ],
     "asarUnpack": [
       "rc-helper.exe",
-      "audio-loopback.exe"
+      "audio-loopback.exe",
+      "ac-watch.exe"
     ],
     "win": {
       "target": [

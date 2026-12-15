@@ -48,6 +48,7 @@ let overlayWindow = null;
 let stageOverlayWindow = null;
 let stageOverlayTarget = null;
 let lastOverlayOrigin = SERVER_URL;
+let currentOverlayTheme = 'light';
 let tray = null;
 let closeBehavior = 'tray'; // 'tray' | 'quit'
 let isQuitting = false;
@@ -56,11 +57,15 @@ let antiCheatBlocked = false;
 let antiCheatNotified = false;
 let lastOverlayPayload = null;
 let antiCheatTimer = null;
+let antiCheatPolling = false;
 let antiCheatChecked = false;
 let antiCheatClearStreak = 0;
+let acWatchProc = null;
+let acWatchBuf = '';
+let acWatchPending = null;
 let overlayPendingSend = false;
 let rcHelper = null;
-let rcActive = null; // { sourceId, displayId }
+let rcActive = null; // { sourceId, displayId, display }
 let rcShortcutRegistered = false;
 const RC_EMERGENCY_SHORTCUT = 'CommandOrControl+Alt+Backspace';
 let audioLoopbackProc = null;
@@ -81,10 +86,12 @@ function getSenderOrigin(event) {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  stopAntiCheatPoll();
   destroyOverlayWindow();
   destroyStageOverlayWindow();
   stopRcHelper(null);
   stopAudioLoopback();
+  stopAcWatchProc();
   if (micHotkey) {
     try { globalShortcut.unregister(micHotkey); } catch {}
     micHotkey = '';
@@ -97,6 +104,7 @@ app.on('will-quit', () => {
     try { rcHelper.kill(); } catch {}
   }
   stopAudioLoopback();
+  stopAcWatchProc();
 });
 
 function getAudioLoopbackPath() {
@@ -253,12 +261,81 @@ function ensureStageOverlayWindow(disp) {
   return stageOverlayWindow;
 }
 
-let antiCheatInFlight = null;
-function checkStrictAntiCheat() {
-  if (antiCheatInFlight) return antiCheatInFlight;
-  antiCheatInFlight = new Promise(resolve => {
+function getAcWatchPath() {
+  const unpacked = path.join(__dirname.replace(/app\.asar([\\/]|$)/i, 'app.asar.unpacked$1'), 'ac-watch.exe');
+  if (fs.existsSync(unpacked)) return unpacked;
+  if (/app\.asar([\\/]|$)/i.test(__dirname)) return null;
+  return path.join(__dirname, 'ac-watch.exe');
+}
+
+function stopAcWatchProc() {
+  if (acWatchPending) {
+    const p = acWatchPending;
+    acWatchPending = null;
+    clearTimeout(p.timer);
+    p.resolve(null);
+  }
+  const child = acWatchProc;
+  acWatchProc = null;
+  acWatchBuf = '';
+  if (child && !child.killed && child.exitCode === null) {
+    try { child.stdin.write('quit\n'); child.stdin.end(); } catch {}
+    setTimeout(() => { try { if (child.exitCode === null) child.kill(); } catch {} }, 250);
+  }
+}
+
+function ensureAcWatchProc() {
+  if (acWatchProc && !acWatchProc.killed && acWatchProc.exitCode === null) return acWatchProc;
+  const exePath = getAcWatchPath();
+  if (!exePath || !fs.existsSync(exePath)) return null;
+  try {
+    const child = spawn(exePath, ['--parent-pid', String(process.pid)], {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    acWatchBuf = '';
+    child.stdout.on('data', chunk => {
+      if (acWatchProc !== child) return;
+      acWatchBuf += chunk.toString('utf8');
+      const lines = acWatchBuf.split(/\r?\n/);
+      acWatchBuf = lines.pop() || '';
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line) continue;
+        if (acWatchPending) {
+          const p = acWatchPending;
+          acWatchPending = null;
+          clearTimeout(p.timer);
+          if (line === '1') p.resolve(true);
+          else if (line === '0') p.resolve(false);
+          else p.resolve(null);
+        }
+      }
+    });
+    const onDead = () => {
+      if (acWatchProc === child) {
+        acWatchProc = null;
+        acWatchBuf = '';
+        if (acWatchPending) {
+          const p = acWatchPending;
+          acWatchPending = null;
+          clearTimeout(p.timer);
+          p.resolve(null);
+        }
+      }
+    };
+    child.on('exit', onDead);
+    child.on('error', onDead);
+    acWatchProc = child;
+    return child;
+  } catch {
+    return null;
+  }
+}
+
+function checkStrictAntiCheatViaTasklist() {
+  return new Promise(resolve => {
     execFile('tasklist', ['/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 3000 }, (err, stdout) => {
-      antiCheatInFlight = null;
       // Fail-safe: return null (indeterminate) on timeout/error so we never falsely unblock during an anti-cheat game.
       if (err || !stdout) { resolve(null); return; }
       const lines = stdout.split(/\r?\n/);
@@ -272,6 +349,33 @@ function checkStrictAntiCheat() {
       resolve(false);
     });
   });
+}
+
+let antiCheatInFlight = null;
+function checkStrictAntiCheat() {
+  if (antiCheatInFlight) return antiCheatInFlight;
+  const run = async () => {
+    const helper = ensureAcWatchProc();
+    if (helper && helper.stdin && helper.stdin.writable) {
+      const res = await new Promise(resolve => {
+        const timer = setTimeout(() => {
+          if (acWatchPending && acWatchPending.timer === timer) acWatchPending = null;
+          resolve(null);
+        }, 2000);
+        acWatchPending = { resolve, timer };
+        try {
+          helper.stdin.write('check\n');
+        } catch {
+          clearTimeout(timer);
+          if (acWatchPending && acWatchPending.timer === timer) acWatchPending = null;
+          resolve(null);
+        }
+      });
+      if (res !== null) return res;
+    }
+    return checkStrictAntiCheatViaTasklist();
+  };
+  antiCheatInFlight = run().finally(() => { antiCheatInFlight = null; });
   return antiCheatInFlight;
 }
 
@@ -290,11 +394,21 @@ function offlineHtml(url, reason) {
   </style></head><body><div class="card">
     <h1>暂时无法连接房间服务</h1>
     <p>${safeUrl}<br>${safeReason}</p>
+    <p id="retryHint" style="color:#60a5fa;margin-top:-6px">5 秒后自动重试连接...</p>
     <div class="row">
-      <button class="primary" onclick="location.href='${safeUrl}'">重试连接</button>
+      <button class="primary" onclick="location.href='${safeUrl}'">立即重试</button>
       <button onclick="location.href='http://127.0.0.1:8790/'">连接本机备用</button>
     </div>
-  </div></body></html>`;
+  </div><script>
+    (function(){
+      var sec = 5, el = document.getElementById('retryHint');
+      var t = setInterval(function(){
+        sec--;
+        if (sec <= 0) { clearInterval(t); location.href = '${safeUrl}'; }
+        else if (el) el.textContent = sec + ' 秒后自动重试连接...';
+      }, 1000);
+    })();
+  </script></body></html>`;
 }
 
 function createWindow() {
@@ -322,7 +436,7 @@ function createWindow() {
   });
 
   const cleanupRendererSession = () => {
-    if (antiCheatTimer) { clearInterval(antiCheatTimer); antiCheatTimer = null; }
+    stopAntiCheatPoll();
     lastOverlayPayload = null;
     antiCheatChecked = false;
     destroyOverlayWindow();
@@ -398,6 +512,14 @@ function createTray() {
     tray.on('double-click', restoreMain);
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: '显示星语主窗口', click: restoreMain },
+      {
+        label: '静音 / 取消静音',
+        click: () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            try { mainWindow.webContents.send('mic:toggle'); } catch {}
+          }
+        },
+      },
       { type: 'separator' },
       { label: '完全退出星语', click: () => { isQuitting = true; app.quit(); } },
     ]));
@@ -405,14 +527,21 @@ function createTray() {
   return tray;
 }
 
+function computeOverlayBounds() {
+  const wa = screen.getPrimaryDisplay().workArea;
+  const h = Math.min(540, Math.max(220, wa.height - 40));
+  const y = Math.min(wa.y + Math.round(wa.height * 0.18), wa.y + wa.height - h - 12);
+  return { x: wa.x + 14, y: Math.max(wa.y + 8, y), width: 260, height: h };
+}
+
 function ensureOverlayWindow() {
   if (overlayWindow && !overlayWindow.isDestroyed()) return overlayWindow;
-  const wa = screen.getPrimaryDisplay().workArea;
+  const ob = computeOverlayBounds();
   overlayWindow = new BrowserWindow({
-    width: 260,
-    height: 540,
-    x: wa.x + 14,
-    y: wa.y + Math.round(wa.height * 0.18),
+    width: ob.width,
+    height: ob.height,
+    x: ob.x,
+    y: ob.y,
     transparent: true,
     frame: false,
     // Keep resizable: true so setBounds() handles mixed-DPI display changes cleanly on Windows.
@@ -459,15 +588,26 @@ function syncOverlayVisibility() {
   }
   const latest = lastOverlayPayload;
   if (latest?.enabled && latest?.joined && Array.isArray(latest.members) && latest.members.length > 0) {
-    if (!overlayWindow.isVisible()) overlayWindow.showInactive();
+    if (!overlayWindow.isVisible()) {
+      if (!overlayWindow.webContents.isLoading()) {
+        try {
+          overlayWindow.webContents.send('overlay:data', {
+            origin: lastOverlayOrigin || SERVER_URL,
+            theme: currentOverlayTheme,
+            members: latest.members,
+          });
+        } catch {}
+      }
+      overlayWindow.showInactive();
+    }
   }
 }
 
 if (gotSingleInstanceLock) app.whenReady().then(() => {
-  // Use DoH (Cloudflare + AliDNS by IP) so stale router DNS caches or ISP DNS never cause ERR_NAME_NOT_RESOLVED
+  // Use automatic DoH upgrade so corporate/campus/VPN DNS keeps working while ISP DNS falls back cleanly
   try {
     app.configureHostResolver({
-      secureDnsMode: 'secure',
+      secureDnsMode: 'automatic',
       secureDnsServers: [
         'https://1.1.1.1/dns-query',
         'https://223.5.5.5/dns-query',
@@ -521,7 +661,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return [];
     const sources = await desktopCapturer.getSources({
       types: ['screen', 'window'],
-      thumbnailSize: { width: 480, height: 270 },
+      thumbnailSize: { width: 320, height: 180 },
       fetchWindowIcons: true,
     });
     const selfMediaId = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getMediaSourceId() : '';
@@ -534,7 +674,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         displayId: s.display_id || '',
         name: s.name,
         kind: s.id.startsWith('screen:') ? 'screen' : 'window',
-        thumbnail: s.thumbnail.toDataURL(),
+        thumbnail: s.thumbnail.isEmpty() ? '' : ('data:image/jpeg;base64,' + s.thumbnail.toJPEG(72).toString('base64')),
         appIcon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : '',
       }));
   });
@@ -561,9 +701,9 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     );
 
     if (!wantShow) {
-      if (!rcActive && !audioLoopbackIsolated && !stageOverlayWindow && !antiCheatBlocked && antiCheatTimer) { clearInterval(antiCheatTimer); antiCheatTimer = null; }
       antiCheatChecked = false;
       destroyOverlayWindow();
+      maybeStopAntiCheatPoll();
       return;
     }
 
@@ -573,9 +713,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       if (!mainWindow || mainWindow.isDestroyed() || lastOverlayPayload !== payload) return;
     }
 
-    if (!antiCheatTimer) {
-      ensureAntiCheatPoll();
-    }
+    ensureAntiCheatPoll();
 
     if (antiCheatBlocked) {
       destroyOverlayWindow();
@@ -583,11 +721,19 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     }
 
     const win = ensureOverlayWindow();
+    if (shouldHideOverlayForForeground()) {
+      if (win.isVisible()) win.hide();
+      return;
+    }
     const sendLatest = () => {
       overlayPendingSend = false;
       const latest = lastOverlayPayload;
-      if (!win.isDestroyed() && !antiCheatBlocked && latest?.enabled && latest?.joined && latest.members?.length) {
-        win.webContents.send('overlay:data', { origin: lastOverlayOrigin || SERVER_URL, members: latest.members });
+      if (!win.isDestroyed() && !antiCheatBlocked && !shouldHideOverlayForForeground() && latest?.enabled && latest?.joined && latest.members?.length) {
+        win.webContents.send('overlay:data', {
+          origin: lastOverlayOrigin || SERVER_URL,
+          theme: currentOverlayTheme,
+          members: latest.members,
+        });
         syncOverlayVisibility();
       }
     };
@@ -664,18 +810,40 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     return false;
   }
 
-  function ensureAntiCheatPoll() {
-    if (antiCheatTimer) return;
-    const poll = async () => {
-      if (!mainWindow || mainWindow.isDestroyed()) {
-        clearInterval(antiCheatTimer);
-        antiCheatTimer = null;
+  function stopAntiCheatPoll() {
+    antiCheatPolling = false;
+    if (antiCheatTimer) {
+      clearTimeout(antiCheatTimer);
+      antiCheatTimer = null;
+    }
+  }
+
+  function maybeStopAntiCheatPoll() {
+    const wantOverlay = Boolean(lastOverlayPayload?.enabled && lastOverlayPayload?.joined && lastOverlayPayload?.members?.length);
+    if (!wantOverlay && !rcActive && !audioLoopbackIsolated && !stageOverlayWindow && !antiCheatBlocked) {
+      stopAntiCheatPoll();
+      stopAcWatchProc();
+    }
+  }
+
+  function scheduleNextAntiCheatPoll() {
+    if (!antiCheatPolling || antiCheatTimer) return;
+    antiCheatTimer = setTimeout(async () => {
+      antiCheatTimer = null;
+      if (!antiCheatPolling || !mainWindow || mainWindow.isDestroyed()) {
+        stopAntiCheatPoll();
         return;
       }
       const detected = await checkStrictAntiCheat();
       applyAntiCheatState(detected);
-    };
-    antiCheatTimer = setInterval(poll, 1500);
+      if (antiCheatPolling) scheduleNextAntiCheatPoll();
+    }, 1500);
+  }
+
+  function ensureAntiCheatPoll() {
+    if (antiCheatPolling) return;
+    antiCheatPolling = true;
+    scheduleNextAntiCheatPoll();
   }
 
   ipcMain.handle('tide:ac-status', async event => {
@@ -812,11 +980,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     const gen = ++rcSetGen;
     if (!payload?.active) {
       stopRcHelper(null);
-      const wantOverlay = Boolean(lastOverlayPayload?.enabled && lastOverlayPayload?.joined && lastOverlayPayload?.members?.length);
-      if (!wantOverlay && !audioLoopbackIsolated && !stageOverlayWindow && !antiCheatBlocked && antiCheatTimer) {
-        clearInterval(antiCheatTimer);
-        antiCheatTimer = null;
-      }
+      maybeStopAntiCheatPoll();
       return { ok: true };
     }
     const detected = await checkStrictAntiCheat();
@@ -824,9 +988,12 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     if (applyAntiCheatState(detected)) {
       return { ok: false, reason: 'anticheat' };
     }
+    const rcSourceId = String(payload.sourceId || '');
+    const rcDisplayId = String(payload.displayId || '');
     rcActive = {
-      sourceId: String(payload.sourceId || ''),
-      displayId: String(payload.displayId || ''),
+      sourceId: rcSourceId,
+      displayId: rcDisplayId,
+      display: resolveDisplayForRc(rcSourceId, rcDisplayId),
     };
     const child = startRcHelper();
     if (!child) {
@@ -855,7 +1022,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     const kind = String(ev.kind || '');
     const out = { kind };
     if (kind === 'move' || kind === 'down' || kind === 'up' || kind === 'wheel') {
-      const disp = resolveDisplayForRc(rcActive.sourceId, rcActive.displayId);
+      const disp = rcActive.display || resolveDisplayForRc(rcActive.sourceId, rcActive.displayId);
       const b = disp.bounds;
       const nx = Math.max(0, Math.min(1, Number(ev.x)));
       const ny = Math.max(0, Math.min(1, Number(ev.y)));
@@ -893,11 +1060,21 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     applyOverlayPayload(payload);
   });
 
-  // Keep native min/max/close buttons colour-matched with the web theme (light / dark)
+  // Keep native min/max/close buttons & voice overlay colour-matched with the web theme (light / dark)
   ipcMain.on('tide:set-titlebar-theme', (event, theme) => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return;
-    if (!mainWindow || mainWindow.isDestroyed() || typeof mainWindow.setTitleBarOverlay !== 'function') return;
     const dark = theme === 'dark';
+    currentOverlayTheme = dark ? 'dark' : 'light';
+    if (overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible() && lastOverlayPayload?.members?.length) {
+      try {
+        overlayWindow.webContents.send('overlay:data', {
+          origin: lastOverlayOrigin || SERVER_URL,
+          theme: currentOverlayTheme,
+          members: lastOverlayPayload.members,
+        });
+      } catch {}
+    }
+    if (!mainWindow || mainWindow.isDestroyed() || typeof mainWindow.setTitleBarOverlay !== 'function') return;
     try {
       mainWindow.setTitleBarOverlay({
         color: '#00000000',
@@ -946,11 +1123,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     const gen = ++stageOverlayGen;
     if (!payload?.active) {
       destroyStageOverlayWindow();
-      const wantOverlay = Boolean(lastOverlayPayload?.enabled && lastOverlayPayload?.joined && lastOverlayPayload?.members?.length);
-      if (!wantOverlay && !rcActive && !audioLoopbackIsolated && !antiCheatBlocked && antiCheatTimer) {
-        clearInterval(antiCheatTimer);
-        antiCheatTimer = null;
-      }
+      maybeStopAntiCheatPoll();
       return true;
     }
     const detected = await checkStrictAntiCheat();
@@ -1010,19 +1183,16 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   });
 
   const syncOverlayBoundsOnDisplayChange = () => {
+    if (rcActive) {
+      rcActive.display = resolveDisplayForRc(rcActive.sourceId, rcActive.displayId);
+    }
     if (stageOverlayWindow && !stageOverlayWindow.isDestroyed() && stageOverlayTarget) {
       const disp = resolveDisplayForRc(stageOverlayTarget.sourceId, stageOverlayTarget.displayId);
       if (disp?.bounds) try { stageOverlayWindow.setBounds(disp.bounds); } catch {}
     }
     if (overlayWindow && !overlayWindow.isDestroyed()) {
-      const wa = screen.getPrimaryDisplay().workArea;
       try {
-        overlayWindow.setBounds({
-          x: wa.x + 14,
-          y: wa.y + Math.round(wa.height * 0.18),
-          width: 260,
-          height: 540,
-        });
+        overlayWindow.setBounds(computeOverlayBounds());
       } catch {}
     }
   };

@@ -1,0 +1,148 @@
+name: Build iOS Unsigned IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "App version (leave blank to read from desktop/package.json)"
+        required: false
+        default: ""
+      server_url:
+        description: "Optional default StarTalk server URL (leave blank to prompt on every launch)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version and server URL
+        id: meta
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VER="${{ github.event.inputs.version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF#refs/tags/v}"
+          else
+            VER="$(node -p "require('./desktop/package.json').version")"
+          fi
+          VER="${VER#v}"
+          SERVER_URL="${{ github.event.inputs.server_url }}"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "server_url=${SERVER_URL}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version=${VER}, server_url=${SERVER_URL}"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Universal 1024x1024 AppIcon
+        run: |
+          ICON_SRC="desktop/icon.png"
+          if [ ! -f "$ICON_SRC" ]; then
+            ICON_SRC="public/icon-512.png"
+          fi
+          mkdir -p ios/StarTalk/Assets.xcassets/AppIcon.appiconset
+          cat > ios/StarTalk/Assets.xcassets/Contents.json <<'EOF'
+          {
+            "info": {
+              "author": "xcode",
+              "version": 1
+            }
+          }
+          EOF
+          sips -s format png -z 1024 1024 "$ICON_SRC" --out ios/StarTalk/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+          cat > ios/StarTalk/Assets.xcassets/AppIcon.appiconset/Contents.json <<'EOF'
+          {
+            "images": [
+              {
+                "filename": "AppIcon-1024.png",
+                "idiom": "universal",
+                "platform": "ios",
+                "size": "1024x1024"
+              }
+            ],
+            "info": {
+              "author": "xcode",
+              "version": 1
+            }
+          }
+          EOF
+
+      - name: Configure Info.plist and project version
+        run: |
+          /usr/libexec/PlistBuddy -c "Set :STARTALK_SERVER_URL '${{ steps.meta.outputs.server_url }}'" ios/StarTalk/Info.plist
+          sed -i '' "s/MARKETING_VERSION: \".*\"/MARKETING_VERSION: \"${{ steps.meta.outputs.version }}\"/" ios/project.yml
+          sed -i '' "s/CURRENT_PROJECT_VERSION: \".*\"/CURRENT_PROJECT_VERSION: \"${GITHUB_RUN_NUMBER}\"/" ios/project.yml
+
+      - name: Cache SwiftPM packages
+        uses: actions/cache@v4
+        with:
+          path: ios/.spm-cache
+          key: spm-${{ runner.os }}-${{ hashFiles('ios/project.yml') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build unsigned Release .app (iphoneos arm64)
+        run: |
+          xcodebuild \
+            -project ios/StarTalk.xcodeproj \
+            -scheme StarTalk \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath ios/build \
+            -clonedSourcePackagesDirPath ios/.spm-cache \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Verify compiled Info.plist integrity
+        run: |
+          PLIST="ios/build/Build/Products/Release-iphoneos/StarTalk.app/Info.plist"
+          test -f "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :STARTALK_SERVER_URL" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes:0" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :UIApplicationSceneManifest:UISceneConfigurations:UIWindowSceneSessionRoleApplication:0:UISceneDelegateClassName" "$PLIST"
+
+      - name: Package unsigned .ipa
+        run: |
+          APP_PATH="ios/build/Build/Products/Release-iphoneos/StarTalk.app"
+          test -d "$APP_PATH"
+          rm -rf ios/out
+          mkdir -p ios/out/Payload
+          cp -R "$APP_PATH" ios/out/Payload/
+          IPA_NAME="StarTalk-v${{ steps.meta.outputs.version }}-unsigned.ipa"
+          (cd ios/out && zip -qry "$IPA_NAME" Payload)
+          ls -lh "ios/out/$IPA_NAME"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StarTalk-v${{ steps.meta.outputs.version }}-unsigned-ipa
+          path: ios/out/StarTalk-v${{ steps.meta.outputs.version }}-unsigned.ipa
+          retention-days: 30
+
+      - name: Attach IPA to GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ios/out/StarTalk-v${{ steps.meta.outputs.version }}-unsigned.ipa

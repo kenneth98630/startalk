@@ -54,6 +54,8 @@
   .dm-item img {
     width: 28px;
     height: 28px;
+    object-fit: contain;
+    flex: none;
     display: block;
   }
   @keyframes fly {
@@ -70,10 +72,27 @@
   const canvas = document.getElementById('c');
   const ctx = canvas.getContext('2d');
   const dm = document.getElementById('dm');
-  const STICKERS = new Set(['hi', 'love', 'lol', 'cry', 'angry', 'gg', 'shock', 'sleep', 'cheer', 'peek', 'dizzy', 'star']);
+  const LEGACY_STICKERS = new Set(['hi', 'love', 'lol', 'cry', 'angry', 'gg', 'shock', 'sleep', 'cheer', 'peek', 'dizzy', 'star']);
+  function stickerPath(rawId) {
+    const id = String(rawId || '').toLowerCase();
+    if (/^(0[1-9]|[1-5][0-9]|6[0-4])$/.test(id)) return '/stickers/' + id + '.png';
+    if (LEGACY_STICKERS.has(id)) return '/stickers/' + id + '.svg';
+    return '';
+  }
   const strokes = [];
   let raf = 0;
-  let laneIdx = 0;
+  let winW = window.innerWidth || 1920;
+  let winH = window.innerHeight || 1080;
+  let dpr = Math.min(1.25, window.devicePixelRatio || 1);
+  const laneFreeAt = [];
+  function syncViewportMetrics() {
+    winW = window.innerWidth || 1920;
+    winH = window.innerHeight || 1080;
+    dpr = Math.min(1.25, window.devicePixelRatio || 1);
+  }
+  window.addEventListener('resize', syncViewportMetrics);
+  canvas.width = 1;
+  canvas.height = 1;
 
   function scheduleLoop() {
     if (raf) return;
@@ -83,18 +102,23 @@
       for (let i = strokes.length - 1; i >= 0; i--) {
         if (now - strokes[i].ts > 3500) strokes.splice(i, 1);
       }
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const nw = Math.round(w * dpr);
-      const nh = Math.round(h * dpr);
+      if (!strokes.length) {
+        if (canvas.width !== 1 || canvas.height !== 1) {
+          canvas.width = 1;
+          canvas.height = 1;
+        }
+        return;
+      }
+      const w = winW;
+      const h = winH;
+      const nw = Math.max(1, Math.round(w * dpr));
+      const nh = Math.max(1, Math.round(h * dpr));
       if (canvas.width !== nw || canvas.height !== nh) {
         canvas.width = nw;
         canvas.height = nh;
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
-      if (!strokes.length) return;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       for (const s of strokes) {
@@ -121,7 +145,10 @@
           const ty = tip[1] * h - 10;
           ctx.shadowBlur = 0;
           ctx.font = '600 12px "Segoe UI","Microsoft YaHei UI",sans-serif';
-          const tw = ctx.measureText(s.fromName).width;
+          if (s._nameWidth === undefined) {
+            s._nameWidth = ctx.measureText(s.fromName).width;
+          }
+          const tw = s._nameWidth;
           ctx.fillStyle = 'rgba(13, 15, 29, 0.72)';
           ctx.beginPath();
           ctx.roundRect(tx - 6, ty - 13, tw + 12, 18, 9);
@@ -176,9 +203,18 @@
     const origin = String(data.origin || '').replace(/\/$/, '');
     const item = document.createElement('div');
     item.className = 'dm-item';
-    const lane = laneIdx++ % 4;
+    const laneCount = Math.max(2, Math.min(8, Math.floor((dm.clientHeight - 8) / 42)));
+    const now = performance.now();
+    let lane = 0;
+    let earliest = Infinity;
+    for (let i = 0; i < laneCount; i++) {
+      const freeAt = laneFreeAt[i] || 0;
+      if (freeAt <= now) { lane = i; break; }
+      if (freeAt < earliest) { earliest = freeAt; lane = i; }
+    }
+    laneFreeAt[lane] = now + 2600;
     item.style.top = (8 + lane * 42) + 'px';
-    const dist = Math.max(600, window.innerWidth + 80);
+    const dist = Math.max(600, winW + 80);
     const durSec = Math.max(6, Math.min(10, dist / 180));
     item.style.setProperty('--dm-dist', dist + 'px');
     item.style.animationDuration = durSec.toFixed(2) + 's';
@@ -191,9 +227,10 @@
     const parts = String(data.text).slice(0, 80).split(/(\[sticker:[a-z0-9_-]+\])/gi);
     for (const part of parts) {
       const m = part.match(/^\[sticker:([a-z0-9_-]+)\]$/i);
-      if (m && STICKERS.has(m[1].toLowerCase()) && origin) {
+      const stPath = m ? stickerPath(m[1]) : '';
+      if (stPath && origin) {
         const img = document.createElement('img');
-        img.src = origin + '/stickers/' + m[1].toLowerCase() + '.svg';
+        img.src = origin + stPath;
         img.alt = '';
         item.appendChild(img);
       } else if (part) {

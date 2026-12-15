@@ -134,6 +134,25 @@
       letter-spacing: 0.04em;
       line-height: 1.45;
     }
+    html[data-theme="dark"] .avatar {
+      border-color: #262930;
+      box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.16), 0 4px 12px rgba(0, 0, 0, 0.48);
+    }
+    html[data-theme="dark"] .row[data-speaking="true"] .avatar {
+      border-color: #34d399;
+      box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.45), 0 4px 12px rgba(0, 0, 0, 0.52);
+    }
+    html[data-theme="dark"] .pill {
+      background: rgba(28, 30, 36, 0.94);
+      border-color: rgba(255, 255, 255, 0.14);
+      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+      color: #F2F3F5;
+    }
+    html[data-theme="dark"] .row[data-speaking="true"] .pill {
+      background: rgba(20, 48, 38, 0.95);
+      border-color: rgba(52, 211, 153, 0.55);
+    }
+    html[data-theme="dark"] .mic[data-mic="on"] { color: #9CA3AF; }
   </style>
 </head>
 <body>
@@ -144,57 +163,109 @@
     const MIC_OFF_SVG = '<svg viewBox="0 0 24 24"><path d="M9 9v3a3 3 0 0 0 5.1 2.1M9 5a3 3 0 0 1 6 1v5m4 0v1a7 7 0 0 1-.8 3.2M5 11v1a7 7 0 0 0 11.9 5M12 19v3M3 3l18 18"/></svg>';
     const EYE_SVG = '<svg viewBox="0 0 24 24"><path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
 
+    const rowMap = new Map();
+
+    function createRow() {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const av = document.createElement('div');
+      av.className = 'avatar';
+      const pill = document.createElement('div');
+      pill.className = 'pill';
+      const name = document.createElement('span');
+      name.className = 'name';
+      const mic = document.createElement('span');
+      mic.className = 'mic';
+      const eye = document.createElement('span');
+      eye.className = 'eye';
+      eye.innerHTML = EYE_SVG;
+      eye.style.display = 'none';
+      const live = document.createElement('span');
+      live.className = 'live';
+      live.textContent = 'LIVE';
+      live.style.display = 'none';
+      pill.append(name, mic, eye, live);
+      row.append(av, pill);
+      return { row, av, name, mic, eye, live, avatarKey: '', micState: '', bg: '' };
+    }
+
     function render(data) {
-      const members = Array.isArray(data?.members) ? data.members : [];
-      const baseOrigin = data?.origin || '';
-      const frag = document.createDocumentFragment();
-      for (const m of members.slice(0, 12)) {
-        const row = document.createElement('div');
-        row.className = 'row';
-        row.dataset.speaking = String(Boolean(m.speaking));
-
-        const av = document.createElement('div');
-        av.className = 'avatar';
-        if (m.bg) av.style.background = m.bg;
-        if (typeof m.avatarSrc === 'string' && /^(?:\/|https?:\/\/|data:image\/(?:png|jpeg|webp|gif);base64,)/i.test(m.avatarSrc)) {
-          const img = document.createElement('img');
-          img.src = m.avatarSrc.startsWith('/') ? baseOrigin + m.avatarSrc : m.avatarSrc;
-          img.alt = '';
-          av.appendChild(img);
-        } else {
-          av.textContent = (m.name || '?').slice(0, 1).toUpperCase();
-        }
-
-        const pill = document.createElement('div');
-        pill.className = 'pill';
-
-        const name = document.createElement('span');
-        name.className = 'name';
-        name.textContent = m.name || '';
-
-        const mic = document.createElement('span');
-        mic.className = 'mic';
-        mic.dataset.mic = m.mic ? 'on' : 'off';
-        mic.innerHTML = m.mic ? MIC_ON_SVG : MIC_OFF_SVG;
-
-        pill.append(name, mic);
-        if (m.watchingMe) {
-          const eye = document.createElement('span');
-          eye.className = 'eye';
-          eye.innerHTML = EYE_SVG;
-          pill.appendChild(eye);
-        }
-        if (m.sharing) {
-          const live = document.createElement('span');
-          live.className = 'live';
-          live.textContent = 'LIVE';
-          pill.appendChild(live);
-        }
-
-        row.append(av, pill);
-        frag.appendChild(row);
+      if (data?.theme === 'dark' || data?.theme === 'light') {
+        document.documentElement.dataset.theme = data.theme;
       }
-      listEl.replaceChildren(frag);
+      const members = Array.isArray(data?.members) ? data.members.slice(0, 12) : [];
+      const baseOrigin = data?.origin || '';
+      const seen = new Set();
+      let cursor = listEl.firstElementChild;
+
+      for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        const key = m.uid != null ? String(m.uid) : ('n:' + String(m.name || i));
+        seen.add(key);
+        let entry = rowMap.get(key);
+        if (!entry) {
+          entry = createRow();
+          rowMap.set(key, entry);
+        }
+
+        const sp = String(Boolean(m.speaking));
+        if (entry.row.dataset.speaking !== sp) entry.row.dataset.speaking = sp;
+
+        const bg = m.bg || '';
+        if (entry.bg !== bg) {
+          entry.bg = bg;
+          entry.av.style.background = bg;
+        }
+
+        const validSrc = typeof m.avatarSrc === 'string' && /^(?:\/|https?:\/\/|data:image\/(?:png|jpeg|webp|gif);base64,)/i.test(m.avatarSrc)
+          ? (m.avatarSrc.startsWith('/') ? baseOrigin + m.avatarSrc : m.avatarSrc)
+          : '';
+        const avKey = validSrc ? ('img:' + validSrc) : ('txt:' + (m.name || '?').slice(0, 1).toUpperCase());
+        if (entry.avatarKey !== avKey) {
+          entry.avatarKey = avKey;
+          if (validSrc) {
+            let img = entry.av.querySelector('img');
+            if (!img) {
+              entry.av.textContent = '';
+              img = document.createElement('img');
+              img.alt = '';
+              entry.av.appendChild(img);
+            }
+            img.src = validSrc;
+          } else {
+            entry.av.textContent = (m.name || '?').slice(0, 1).toUpperCase();
+          }
+        }
+
+        const displayName = m.name || '';
+        if (entry.name.textContent !== displayName) entry.name.textContent = displayName;
+
+        const micState = m.mic ? 'on' : 'off';
+        if (entry.micState !== micState) {
+          entry.micState = micState;
+          entry.mic.dataset.mic = micState;
+          entry.mic.innerHTML = m.mic ? MIC_ON_SVG : MIC_OFF_SVG;
+        }
+
+        const eyeDisp = m.watchingMe ? '' : 'none';
+        if (entry.eye.style.display !== eyeDisp) entry.eye.style.display = eyeDisp;
+
+        const liveDisp = m.sharing ? '' : 'none';
+        if (entry.live.style.display !== liveDisp) entry.live.style.display = liveDisp;
+
+        if (entry.row !== cursor) {
+          listEl.insertBefore(entry.row, cursor);
+        } else {
+          cursor = cursor.nextElementSibling;
+        }
+      }
+
+      for (const [key, entry] of rowMap.entries()) {
+        if (!seen.has(key)) {
+          entry.row.remove();
+          rowMap.delete(key);
+        }
+      }
     }
 
     if (window.starOverlay?.onUpdate) {

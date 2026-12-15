@@ -6,7 +6,8 @@ import {
   createLocalScreenTracks,
   wrapLocalAudioTrack,
   resumeAudioEngine,
-} from '/webrtc-rtc.js';
+  suspendOrCloseMeterCtx,
+} from '/webrtc-rtc.js?v=79';
 
 let audioCtx = null;
 function getAudioContext() {
@@ -23,7 +24,9 @@ function getAudioContext() {
       }
     } catch { return null; }
   }
-  if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
+    audioCtx.resume().catch(() => {});
+  }
   return audioCtx;
 }
 function playTone(ac, { freq, endFreq = null, start = 0, duration = 0.12, gain = 0.14, type = 'sine', cutoff = 3200, endCutoff = null, attack = 0.007 }) {
@@ -243,7 +246,7 @@ for (const name of SFX_FILE_NAMES) {
     continue;
   }
   sfx[name] = function (...args) {
-    if (SFX_MUTED_WHEN_DEAFENED.has(name) && room?.deafened) return;
+    if (SFX_MUTED_WHEN_DEAFENED.has(name) && (room?.deafened || room?.serverDeafened)) return;
     const buffer = sfxBuffers.get(name);
     if (!buffer) return synth.apply(sfx, args);
     recordSfx(name);
@@ -260,7 +263,47 @@ for (const evt of ['pointerdown', 'keydown', 'touchstart']) {
 }
 
 const $ = id => document.getElementById(id);
-const sdk = window.AgoraRTC;
+let sdk = window.AgoraRTC || null;
+let sdkLoadPromise = null;
+let sdkAutoplayBound = false;
+function bindSdkAutoplayOnce() {
+  if (sdk && !sdkAutoplayBound) {
+    sdkAutoplayBound = true;
+    sdk.on('autoplay-failed', () => { $('unmute').hidden = false; });
+  }
+}
+bindSdkAutoplayOnce();
+async function ensureAgoraSdk() {
+  if (sdk) return sdk;
+  if (window.AgoraRTC) {
+    sdk = window.AgoraRTC;
+    bindSdkAutoplayOnce();
+    return sdk;
+  }
+  if (!sdkLoadPromise) {
+    sdkLoadPromise = new Promise((resolve, reject) => {
+      const el = document.createElement('script');
+      el.src = '/sdk.js';
+      el.async = true;
+      el.onload = () => {
+        sdk = window.AgoraRTC || null;
+        if (sdk) {
+          bindSdkAutoplayOnce();
+          resolve(sdk);
+        } else {
+          sdkLoadPromise = null;
+          reject(Object.assign(new Error(t('noteNoSdk')), { i18nKey: 'noteNoSdk' }));
+        }
+      };
+      el.onerror = () => {
+        sdkLoadPromise = null;
+        reject(Object.assign(new Error(t('noteNoSdk')), { i18nKey: 'noteNoSdk' }));
+      };
+      document.head.appendChild(el);
+    });
+  }
+  return sdkLoadPromise;
+}
 const desktopApp = window.tideDesktop || null;
 if (desktopApp?.isElectron) {
   document.body.dataset.electron = 'true';
@@ -286,7 +329,7 @@ try {
   if (VALID_ENGINES.includes(savedEng)) selectedCreateEngine = savedEng;
 } catch {}
 
-const canShare = Boolean(navigator.mediaDevices?.getDisplayMedia || desktopApp?.isElectron);
+const canShare = Boolean(navigator.mediaDevices?.getDisplayMedia || desktopApp?.isElectron) && !window.iosApp?.isNativeIos;
 const shareProfiles = {
   '480p': { width: 854, height: 480, fps: 24, bitrateMin: 400, bitrateMax: 1200 },
   '720p': { width: 1280, height: 720, fps: 30, bitrateMin: 1000, bitrateMax: 3500 },
@@ -304,6 +347,17 @@ let shareQuality = Object.hasOwn(shareProfiles, savedShareQuality) ? savedShareQ
 const SPEAKING_LEVEL_ON = 0.09;
 const REMOTE_LEVEL_WHEN_SELF_ACTIVE = 0.13;
 const SPEAKING_HOLD_MS = 240;
+const NATIVE_SPEAKING_HOLD_MS = 420;
+
+function normalizeAudioLevel(engine, raw) {
+  const v = Number(raw) || 0;
+  if (v <= 0) return 0;
+  if (engine !== 'agora') return v;
+  // Agora SDK getVolumeLevel() returns log-dBFS mapped to [0, 1]: (10*log10(rms^2) + 100) / 100.
+  // Convert back to linear RMS * 2.6 so Agora matches WebRTC's scale and hardware-muted noise floors (-90..-50 dBFS) stay silent.
+  const rms = Math.pow(10, 5 * (Math.min(1, v) - 1));
+  return Math.min(1, rms * 2.6);
+}
 
 const supportsSinkId = typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype;
 const supportsAv1 = Boolean(
@@ -389,7 +443,7 @@ if (initialInvite && isSixDigit(initialInvite) && roomCodeInput) {
 const isIosBrowser = /iPhone|iPad|iPod/i.test(navigator.userAgent)
   && !window.navigator.standalone
   && !window.matchMedia?.('(display-mode: standalone)')?.matches;
-if (isIosBrowser && $('iosPwaHint')) {
+if (isIosBrowser && !window.iosApp?.isNativeIos && $('iosPwaHint')) {
   $('iosPwaHint').hidden = false;
 }
 
@@ -446,6 +500,96 @@ function noteError(err) {
 }
 
 const isScreen = uid => Number(uid) % 2 === 1;
+const WATCHER_UID_BASE = 100000000;
+const isViewerShadowUid = uid => Number(uid) >= WATCHER_UID_BASE;
+const isWatcherUid = isViewerShadowUid;
+const isNativeAgoraVoice = r => Boolean(window.iosApp?.hasNativeVoice && r?.engine === 'agora');
+const isIgnoredRemoteUid = (r, uid) => isViewerShadowUid(uid) || (isNativeAgoraVoice(r) && Number(uid) === Number(r?.uid));
+const nativeSpeakingHoldUntil = new Map();
+
+function createNativeMicStub(initialMuted = false) {
+  const stub = {
+    _native: true,
+    muted: Boolean(initialMuted),
+    async setMuted(m) {
+      stub.muted = Boolean(m);
+      try { window.iosApp?.voiceSetMute?.(stub.muted); } catch {}
+    },
+    setVolume(v) {
+      try { window.iosApp?.voiceSetMicGain?.(Math.max(0, Math.min(200, Number(v) || 0))); } catch {}
+    },
+    getVolumeLevel() { return 0; },
+    close() {
+      stub.muted = true;
+      try { window.iosApp?.voiceSetMute?.(true); } catch {}
+    },
+  };
+  return stub;
+}
+
+async function joinAgoraWithHybridSupport(r, client, voiceTicket) {
+  if (!isNativeAgoraVoice(r)) {
+    await client.join(voiceTicket.appId, voiceTicket.channel, voiceTicket.token, voiceTicket.uid);
+    return;
+  }
+  const userVolumes = {};
+  if (r.memberVolumes) {
+    for (const [uid, vol] of r.memberVolumes.entries()) {
+      userVolumes[String(uid)] = effectiveVoiceVolume(r, uid);
+    }
+  }
+  window.iosApp.voiceJoin({
+    appId: voiceTicket.appId,
+    channel: voiceTicket.channel,
+    token: voiceTicket.token,
+    uid: Number(voiceTicket.uid),
+    muted: true,
+    deafened: Boolean(r.deafened || r.serverDeafened),
+    micGain: Math.max(0, Math.min(200, Number(prefs.micGain ?? 100))),
+    userVolumes,
+  });
+  const watchTkt = await api('ticket', { watchOnly: true }, r.session);
+  if (room !== r) return;
+  await client.join(watchTkt.appId, watchTkt.channel, watchTkt.token, watchTkt.uid);
+}
+
+window.addEventListener('tide:native-voice', e => {
+  const detail = e?.detail;
+  const r = room;
+  if (!detail || !r?.joined || !isNativeAgoraVoice(r)) return;
+  if (detail.type === 'volume-indication' && Array.isArray(detail.speakers)) {
+    const now = Date.now();
+    for (const s of detail.speakers) {
+      const uid = Number(s?.uid);
+      const lvl = Number(s?.level) || 0;
+      if (!Number.isFinite(uid) || uid <= 0 || isScreen(uid) || isWatcherUid(uid)) continue;
+      if (lvl >= 0.08) nativeSpeakingHoldUntil.set(uid, now + NATIVE_SPEAKING_HOLD_MS);
+    }
+  } else if (detail.type === 'token-will-expire' || detail.type === 'token-did-expire') {
+    const epoch = r.voiceEpoch || 0;
+    api('ticket', { screen: false }, r.session).then(tkt => {
+      if (room !== r || !r.joined || (r.voiceEpoch || 0) !== epoch || !isNativeAgoraVoice(r)) return;
+      if (detail.type === 'token-did-expire') {
+        const userVolumes = {};
+        if (r.memberVolumes) {
+          for (const [uid] of r.memberVolumes.entries()) userVolumes[String(uid)] = effectiveVoiceVolume(r, uid);
+        }
+        window.iosApp.voiceJoin({
+          appId: tkt.appId,
+          channel: tkt.channel,
+          token: tkt.token,
+          uid: Number(tkt.uid),
+          muted: !r.mic || Boolean(r.mic.muted) || Boolean(r.serverMuted),
+          deafened: Boolean(r.deafened || r.serverDeafened),
+          micGain: Math.max(0, Math.min(200, Number(prefs.micGain ?? 100))),
+          userVolumes,
+        });
+      } else {
+        window.iosApp.voiceRenewToken(tkt.token);
+      }
+    }).catch(() => {});
+  }
+});
 const baseUid = uid => {
   const n = Number(uid);
   return n - (n % 2);
@@ -525,7 +669,6 @@ function currentJoinInvite() {
 function canSubmitEntry() {
   if (busy || !window.isSecureContext || !trimmedNickname()) return false;
   if (entryMode === 'create') {
-    if (selectedCreateEngine === 'agora' && !sdk) return false;
     return Boolean(hostPinInput?.value.trim());
   }
   return Boolean(currentJoinInvite());
@@ -635,14 +778,14 @@ let screenMuted = false;
 let lastScreenVol = 100;
 
 function effectiveVoiceVolume(r, uid) {
-  if (r.deafened) return 0;
+  if (r.deafened || r.serverDeafened) return 0;
   const base = r.memberVolumes.get(Number(uid)) ?? 100;
   const master = Math.max(0, Math.min(100, Number(prefs.outputGain ?? 100))) / 100;
   return Math.round(base * master);
 }
 
 function effectiveScreenVolume() {
-  if (screenMuted) return 0;
+  if (room?.serverDeafened || screenMuted) return 0;
   const master = Math.max(0, Math.min(100, Number(prefs.outputGain ?? 100))) / 100;
   return Math.round(Number($('screenVol').value) * master);
 }
@@ -660,11 +803,17 @@ function updateScreenMuteUI() {
 function applyAudioVolumes(r) {
   if (!r?.joined) return;
   const screenVol = effectiveScreenVolume();
+  if (isNativeAgoraVoice(r)) {
+    try { window.iosApp.voiceSetDeafen(Boolean(r.deafened || r.serverDeafened)); } catch {}
+    for (const [uid] of (r.memberVolumes || [])) {
+      try { window.iosApp.voiceSetUserVolume(uid, effectiveVoiceVolume(r, uid)); } catch {}
+    }
+  }
   for (const u of r.client.remoteUsers) {
-    if (ownsScreen(r, u.uid) || !u.audioTrack) continue;
+    if (ownsScreen(r, u.uid) || isIgnoredRemoteUid(r, u.uid) || !u.audioTrack) continue;
     if (isScreen(u.uid)) {
       u.audioTrack.setVolume(screenVol);
-    } else {
+    } else if (!isNativeAgoraVoice(r)) {
       u.audioTrack.setVolume(effectiveVoiceVolume(r, u.uid));
     }
   }
@@ -672,6 +821,61 @@ function applyAudioVolumes(r) {
 
 let drawerOpen = window.innerWidth >= 960;
 let drawerTab = 'members'; // 'members' | 'chat'
+let drawerCloseTimer = null;
+const detailsCloseTimers = new WeakMap();
+const prefersReducedMotion = () => Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+
+function cancelDetailsClose(el) {
+  const timer = el ? detailsCloseTimers.get(el) : null;
+  if (timer) {
+    clearTimeout(timer);
+    detailsCloseTimers.delete(el);
+  }
+  if (el?.dataset?.closing) delete el.dataset.closing;
+}
+
+function closeDetailsPopover(el, immediate = false) {
+  if (!el) return;
+  if (immediate || prefersReducedMotion() || !el.open) {
+    cancelDetailsClose(el);
+    el.open = false;
+    return;
+  }
+  if (el.dataset.closing === 'true') return;
+  el.dataset.closing = 'true';
+  const prev = detailsCloseTimers.get(el);
+  if (prev) clearTimeout(prev);
+  const timer = setTimeout(() => {
+    detailsCloseTimers.delete(el);
+    if (el.dataset.closing === 'true') {
+      delete el.dataset.closing;
+      el.open = false;
+    }
+  }, 180);
+  detailsCloseTimers.set(el, timer);
+}
+
+function bindDetailsCloseAnimation(el, popoverSelector) {
+  const summary = el?.querySelector('summary');
+  if (!el || !summary) return;
+  summary.addEventListener('click', e => {
+    if (el.dataset.closing === 'true') {
+      e.preventDefault();
+      cancelDetailsClose(el);
+      const pop = popoverSelector ? el.querySelector(popoverSelector) : null;
+      if (pop) {
+        pop.style.setProperty('animation', 'none', 'important');
+        void pop.offsetWidth;
+        pop.style.removeProperty('animation');
+      }
+      return;
+    }
+    if (el.open) {
+      e.preventDefault();
+      closeDetailsPopover(el);
+    }
+  });
+}
 
 const AVATAR_PRESETS = [
   { id: 'preset:pink',   circleSrc: '/avatars/girl-pink-circle.jpg',   popSrc: '/avatars/girl-pink-pop.png',   bg: '#382236', accent: '#f472b6', label: '樱花贝雷' },
@@ -680,6 +884,12 @@ const AVATAR_PRESETS = [
   { id: 'preset:mint',   circleSrc: '/avatars/girl-mint-circle.jpg',   popSrc: '/avatars/girl-mint-pop.png',   bg: '#183631', accent: '#34d399', label: '薄荷开黑' },
   { id: 'preset:peach',  circleSrc: '/avatars/girl-peach-circle.jpg',  popSrc: '/avatars/girl-peach-pop.png',  bg: '#3c291f', accent: '#fbbf24', label: '蜜桃烘焙' },
   { id: 'preset:red',    circleSrc: '/avatars/girl-red-circle.jpg',    popSrc: '/avatars/girl-red-pop.png',    bg: '#401e29', accent: '#fb7185', label: '狐面巫女' },
+  { id: 'preset:indigo', circleSrc: '/avatars/girl-indigo-circle.jpg', popSrc: '/avatars/girl-indigo-pop.png', bg: '#1b2347', accent: '#818cf8', label: '银河学院' },
+  { id: 'preset:sage',   circleSrc: '/avatars/girl-sage-circle.jpg',   popSrc: '/avatars/girl-sage-pop.png',   bg: '#203320', accent: '#84cc16', label: '森系花精' },
+  { id: 'preset:berry',  circleSrc: '/avatars/girl-berry-circle.jpg',  popSrc: '/avatars/girl-berry-pop.png',  bg: '#3b1b32', accent: '#e879f9', label: '莓果甜心' },
+  { id: 'preset:lemon',  circleSrc: '/avatars/girl-lemon-circle.jpg',  popSrc: '/avatars/girl-lemon-pop.png',  bg: '#3a3519', accent: '#fde047', label: '柠檬汽水' },
+  { id: 'preset:coral',  circleSrc: '/avatars/girl-coral-circle.jpg',  popSrc: '/avatars/girl-coral-pop.png',  bg: '#3e231c', accent: '#fb923c', label: '珊瑚人鱼' },
+  { id: 'preset:silver', circleSrc: '/avatars/girl-silver-circle.jpg', popSrc: '/avatars/girl-silver-pop.png', bg: '#232c38', accent: '#e2e8f0', label: '雪国精灵' },
 ];
 function pickDefaultPreset(seedStr) {
   const str = String(seedStr || 'tide');
@@ -976,7 +1186,37 @@ function syncWorkspaceLayout() {
   }
 
   if (rightDrawer) {
-    rightDrawer.hidden = !joined || !drawerOpen;
+    if (!joined) {
+      if (drawerCloseTimer) { clearTimeout(drawerCloseTimer); drawerCloseTimer = null; }
+      delete rightDrawer.dataset.closing;
+      rightDrawer.hidden = true;
+    } else if (drawerOpen) {
+      if (drawerCloseTimer) { clearTimeout(drawerCloseTimer); drawerCloseTimer = null; }
+      const wasClosing = rightDrawer.dataset.closing === 'true';
+      delete rightDrawer.dataset.closing;
+      rightDrawer.hidden = false;
+      if (wasClosing) {
+        rightDrawer.style.setProperty('animation', 'none', 'important');
+        void rightDrawer.offsetWidth;
+        rightDrawer.style.removeProperty('animation');
+      }
+    } else if (!rightDrawer.hidden) {
+      if (prefersReducedMotion()) {
+        if (drawerCloseTimer) { clearTimeout(drawerCloseTimer); drawerCloseTimer = null; }
+        delete rightDrawer.dataset.closing;
+        rightDrawer.hidden = true;
+      } else if (rightDrawer.dataset.closing !== 'true') {
+        rightDrawer.dataset.closing = 'true';
+        if (drawerCloseTimer) clearTimeout(drawerCloseTimer);
+        drawerCloseTimer = setTimeout(() => {
+          drawerCloseTimer = null;
+          if (rightDrawer.dataset.closing === 'true') {
+            delete rightDrawer.dataset.closing;
+            rightDrawer.hidden = true;
+          }
+        }, 210);
+      }
+    }
   }
   if (membersPane) membersPane.hidden = drawerTab !== 'members';
   if (drawerChatSlot) drawerChatSlot.hidden = drawerTab !== 'chat';
@@ -1044,9 +1284,11 @@ function controls() {
   }
   updateScreenMuteUI();
   $('mic').setAttribute('aria-pressed', String(Boolean(r?.mic)));
-  $('mic').title = r?.mic ? t('micCloseTitle') : t('micOpenTitle');
-  $('deafen').setAttribute('aria-pressed', String(Boolean(r?.deafened)));
-  $('deafen').title = r?.deafened ? t('deafenOnTitle') : t('deafenOffTitle');
+  $('mic').dataset.serverLocked = String(Boolean(r?.serverMuted));
+  $('mic').title = r?.serverMuted ? t('serverMutedTitle') : (r?.mic ? t('micCloseTitle') : t('micOpenTitle'));
+  $('deafen').setAttribute('aria-pressed', String(Boolean(r?.deafened || r?.serverDeafened)));
+  $('deafen').dataset.serverLocked = String(Boolean(r?.serverDeafened));
+  $('deafen').title = r?.serverDeafened ? t('serverDeafenedTitle') : (r?.deafened ? t('deafenOnTitle') : t('deafenOffTitle'));
   $('share').setAttribute('aria-pressed', String(Boolean(r?.screen)));
   $('share').title = !canShare ? t('shareDesktopOnlyTitle') : (r?.screen ? t('shareSwitchTitle') : t('shareStartTitle'));
 }
@@ -1088,9 +1330,23 @@ function syncNamesFromMap(r, membersObj, profilesObj) {
       const prev = r.profiles.get(uid);
       const nextAv = prof.avatar || '';
       const nextBg = prof.bg || '';
-      if (!prev || prev.avatar !== nextAv || prev.bg !== nextBg || prev.name !== (prof.name || '')) {
-        r.profiles.set(uid, { name: prof.name || r.names.get(uid) || '', avatar: nextAv, bg: nextBg });
+      const nextSM = Boolean(prof.serverMuted);
+      const nextSD = Boolean(prof.serverDeafened);
+      if (
+        !prev || prev.avatar !== nextAv || prev.bg !== nextBg || prev.name !== (prof.name || '') ||
+        Boolean(prev.serverMuted) !== nextSM || Boolean(prev.serverDeafened) !== nextSD
+      ) {
+        r.profiles.set(uid, {
+          name: prof.name || r.names.get(uid) || '',
+          avatar: nextAv,
+          bg: nextBg,
+          serverMuted: nextSM,
+          serverDeafened: nextSD,
+        });
         changed = true;
+      }
+      if (uid === Number(r.uid) && r.joined && (Boolean(r.serverMuted) !== nextSM || Boolean(r.serverDeafened) !== nextSD)) {
+        applySelfModerationState(r, nextSM, nextSD, false);
       }
     }
   }
@@ -1131,7 +1387,7 @@ function pushDesktopOverlay(r) {
   }
   const remotes = r.client.remoteUsers;
   const shares = new Set(remotes.filter(u => isScreen(u.uid) && u.hasVideo).map(u => Number(u.uid)));
-  const remoteMembers = remotes.filter(u => !isScreen(u.uid));
+  const remoteMembers = remotes.filter(u => !isScreen(u.uid) && !isIgnoredRemoteUid(r, u.uid));
   const raw = [
     { uid: r.uid, self: true, mic: Boolean(r.mic), sharing: Boolean(r.screen) },
     ...remoteMembers.map(u => ({
@@ -1185,10 +1441,12 @@ function updateSpeakingUI(r) {
 }
 
 let menuTargetUid = null;
+let menuTargetNick = '';
 const memberLastVolumes = new Map();
 
 function closeMemberMenu() {
   menuTargetUid = null;
+  menuTargetNick = '';
   const menu = $('memberMenu');
   if (menu) menu.hidden = true;
 }
@@ -1199,6 +1457,19 @@ function updateMemberMenuUI(uid, vol) {
   $('memberMenuValue').textContent = vol + '%';
   $('memberMenuMute').dataset.muted = String(muted);
   $('memberMenuIcon').setAttribute('href', muted ? '#i-volume-off' : '#i-volume');
+  const hostBox = $('memberMenuHost');
+  if (hostBox) {
+    const r = room;
+    const canMod = Boolean(r?.joined && isRoomHost(r) && Number(uid) !== Number(r.uid));
+    hostBox.hidden = !canMod;
+    if (canMod) {
+      const prof = r.profiles?.get(Number(uid));
+      const sm = Boolean(prof?.serverMuted);
+      const sd = Boolean(prof?.serverDeafened);
+      if ($('memberMenuServerMute')) $('memberMenuServerMute').setAttribute('aria-checked', String(sm));
+      if ($('memberMenuServerDeafen')) $('memberMenuServerDeafen').setAttribute('aria-checked', String(sd));
+    }
+  }
 }
 
 function setMemberVolume(uid, nextVol) {
@@ -1208,8 +1479,11 @@ function setMemberVolume(uid, nextVol) {
   r.memberVolumes.set(uid, clamped);
   if (clamped > 0) memberLastVolumes.set(uid, clamped);
   updateMemberMenuUI(uid, clamped);
+  if (isNativeAgoraVoice(r)) {
+    try { window.iosApp.voiceSetUserVolume(uid, effectiveVoiceVolume(r, uid)); } catch {}
+  }
   const remote = r.client.remoteUsers.find(u => Number(u.uid) === uid);
-  if (remote?.audioTrack) {
+  if (remote?.audioTrack && !isNativeAgoraVoice(r)) {
     remote.audioTrack.setVolume(effectiveVoiceVolume(r, uid));
   }
 }
@@ -1219,6 +1493,7 @@ function openMemberMenu(uid, memberNick, clientX, clientY) {
   const menu = $('memberMenu');
   if (!r?.joined || !menu) return;
   menuTargetUid = uid;
+  menuTargetNick = memberNick;
   const vol = r.memberVolumes.get(uid) ?? 100;
   $('memberMenuName').textContent = memberNick;
   $('memberMenuRange').setAttribute('aria-label', t('memberVolSlider', { name: memberNick }));
@@ -1273,11 +1548,21 @@ function renderVoiceGrid(r, members) {
 
     const badge = document.createElement('div');
     badge.className = 'dc-voice-badge';
-    if (!member.mic) {
+    const isServerMuted = Boolean(prof?.serverMuted);
+    const isServerDeafened = Boolean(prof?.serverDeafened);
+    if (!member.mic || isServerMuted) {
       const mutedIcon = document.createElement('span');
-      mutedIcon.className = 'dc-voice-muted-ic';
+      mutedIcon.className = 'dc-voice-muted-ic' + (isServerMuted ? ' is-server-mod' : '');
+      if (isServerMuted) mutedIcon.title = t('serverMutedBadge');
       mutedIcon.appendChild(createSvgIcon('i-mic-off'));
       badge.appendChild(mutedIcon);
+    }
+    if (isServerDeafened) {
+      const deafIcon = document.createElement('span');
+      deafIcon.className = 'dc-voice-muted-ic is-server-mod';
+      deafIcon.title = t('serverDeafenedBadge');
+      deafIcon.appendChild(createSvgIcon('i-headphones-off'));
+      badge.appendChild(deafIcon);
     }
     const nameEl = document.createElement('span');
     nameEl.className = 'dc-voice-name';
@@ -1338,7 +1623,7 @@ function roster(r) {
 
   const remotes = r.client.remoteUsers;
   const shares = new Set(remotes.filter(u => isScreen(u.uid) && u.hasVideo).map(u => Number(u.uid)));
-  const remoteMembers = remotes.filter(u => !isScreen(u.uid));
+  const remoteMembers = remotes.filter(u => !isScreen(u.uid) && !isIgnoredRemoteUid(r, u.uid));
   const members = [
     { uid: r.uid, self: true, mic: Boolean(r.mic), sharing: Boolean(r.screen) },
     ...remoteMembers.map(u => ({
@@ -1393,16 +1678,29 @@ function roster(r) {
     label.textContent = memberNick + (member.self ? t('memberSelfSuffix') : '');
     label.title = member.self ? label.textContent : t('memberVolBtn', { name: memberNick });
 
+    const isServerMuted = Boolean(prof?.serverMuted);
+    const isServerDeafened = Boolean(prof?.serverDeafened);
     const micBadge = document.createElement('span');
-    micBadge.className = 'member-mic';
+    micBadge.className = 'member-mic' + (isServerMuted ? ' is-server-mod' : '');
     micBadge.dataset.mic = member.mic ? 'on' : 'off';
     micBadge.toggleAttribute('data-speaking', isSpeaking);
-    const micLabel = isSpeaking ? t('memberSpeaking') : (member.mic ? t('memberMicOn') : t('memberMicOff'));
+    const micLabel = isServerMuted
+      ? t('serverMutedBadge')
+      : (isSpeaking ? t('memberSpeaking') : (member.mic ? t('memberMicOn') : t('memberMicOff')));
     micBadge.title = micLabel;
     micBadge.setAttribute('aria-label', micLabel);
     micBadge.appendChild(createSvgIcon(member.mic ? 'i-mic' : 'i-mic-off'));
 
     nameWrap.append(miniAv, label, micBadge);
+    if (isServerDeafened) {
+      const deafBadge = document.createElement('span');
+      deafBadge.className = 'member-mic member-mod-deafen is-server-mod';
+      const deafLabel = t('serverDeafenedBadge');
+      deafBadge.title = deafLabel;
+      deafBadge.setAttribute('aria-label', deafLabel);
+      deafBadge.appendChild(createSvgIcon('i-headphones-off'));
+      nameWrap.appendChild(deafBadge);
+    }
 
     const actions = document.createElement('div');
     actions.className = 'member-actions';
@@ -1502,6 +1800,7 @@ function applyStageTransform() {
     $('stageZoomLabel').textContent = `${Number.isInteger(stageZoom) ? stageZoom : stageZoom.toFixed(1)}x`;
   }
   if ($('stageZoomBtn')) $('stageZoomBtn').setAttribute('aria-pressed', String(stageZoom > 1));
+  invalidateStageDrawBox();
 }
 
 function zoomStageAt(nextZoom, clientX, clientY) {
@@ -1535,6 +1834,14 @@ async function captureStageShot() {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+  if (typeof window.iosApp?.saveImage === 'function') {
+    try {
+      const dataUrl = canvas.toDataURL('image/png');
+      window.iosApp.saveImage(dataUrl, `startalk-shot-${Date.now()}.png`);
+      noteKey('stageShotSaved');
+      return;
+    } catch {}
+  }
   const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
   if (!blob) return;
   try {
@@ -1708,7 +2015,7 @@ function sources(r) {
     return;
   }
   const list = r.client.remoteUsers
-    .filter(u => isScreen(u.uid) && !ownsScreen(r, u.uid) && u.hasVideo)
+    .filter(u => isScreen(u.uid) && !ownsScreen(r, u.uid) && !isViewerShadowUid(u.uid) && u.hasVideo)
     .map(u => String(u.uid));
   if (r.screen) list.push('mine');
   currentStreamList = list;
@@ -1769,14 +2076,14 @@ async function reconcile(r) {
   const selected = shown;
   const isMulti = selected === 'multi';
   const multiIds = isMulti ? currentStreamList.slice(0, 4) : [];
-  const updates = r.client.remoteUsers.filter(u => !ownsScreen(r, u.uid)).flatMap(u => {
+  const updates = r.client.remoteUsers.filter(u => !ownsScreen(r, u.uid) && !isIgnoredRemoteUid(r, u.uid)).flatMap(u => {
     const screen = isScreen(u.uid);
     const id = String(u.uid);
     const wantVideo = isMulti ? multiIds.includes(id) : (id === selected);
     const wantAudio = isMulti ? (id === multiAudioTarget) : (id === selected);
     return ['audio', 'video'].map(async kind => {
       const audio = kind === 'audio';
-      const desired = (audio ? u.hasAudio : u.hasVideo) && (screen ? (audio ? wantAudio : wantVideo) : audio);
+      const desired = (audio ? u.hasAudio : u.hasVideo) && (screen ? (audio ? wantAudio : wantVideo) : (audio && !isNativeAgoraVoice(r)));
       let track = audio ? u.audioTrack : u.videoTrack;
       if (desired && !track) {
         await r.client.subscribe(u, kind);
@@ -1822,7 +2129,8 @@ function bind(r, client, screen) {
   const refresh = async expired => {
     if (stale() || (screen ? r.screen?.client !== client : r.client !== client)) return;
     try {
-      const tkt = await api('ticket', { screen }, r.session);
+      const watchOnly = !screen && isNativeAgoraVoice(r);
+      const tkt = await api('ticket', watchOnly ? { watchOnly: true } : { screen }, r.session);
       if (stale() || (screen ? r.screen?.client !== client : r.client !== client)) return;
       if (expired && client.connectionState === 'DISCONNECTED') await client.join(tkt.appId, tkt.channel, tkt.token, tkt.uid);
       else await client.renewToken(tkt.token);
@@ -1837,22 +2145,35 @@ function bind(r, client, screen) {
   clearInterval(r.vadTimer);
   r.vadTimer = setInterval(() => {
     if (stale() || !r.joined || !r.client) return;
+    if (document.hidden && !desktopApp?.updateOverlay) return;
     const now = Date.now();
-    let localRaw = 0;
-    if (r.mic && typeof r.mic.getVolumeLevel === 'function') {
-      try { localRaw = Number(r.mic.getVolumeLevel()) || 0; } catch {}
-    }
-    const localActive = Boolean(r.mic && localRaw >= SPEAKING_LEVEL_ON);
-    if (localActive) holdUntil.set(r.uid, now + SPEAKING_HOLD_MS);
+    if (isNativeAgoraVoice(r)) {
+      for (const [uid, until] of nativeSpeakingHoldUntil) {
+        if (until > now) holdUntil.set(uid, Math.max(holdUntil.get(uid) || 0, until));
+        else nativeSpeakingHoldUntil.delete(uid);
+      }
+    } else {
+      let localRaw = 0;
+      const localMediaTrack = r.mic?.getMediaStreamTrack?.();
+      const localTrackLive = Boolean(
+        r.mic && !r.mic.muted &&
+        (!localMediaTrack || (localMediaTrack.readyState === 'live' && localMediaTrack.enabled && !localMediaTrack.muted))
+      );
+      if (localTrackLive && typeof r.mic.getVolumeLevel === 'function') {
+        try { localRaw = normalizeAudioLevel(r.engine, r.mic.getVolumeLevel()); } catch {}
+      }
+      const localActive = Boolean(localTrackLive && localRaw >= SPEAKING_LEVEL_ON);
+      if (localActive) holdUntil.set(r.uid, now + SPEAKING_HOLD_MS);
 
-    const remoteThresh = localActive ? REMOTE_LEVEL_WHEN_SELF_ACTIVE : SPEAKING_LEVEL_ON;
-    for (const u of r.client.remoteUsers) {
-      const uid = Number(u.uid);
-      if (!Number.isFinite(uid) || isScreen(uid)) continue;
-      if (u.hasAudio && u.audioTrack && typeof u.audioTrack.getVolumeLevel === 'function') {
-        let lvl = 0;
-        try { lvl = Number(u.audioTrack.getVolumeLevel()) || 0; } catch {}
-        if (lvl >= remoteThresh) holdUntil.set(uid, now + SPEAKING_HOLD_MS);
+      const remoteThresh = localActive ? REMOTE_LEVEL_WHEN_SELF_ACTIVE : SPEAKING_LEVEL_ON;
+      for (const u of r.client.remoteUsers) {
+        const uid = Number(u.uid);
+        if (!Number.isFinite(uid) || isScreen(uid) || isIgnoredRemoteUid(r, uid)) continue;
+        if (u.hasAudio && u.audioTrack && typeof u.audioTrack.getVolumeLevel === 'function') {
+          let lvl = 0;
+          try { lvl = normalizeAudioLevel(r.engine, u.audioTrack.getVolumeLevel()); } catch {}
+          if (lvl >= remoteThresh) holdUntil.set(uid, now + SPEAKING_HOLD_MS);
+        }
       }
     }
 
@@ -1885,6 +2206,7 @@ function bind(r, client, screen) {
 
   client.on('user-joined', user => {
     if (stale()) return;
+    if (user && isIgnoredRemoteUid(r, user.uid)) return;
     if (room === r && user && !isScreen(user.uid)) {
       const uid = Number(user.uid);
       if (!r.knownMembers.has(uid)) {
@@ -1897,6 +2219,7 @@ function bind(r, client, screen) {
   });
   client.on('user-left', user => {
     if (stale()) return;
+    if (user && isIgnoredRemoteUid(r, user.uid)) return;
     if (user) {
       const uid = Number(user.uid);
       if (isScreen(uid)) {
@@ -1910,6 +2233,7 @@ function bind(r, client, screen) {
   });
   client.on('user-published', (user, mediaType) => {
     if (stale()) return;
+    if (user && isIgnoredRemoteUid(r, user.uid)) return;
     if (room === r && user) {
       const uid = Number(user.uid);
       if (!isScreen(uid) && !r.knownMembers.has(uid)) {
@@ -1928,6 +2252,7 @@ function bind(r, client, screen) {
   });
   client.on('user-unpublished', (user, mediaType) => {
     if (stale()) return;
+    if (user && isIgnoredRemoteUid(r, user.uid)) return;
     if (user) {
       const uid = Number(user.uid);
       if (mediaType === 'audio' && !isScreen(uid)) {
@@ -1959,13 +2284,13 @@ async function ensureAgoraConnected(r) {
   const epoch = r.voiceEpoch || 0;
   r.agoraRejoinPromise = (async () => {
     try {
-      const tkt = await api('ticket', { screen: false }, r.session);
+      const tkt = await api('ticket', isNativeAgoraVoice(r) ? { watchOnly: true } : { screen: false }, r.session);
       if (room !== r || !r.joined || r.switchingEngine || (r.voiceEpoch || 0) !== epoch || !r.client) return;
       if (r.client.connectionState === 'DISCONNECTED') {
         await r.client.join(tkt.appId, tkt.channel, tkt.token, tkt.uid);
       }
       if (room !== r || !r.joined || r.switchingEngine || (r.voiceEpoch || 0) !== epoch) return;
-      if (r.mic && r.micWanted && r.client.connectionState === 'CONNECTED') {
+      if (!isNativeAgoraVoice(r) && r.mic && r.micWanted && r.client.connectionState === 'CONNECTED') {
         try { await r.client.publish(r.mic); } catch {}
       }
       refreshMembers(r);
@@ -2035,6 +2360,10 @@ function applyLiveMicGain() {
       micTestState.gainNode.gain.value = linear;
     }
   }
+  if (isNativeAgoraVoice(room)) {
+    try { window.iosApp.voiceSetMicGain(val); } catch {}
+    return;
+  }
   if (room?.engine === 'agora' && room?.mic?.setVolume) {
     try { room.mic.setVolume(val); } catch {}
     return;
@@ -2064,7 +2393,12 @@ async function wrapMicAudioWithGain(engine, audioTrack) {
   try {
     ctx = new AudioCtx({ latencyHint: 'interactive' });
     activeMicGainCtx = ctx;
-    if (ctx.state === 'suspended') {
+    ctx.onstatechange = () => {
+      if (activeMicGainCtx === ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted')) {
+        ctx.resume().catch(() => {});
+      }
+    };
+    if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
       await Promise.race([
         ctx.resume().catch(() => {}),
         new Promise(res => setTimeout(res, 250)),
@@ -2092,13 +2426,28 @@ async function wrapMicAudioWithGain(engine, audioTrack) {
     const outTrack = dest.stream.getAudioTracks()[0];
     if (!outTrack) throw new Error('no-mic-gain-track');
     const wrapped = wrapLocalAudioTrack(outTrack);
+    wrapped._rawTrack = raw;
+    wrapped._gainCtx = ctx;
+    const onRawIssue = () => {
+      if (closed) return;
+      scheduleLocalMicRecovery(room);
+    };
+    try {
+      raw.addEventListener('ended', onRawIssue);
+      raw.addEventListener('mute', onRawIssue);
+    } catch {}
     const origClose = wrapped.close.bind(wrapped);
     let closed = false;
     wrapped.close = () => {
       if (closed) return;
       closed = true;
+      try {
+        raw.removeEventListener('ended', onRawIssue);
+        raw.removeEventListener('mute', onRawIssue);
+      } catch {}
       if (activeMicGainNode === gain) activeMicGainNode = null;
       if (activeMicGainCtx === ctx) activeMicGainCtx = null;
+      try { ctx.onstatechange = null; } catch {}
       try { src.disconnect(); gain.disconnect(); comp.disconnect(); } catch {}
       try { ctx.close().catch(() => {}); } catch {}
       try { audioTrack.close(); } catch {}
@@ -2199,6 +2548,8 @@ async function teardownVoice(r) {
   closeMemberMenu();
   video(null);
   try { oldMic?.close(); } catch {}
+  try { window.iosApp?.voiceLeave?.(); } catch {}
+  nativeSpeakingHoldUntil.clear();
   try { await oldClient?.leave(); } catch {}
 }
 
@@ -2213,7 +2564,10 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0) {
     return false;
   }
   if (nextEngine === previousEngine) return false;
-  if (nextEngine === 'agora' && !sdk) { noteKey('noteNoSdk'); return false; }
+  if (nextEngine === 'agora') {
+    try { await ensureAgoraSdk(); } catch { noteKey('noteNoSdk'); return false; }
+    if (!r?.joined || room !== r || r.switchingEngine) return false;
+  }
 
   const wantsMic = Boolean(r.mic) || Boolean(r.micWanted);
   const wasMicMuted = Boolean(r.mic?.muted) && !micTestState?.pausedRoomMic;
@@ -2252,31 +2606,42 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0) {
     newClient = client;
     r.client = client;
     bind(r, client, false);
-    await client.join(appId, channel, token, uid);
-    if (room !== r) { try { await client.leave(); } catch {} return false; }
+    if (nextEngine === 'agora') {
+      await joinAgoraWithHybridSupport(r, client, { appId, channel, token, uid });
+    } else {
+      await client.join(appId, channel, token, uid);
+    }
+    if (room !== r) { try { await client.leave(); } catch {} try { window.iosApp?.voiceLeave?.(); } catch {} return false; }
 
     if (wantsMic) {
-      // Give OS audio drivers (Windows WASAPI / iOS CoreAudio) a brief moment to release the old engine's mic
-      // before the new engine grabs it, and isolate mic restore so a driver/gesture error NEVER tears down the joined room.
-      await new Promise(res => setTimeout(res, 150));
-      if (room !== r) { try { await client.leave(); } catch {} return false; }
-      try {
-        const mic = await createMicTrackForEngine(nextEngine);
-        if (room !== r) { try { mic.close(); } catch {} try { await client.leave(); } catch {} return false; }
+      if (isNativeAgoraVoice(r)) {
+        const stub = createNativeMicStub(wasMicMuted);
+        try { window.iosApp.voiceSetMute(wasMicMuted); } catch {}
+        r.mic = stub;
+        r.micWanted = true;
+      } else {
+        // Give OS audio drivers (Windows WASAPI / iOS CoreAudio) a brief moment to release the old engine's mic
+        // before the new engine grabs it, and isolate mic restore so a driver/gesture error NEVER tears down the joined room.
+        await new Promise(res => setTimeout(res, 150));
+        if (room !== r) { try { await client.leave(); } catch {} return false; }
         try {
-          if (wasMicMuted && mic.setMuted) await mic.setMuted(true);
-          await client.publish(mic);
-          r.mic = mic;
-          r.micWanted = true;
-        } catch (pubErr) {
-          try { mic.close(); } catch {}
-          throw pubErr;
+          const mic = await createMicTrackForEngine(nextEngine);
+          if (room !== r) { try { mic.close(); } catch {} try { await client.leave(); } catch {} return false; }
+          try {
+            if (wasMicMuted && mic.setMuted) await mic.setMuted(true);
+            await client.publish(mic);
+            r.mic = mic;
+            r.micWanted = true;
+          } catch (pubErr) {
+            try { mic.close(); } catch {}
+            throw pubErr;
+          }
+        } catch (micErr) {
+          r.mic = null;
+          r.micWanted = false;
+          r.speaking.delete(r.uid);
+          noteError(micErr);
         }
-      } catch (micErr) {
-        r.mic = null;
-        r.micWanted = false;
-        r.speaking.delete(r.uid);
-        noteError(micErr);
       }
     }
     // Fresh join time keeps the incoming member chimes quiet while peers re-announce.
@@ -2284,6 +2649,7 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0) {
   } catch (e) {
     failure = e;
     if (newClient) { try { await newClient.leave(); } catch {} }
+    if (r.client === newClient) r.client = null;
   } finally {
     r.switchingEngine = null;
   }
@@ -2305,7 +2671,12 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0) {
   }
 
   noteError(failure);
-  if (attempt === 0) await applyEngineSwitch(r, previousEngine, 1).catch(() => {});
+  if (attempt === 0) {
+    const rolledBack = await applyEngineSwitch(r, previousEngine, 1).catch(() => false);
+    if (!rolledBack && room === r) setState('RECONNECTING');
+  } else {
+    setState('RECONNECTING');
+  }
   controls();
   if (queued && queued !== r.engine) applyEngineSwitch(r, queued, 0).catch(() => {});
   return false;
@@ -2371,7 +2742,7 @@ async function join() {
       setEntryMode('join'); // also syncs the Join/Create tab + fields (was only setting the variable)
     }
     const engine = VALID_ENGINES.includes(res.engine) ? res.engine : 'agora';
-    if (engine === 'agora' && !sdk) throw Object.assign(new Error(t('noteNoSdk')), { i18nKey: 'noteNoSdk' });
+    if (engine === 'agora') await ensureAgoraSdk();
     const r = {
       ...res,
       engine,
@@ -2385,7 +2756,9 @@ async function join() {
       joinedAt: 0,
       mic: null,
       screen: null,
-      deafened: false,
+      deafened: Boolean(res.serverDeafened),
+      serverMuted: Boolean(res.serverMuted),
+      serverDeafened: Boolean(res.serverDeafened),
       names: new Map([[res.uid, res.nickname || nickname]]),
       profiles: new Map([[res.uid, { name: res.nickname || nickname, avatar: res.avatar || selectedAvatar, bg: res.avatarBg || selectedAvatarBg }]]),
       knownMembers: new Set([res.uid]),
@@ -2407,13 +2780,19 @@ async function join() {
     bind(r, r.client, false);
     // cf/p2p signal over the chat socket, so it must be up before the handshake.
     if (engine !== 'agora') connectChat(r);
-    await r.client.join(res.appId, res.channel, res.token, res.uid);
+    if (engine === 'agora') {
+      await joinAgoraWithHybridSupport(r, r.client, { appId: res.appId, channel: res.channel, token: res.token, uid: res.uid });
+    } else {
+      await r.client.join(res.appId, res.channel, res.token, res.uid);
+    }
     if (room !== r) {
       try { await r.client.leave(); } catch {}
+      try { window.iosApp?.voiceLeave?.(); } catch {}
       return;
     }
     for (const u of r.client.remoteUsers) {
       const uid = Number(u.uid);
+      if (isIgnoredRemoteUid(r, uid)) continue;
       if (isScreen(uid) && u.hasVideo && !ownsScreen(r, uid)) r.activeRemoteScreens.add(uid);
       else if (!isScreen(uid)) r.knownMembers.add(uid);
     }
@@ -2442,6 +2821,10 @@ function micConfig() {
 async function rebuildLiveMic() {
   const r = room;
   if (!r?.joined || !r.mic || r.rebuildingMic) return;
+  if (isNativeAgoraVoice(r) || r.mic._native) {
+    syncLocalMicPublishState(r);
+    return;
+  }
   r.rebuildingMic = true;
   const prev = r.mic;
   const wasMuted = Boolean(prev.muted);
@@ -2474,19 +2857,66 @@ async function rebuildLiveMic() {
   }
 }
 
+async function applySelfModerationState(r, nextMuted, nextDeafened, notify = true) {
+  if (!r || room !== r) return;
+  const prevMuted = Boolean(r.serverMuted);
+  const prevDeafened = Boolean(r.serverDeafened);
+  r.serverMuted = Boolean(nextMuted);
+  r.serverDeafened = Boolean(nextDeafened);
+
+  if (r.serverMuted && r.mic) {
+    const track = r.mic;
+    r.mic = null;
+    r.micWanted = false;
+    r.speaking.delete(r.uid);
+    try { if (!track._native) await r.client.unpublish(track); } catch {}
+    try { track.close(); } catch {}
+    sfx.micOff();
+  }
+  if (r.serverDeafened) {
+    r.deafened = true;
+    if (!prevDeafened && notify) sfx.deafen();
+  } else if (prevDeafened) {
+    r.deafened = false;
+    if (notify) sfx.undeafen();
+  }
+  applyAudioVolumes(r);
+  controls();
+  roster(r);
+  if (notify) {
+    if (r.serverDeafened !== prevDeafened) {
+      noteKey(r.serverDeafened ? 'serverDeafenedByHostNote' : 'serverUndeafenedByHostNote');
+    } else if (r.serverMuted !== prevMuted) {
+      noteKey(r.serverMuted ? 'serverMutedByHostNote' : 'serverUnmutedByHostNote');
+    }
+  }
+}
+
 async function microphone() {
   const r = room;
   if (!r?.joined) return;
+  if (!r.mic && r.serverMuted) {
+    noteKey('serverMutedBlockedNote');
+    return;
+  }
   await stopMicTest(false);
   if (r.mic) {
     const track = r.mic;
-    try { await r.client.unpublish(track); } catch {} finally {
+    try {
+      if (!track._native) await r.client.unpublish(track);
+    } catch {} finally {
       try { track.close(); } catch {}
       r.mic = null;
       r.micWanted = false;
       r.speaking.delete(r.uid);
     }
     sfx.micOff();
+  } else if (isNativeAgoraVoice(r)) {
+    const stub = createNativeMicStub(false);
+    try { window.iosApp.voiceSetMute(false); } catch {}
+    r.mic = stub;
+    r.micWanted = true;
+    sfx.micOn();
   } else {
     if (r.engine === 'agora' && r.client?.connectionState === 'DISCONNECTED') {
       await ensureAgoraConnected(r);
@@ -2517,6 +2947,10 @@ async function microphone() {
 function toggleDeafen() {
   const r = room;
   if (!r?.joined) return;
+  if (r.serverDeafened) {
+    noteKey('serverDeafenedBlockedNote');
+    return;
+  }
   r.deafened = !r.deafened;
   if (r.deafened) sfx.deafen();
   else sfx.undeafen();
@@ -3244,9 +3678,16 @@ function metrics(data = {}) {
 
 function measure(r) {
   if (!r?.joined || room !== r || r.switchingEngine) return;
+  if (document.hidden) return;
   const client = r.client;
   if (!client) return;
   const watching = Number(shown) || null;
+  const qualityOpen = Boolean($('quality')?.open);
+  if (!watching && !r.screen && !qualityOpen) {
+    const now = Date.now();
+    if (r.lastIdleMeasureAt && (now - r.lastIdleMeasureAt) < 15000) return;
+    r.lastIdleMeasureAt = now;
+  }
   // cf/p2p sample on demand; the Agora SDK has no refreshStats, so this is a no-op there.
   client.refreshStats?.(watching);
   r.screen?.client?.refreshStats?.(0);
@@ -3287,7 +3728,7 @@ function measure(r) {
 async function closeRoom() {
   const r = room;
   if (!r?.joined || !r.roomCode) return;
-  $('roomInvite').open = false;
+  closeDetailsPopover($('roomInvite'), true);
   await api('close', {}, r.session);
   try { sessionStorage.removeItem('tide-invite'); } catch {}
   if (roomCodeInput) roomCodeInput.value = '';
@@ -3296,6 +3737,8 @@ async function closeRoom() {
 }
 
 async function leave(notifyLeave = true) {
+  closeDetailsPopover($('roomInvite'), true);
+  closeDetailsPopover($('roomEngine'), true);
   if (desktopApp?.setMicHotkey) desktopApp.setMicHotkey('').catch(() => {});
   await stopMicTest(false);
   const r = room;
@@ -3315,10 +3758,16 @@ async function leave(notifyLeave = true) {
     clearInterval(r.timer); clearInterval(r.vadTimer); clearTimeout(r.retry); video(null);
     disconnectChat(r);
     r.mic?.close();
+    try { window.iosApp?.voiceLeave?.(); } catch {}
+    nativeSpeakingHoldUntil.clear();
     const tasks = [stopScreen(r), r.client ? r.client.leave() : Promise.resolve()];
     if (notifyLeave) tasks.push(api('leave', {}, r.session));
     await Promise.allSettled(tasks);
   }
+  clearTimeout(remoteHealTimer); remoteHealTimer = null;
+  clearTimeout(micRecoverTimer); micRecoverTimer = null;
+  memberLastVolumes.clear();
+  suspendOrCloseMeterCtx();
   resetChatUI();
   roster(null); metrics(); video(null);
   setState('IDLE');
@@ -3340,7 +3789,23 @@ function updateCodecHint() {
   hint.hidden = !(room?.screen && room.screen.activeCodec !== prefs.codec);
 }
 
+function syncLocalMicPublishState(r) {
+  if (!r?.joined) return;
+  const shouldBeMuted = !r.mic || Boolean(r.mic.muted) || Boolean(r.serverMuted);
+  if (isNativeAgoraVoice(r)) {
+    try { window.iosApp?.voiceSyncMute?.(shouldBeMuted); } catch {}
+    return;
+  }
+  if (r.mic && typeof r.mic.setMuted === 'function') {
+    try { Promise.resolve(r.mic.setMuted(shouldBeMuted)).catch(() => {}); } catch {}
+  }
+}
+
 async function applySpeakerDevice(deviceId) {
+  if (window.iosApp?.isNativeIos) {
+    syncLocalMicPublishState(room);
+    return;
+  }
   if (!supportsSinkId) return;
   const sink = deviceId || '';
   if (audioCtx && typeof audioCtx.setSinkId === 'function') {
@@ -3352,12 +3817,169 @@ async function applySpeakerDevice(deviceId) {
   if (room?.joined) {
     const target = room.engine === 'agora' ? (deviceId || 'default') : sink;
     for (const u of room.client.remoteUsers) {
+      if (isIgnoredRemoteUid(room, u.uid)) continue;
       if (u.audioTrack?.setPlaybackDevice) {
         await u.audioTrack.setPlaybackDevice(target).catch(() => {});
       }
     }
   }
+  syncLocalMicPublishState(room);
 }
+
+let nativeAudioDevices = { inputs: [], activeInputId: '', outputName: '' };
+
+function renderPopoverDevices() {
+  const micList = $('micDevList');
+  const spkList = $('deafenDevList');
+  const isNativeIos = Boolean(window.iosApp?.isNativeIos);
+
+  if (micList) {
+    micList.replaceChildren();
+    if (isNativeIos) {
+      const inputs = Array.isArray(nativeAudioDevices.inputs) ? nativeAudioDevices.inputs : [];
+      if (!inputs.length) {
+        const meta = document.createElement('div');
+        meta.className = 'pill-dev-meta';
+        meta.textContent = t('settingsDefaultMic');
+        micList.appendChild(meta);
+      } else {
+        for (const dev of inputs) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'pill-dev-item';
+          btn.setAttribute('role', 'menuitemradio');
+          const active = Boolean(dev.active || (dev.id && dev.id === nativeAudioDevices.activeInputId));
+          btn.dataset.active = String(active);
+          btn.setAttribute('aria-checked', String(active));
+          const lbl = document.createElement('span');
+          lbl.className = 'pill-dev-item-label';
+          lbl.textContent = dev.label || t('settingsDefaultMic');
+          const chk = document.createElement('span');
+          chk.className = 'pill-dev-item-check';
+          chk.textContent = '✓';
+          btn.append(lbl, chk);
+          btn.onclick = () => {
+            try { window.iosApp?.setAudioInput?.(dev.id || ''); } catch {}
+            syncLocalMicPublishState(room);
+            if ($('micVolPopover')) $('micVolPopover').hidden = true;
+          };
+          micList.appendChild(btn);
+        }
+      }
+    } else {
+      const micSel = $('micSelect');
+      const opts = micSel ? [...micSel.options] : [];
+      const cur = micSel ? micSel.value : (prefs.micId || '');
+      for (const opt of opts) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pill-dev-item';
+        btn.setAttribute('role', 'menuitemradio');
+        const active = opt.value === cur;
+        btn.dataset.active = String(active);
+        btn.setAttribute('aria-checked', String(active));
+        const lbl = document.createElement('span');
+        lbl.className = 'pill-dev-item-label';
+        lbl.textContent = opt.textContent;
+        const chk = document.createElement('span');
+        chk.className = 'pill-dev-item-check';
+        chk.textContent = '✓';
+        btn.append(lbl, chk);
+        btn.onclick = async () => {
+          if (micSel) micSel.value = opt.value;
+          await switchMicDevice(opt.value);
+          if ($('micVolPopover')) $('micVolPopover').hidden = true;
+        };
+        micList.appendChild(btn);
+      }
+      if (opts.length <= 1) {
+        const authBtn = document.createElement('button');
+        authBtn.type = 'button';
+        authBtn.className = 'pill-dev-item is-action';
+        authBtn.textContent = t('popDeviceNeedAuth');
+        authBtn.onclick = async () => {
+          authBtn.disabled = true;
+          try { await populateDevices(true); } finally { authBtn.disabled = false; }
+        };
+        micList.appendChild(authBtn);
+      }
+    }
+  }
+
+  if (spkList) {
+    spkList.replaceChildren();
+    if (isNativeIos) {
+      const routeBtn = document.createElement('button');
+      routeBtn.type = 'button';
+      routeBtn.className = 'pill-dev-item is-action';
+      routeBtn.textContent = t('popIosRoutePicker');
+      routeBtn.onclick = () => {
+        try { window.iosApp?.openAudioRoutePicker?.(); } catch {}
+        if ($('deafenVolPopover')) $('deafenVolPopover').hidden = true;
+      };
+      spkList.appendChild(routeBtn);
+      if (nativeAudioDevices.outputName) {
+        const meta = document.createElement('div');
+        meta.className = 'pill-dev-meta';
+        meta.textContent = t('popIosCurrentOutput', { name: nativeAudioDevices.outputName });
+        spkList.appendChild(meta);
+      }
+    } else if (!supportsSinkId) {
+      const meta = document.createElement('div');
+      meta.className = 'pill-dev-meta';
+      meta.textContent = t('settingsSpeakerUnsupported');
+      spkList.appendChild(meta);
+    } else {
+      const spkSel = $('speakerSelect');
+      const opts = spkSel ? [...spkSel.options] : [];
+      const cur = spkSel ? spkSel.value : (prefs.speakerId || '');
+      for (const opt of opts) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pill-dev-item';
+        btn.setAttribute('role', 'menuitemradio');
+        const active = opt.value === cur;
+        btn.dataset.active = String(active);
+        btn.setAttribute('aria-checked', String(active));
+        const lbl = document.createElement('span');
+        lbl.className = 'pill-dev-item-label';
+        lbl.textContent = opt.textContent;
+        const chk = document.createElement('span');
+        chk.className = 'pill-dev-item-check';
+        chk.textContent = '✓';
+        btn.append(lbl, chk);
+        btn.onclick = async () => {
+          if (spkSel) spkSel.value = opt.value;
+          await switchSpeakerDevice(opt.value);
+          if ($('deafenVolPopover')) $('deafenVolPopover').hidden = true;
+        };
+        spkList.appendChild(btn);
+      }
+      if (opts.length <= 1) {
+        const authBtn = document.createElement('button');
+        authBtn.type = 'button';
+        authBtn.className = 'pill-dev-item is-action';
+        authBtn.textContent = t('popDeviceNeedAuth');
+        authBtn.onclick = async () => {
+          authBtn.disabled = true;
+          try { await populateDevices(true); } finally { authBtn.disabled = false; }
+        };
+        spkList.appendChild(authBtn);
+      }
+    }
+  }
+}
+
+window.addEventListener('tide:native-audio-devices', e => {
+  const d = e?.detail;
+  if (!d) return;
+  nativeAudioDevices = {
+    inputs: Array.isArray(d.inputs) ? d.inputs : [],
+    activeInputId: String(d.activeInputId || ''),
+    outputName: String(d.outputName || ''),
+  };
+  renderPopoverDevices();
+});
 
 async function populateDevices(requestPermission = false) {
   const micSel = $('micSelect');
@@ -3412,6 +4034,7 @@ async function populateDevices(requestPermission = false) {
       spkSel.value = '';
     }
   }
+  renderPopoverDevices();
 }
 
 function syncSettingsControls() {
@@ -3544,6 +4167,58 @@ if ($('deafenPopRange')) {
 }
 syncMicGainUI();
 syncOutputGainUI();
+if ($('resetSettingsBtn')) {
+  let resetTimer = null;
+  $('resetSettingsBtn').onclick = async () => {
+    const prevConstraints = `${prefs.micId}|${prefs.aec}|${prefs.ans}|${prefs.agc}`;
+    prefs.micId = '';
+    prefs.speakerId = '';
+    prefs.aec = true;
+    prefs.ans = true;
+    prefs.agc = true;
+    prefs.codec = supportsH264 ? 'h264' : 'vp8';
+    prefs.optMode = 'detail';
+    prefs.sfx = true;
+    prefs.overlay = true;
+    prefs.closeAction = 'tray';
+    prefs.micGain = 100;
+    prefs.outputGain = 100;
+    prefs.streamGain = 160;
+    prefs.danmaku = true;
+    prefs.micHotkey = '';
+    prefs.drawColor = '#c084fc';
+    savePrefs();
+    populateDevices(false);
+    syncSettingsControls();
+    if ($('stageDanmakuBtn')) $('stageDanmakuBtn').setAttribute('aria-pressed', 'true');
+    if (desktopApp?.setCloseBehavior) desktopApp.setCloseBehavior('tray');
+    if (desktopApp?.setMicHotkey && room?.joined) desktopApp.setMicHotkey('').catch(() => {});
+    if (room) pushDesktopOverlay(room);
+    await changeShareQuality('720p60').catch(() => {});
+    applyLiveMicGain();
+    applyLiveStreamGain();
+    applyAudioVolumes(room);
+    await applySpeakerDevice('');
+    const nextConstraints = `${prefs.micId}|${prefs.aec}|${prefs.ans}|${prefs.agc}`;
+    if (room?.mic && prevConstraints !== nextConstraints) {
+      rebuildLiveMic().catch(e => noteError(e));
+    }
+    if (micTestState && prevConstraints !== nextConstraints) {
+      const keepPaused = micTestState.pausedRoomMic;
+      await stopMicTest(false);
+      await startMicTest(keepPaused);
+    }
+    sfx.toggleOn();
+    const btn = $('resetSettingsBtn');
+    if (btn) {
+      btn.textContent = t('settingsResetDone');
+      clearTimeout(resetTimer);
+      resetTimer = setTimeout(() => {
+        btn.textContent = t('settingsResetBtn');
+      }, 1800);
+    }
+  };
+}
 if ($('streamGainRange')) {
   $('streamGainRange').oninput = () => {
     const val = Math.max(100, Math.min(300, Number($('streamGainRange').value) || 160));
@@ -3588,13 +4263,21 @@ $('refreshDevices').onclick = async () => {
   btn.disabled = true;
   try { await populateDevices(true); } finally { btn.disabled = false; }
 };
-$('micSelect').onchange = async () => {
-  prefs.micId = $('micSelect').value;
+async function switchMicDevice(deviceId) {
+  prefs.micId = deviceId || '';
   savePrefs();
-  if (room?.mic) {
+  if ($('micSelect')) $('micSelect').value = prefs.micId;
+  renderPopoverDevices();
+  if (isNativeAgoraVoice(room)) {
+    try { window.iosApp?.setAudioInput?.(prefs.micId); } catch {}
+    syncLocalMicPublishState(room);
+    return;
+  }
+  if (room?.mic && !room.mic._native) {
     try {
       if (prefs.micId && room.mic.setDevice) await room.mic.setDevice(prefs.micId);
       else await rebuildLiveMic();
+      syncLocalMicPublishState(room);
     } catch (e) { noteError(e); }
   }
   if (micTestState) {
@@ -3602,12 +4285,36 @@ $('micSelect').onchange = async () => {
     await stopMicTest(false);
     await startMicTest(keepPaused);
   }
-};
-$('speakerSelect').onchange = async () => {
-  prefs.speakerId = $('speakerSelect').value;
+}
+
+async function switchSpeakerDevice(deviceId) {
+  prefs.speakerId = deviceId || '';
   savePrefs();
+  if ($('speakerSelect')) $('speakerSelect').value = prefs.speakerId;
+  renderPopoverDevices();
   await applySpeakerDevice(prefs.speakerId);
-};
+}
+
+$('micSelect').onchange = () => switchMicDevice($('micSelect').value);
+$('speakerSelect').onchange = () => switchSpeakerDevice($('speakerSelect').value);
+if ($('micDevRefresh')) {
+  $('micDevRefresh').onclick = async () => {
+    if (window.iosApp?.isNativeIos) {
+      try { window.iosApp.requestAudioDevices(); } catch {}
+    } else {
+      await populateDevices(true);
+    }
+  };
+}
+if ($('deafenDevRefresh')) {
+  $('deafenDevRefresh').onclick = async () => {
+    if (window.iosApp?.isNativeIos) {
+      try { window.iosApp.requestAudioDevices(); } catch {}
+    } else {
+      await populateDevices(true);
+    }
+  };
+}
 $('testSound').onclick = async () => {
   await applySpeakerDevice(prefs.speakerId);
   await sfx.testSpeaker(prefs.speakerId);
@@ -3837,7 +4544,7 @@ if ($('copyCodeBtn')) {
     const code = room?.roomCode;
     if (!code) return;
     try { await navigator.clipboard.writeText(code); } catch {}
-    $('roomInvite').open = false;
+    closeDetailsPopover($('roomInvite'));
     noteKey('copiedRoomCode', { code: formatRoomCode(code) });
   };
 }
@@ -3848,7 +4555,7 @@ if ($('copyLinkBtn')) {
     const baseOrigin = desktopApp?.webOrigin || location.origin;
     const url = baseOrigin.replace(/\/$/, '') + '/#' + code;
     try { await navigator.clipboard.writeText(url); } catch {}
-    $('roomInvite').open = false;
+    closeDetailsPopover($('roomInvite'));
     noteKey('copiedRoomLink');
   };
 }
@@ -3869,6 +4576,26 @@ async function kickMember(r, uid, name) {
   r.profiles.delete(uid);
   roster(r);
   noteKey('kickedMemberNote', { name });
+}
+
+async function moderateMember(r, uid, name, patch) {
+  if (!r?.joined || !isRoomHost(r)) return;
+  const res = await api('moderate', { uid, ...patch }, r.session);
+  const prev = r.profiles.get(uid) || { name: displayName(r, uid), avatar: '', bg: '' };
+  r.profiles.set(uid, {
+    ...prev,
+    serverMuted: Boolean(res?.serverMuted),
+    serverDeafened: Boolean(res?.serverDeafened),
+  });
+  roster(r);
+  if (menuTargetUid === uid) {
+    updateMemberMenuUI(uid, r.memberVolumes.get(uid) ?? 100);
+  }
+  if (typeof patch.serverMuted === 'boolean') {
+    noteKey(res?.serverMuted ? 'hostServerMutedNote' : 'hostServerUnmutedNote', { name });
+  } else if (typeof patch.serverDeafened === 'boolean') {
+    noteKey(res?.serverDeafened ? 'hostServerDeafenedNote' : 'hostServerUndeafenedNote', { name });
+  }
 }
 
 if ($('lockRoomBtn')) {
@@ -3917,21 +4644,32 @@ function sendImmediateWsPing() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') sendImmediateWsPing();
 });
+window.addEventListener('offline', () => {
+  if (room?.joined) setState('RECONNECTING');
+});
 window.addEventListener('online', () => {
-  sendImmediateWsPing();
+  if (room?.joined && room.chatWs?.readyState === WebSocket.OPEN && (Date.now() - (room.lastWsActivityAt || 0) > 5000)) {
+    try { room.chatWs.close(4000, 'network-change'); } catch {}
+  } else {
+    sendImmediateWsPing();
+  }
   if (room?.joined && (!room.chatWs || room.chatWs.readyState === WebSocket.CLOSED)) {
     clearTimeout(room.chatRetry);
     connectChat(room, true);
   }
   if (room?.joined && room.engine === 'agora' && room.client?.connectionState === 'DISCONNECTED') {
     ensureAgoraConnected(room).catch(() => {});
+  } else if (room?.joined && room.engine !== 'agora') {
+    room.client?.recoverConnection?.();
   }
 });
+bindDetailsCloseAnimation($('roomInvite'), '.invite-popover');
+bindDetailsCloseAnimation($('roomEngine'), '.engine-popover');
 document.addEventListener('click', e => {
   const inv = $('roomInvite');
-  if (inv?.open && !inv.contains(e.target)) inv.open = false;
+  if (inv?.open && !inv.contains(e.target)) closeDetailsPopover(inv);
   const eng = $('roomEngine');
-  if (eng?.open && !eng.contains(e.target)) eng.open = false;
+  if (eng?.open && !eng.contains(e.target)) closeDetailsPopover(eng);
 });
 // In-room route switch. Host-only; everyone else follows the `engine-changed` broadcast.
 if ($('inRoomEngineList')) {
@@ -3941,7 +4679,7 @@ if ($('inRoomEngineList')) {
       const r = room;
       if (!VALID_ENGINES.includes(next) || !r?.joined || !isRoomHost(r)) return;
       if (r.engine === next || r.switchingEngine || busy) return;
-      if ($('roomEngine')) $('roomEngine').open = false;
+      if ($('roomEngine')) closeDetailsPopover($('roomEngine'));
       action(async () => {
         const res = await api('engine', { engine: next }, r.session);
         await applyEngineSwitch(r, res?.engine || next);
@@ -4021,6 +4759,12 @@ function bindPillVolPopover(btn, pop, otherPop, onClickFn) {
     if (otherPop) otherPop.hidden = true;
     syncMicGainUI();
     syncOutputGainUI();
+    renderPopoverDevices();
+    if (window.iosApp?.isNativeIos) {
+      try { window.iosApp.requestAudioDevices(); } catch {}
+    } else {
+      populateDevices(false).catch(() => {});
+    }
     pop.hidden = false;
   };
   bindLongPressAction(btn, {
@@ -4095,6 +4839,26 @@ $('memberMenuMute').onclick = () => {
   const next = cur > 0 ? 0 : (memberLastVolumes.get(menuTargetUid) || 100);
   setMemberVolume(menuTargetUid, next);
 };
+if ($('memberMenuServerMute')) {
+  $('memberMenuServerMute').onclick = () => {
+    const r = room;
+    const uid = menuTargetUid;
+    const nick = menuTargetNick || (r && uid !== null ? displayName(r, uid) : '');
+    if (!r?.joined || uid === null || !isRoomHost(r)) return;
+    const cur = Boolean(r.profiles?.get(uid)?.serverMuted);
+    action(() => moderateMember(r, uid, nick, { serverMuted: !cur }));
+  };
+}
+if ($('memberMenuServerDeafen')) {
+  $('memberMenuServerDeafen').onclick = () => {
+    const r = room;
+    const uid = menuTargetUid;
+    const nick = menuTargetNick || (r && uid !== null ? displayName(r, uid) : '');
+    if (!r?.joined || uid === null || !isRoomHost(r)) return;
+    const cur = Boolean(r.profiles?.get(uid)?.serverDeafened);
+    action(() => moderateMember(r, uid, nick, { serverDeafened: !cur }));
+  };
+}
 document.addEventListener('pointerdown', e => {
   const menu = $('memberMenu');
   if (menu && !menu.hidden && !menu.contains(e.target)) closeMemberMenu();
@@ -4163,17 +4927,126 @@ if (exitFullBtn) {
     try { if (document.fullscreenElement) await document.exitFullscreen(); } catch {}
   };
 }
+function isCtxPaused(ctx) {
+  return Boolean(ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted'));
+}
+
+function resumeCtxIfNeeded(ctx) {
+  if (!isCtxPaused(ctx)) return;
+  try { ctx.resume().catch(() => {}); } catch {}
+}
+
+let remoteHealTimer = null;
+let micRecoverTimer = null;
+let micRecoverInFlight = false;
+let lastMicRecoverAt = 0;
+
+function recoverRemoteMediaPlayback(r) {
+  if (!r || room !== r || !r.joined || !r.client) return;
+  const isDeaf = Boolean(r.deafened || r.serverDeafened);
+  if (!isDeaf) {
+    const activeAudioScreen = shown === 'multi' ? multiAudioTarget : shown;
+    for (const user of r.client.remoteUsers) {
+      if (!user.audioTrack || ownsScreen(r, user.uid) || isIgnoredRemoteUid(r, user.uid)) continue;
+      if (isScreen(user.uid) && String(user.uid) !== activeAudioScreen) continue;
+      try {
+        if (typeof user.audioTrack.recoverPlayback === 'function') {
+          user.audioTrack.recoverPlayback();
+        } else {
+          user.audioTrack.play();
+        }
+      } catch {}
+    }
+  }
+  const vidEl = $('video')?.querySelector('video');
+  if (vidEl && (vidEl.paused || vidEl.ended)) vidEl.play().catch(() => {});
+  const multiGrid = $('multiVideoGrid');
+  if (multiGrid && !multiGrid.hidden) {
+    for (const mv of multiGrid.querySelectorAll('video')) {
+      if (mv.paused || mv.ended) mv.play().catch(() => {});
+    }
+  }
+}
+
+async function recoverLocalMicIfNeeded(r) {
+  if (!r || room !== r || !r.joined || r.switchingEngine) return;
+  if (r.engine === 'agora') return;
+  if (!r.mic || !r.micWanted || r.muted || r.serverMuted || !r.client) return;
+  if (micRecoverInFlight) return;
+  const now = Date.now();
+  if (now - lastMicRecoverAt < 2500) return;
+
+  const gainCtx = r.mic._gainCtx || activeMicGainCtx;
+  if (isCtxPaused(gainCtx)) {
+    try {
+      await Promise.race([
+        gainCtx.resume().catch(() => {}),
+        new Promise(res => setTimeout(res, 250)),
+      ]);
+    } catch {}
+  }
+
+  const outTrack = r.mic.getMediaStreamTrack?.();
+  const rawTrack = r.mic._rawTrack || outTrack;
+  const rawDead = !rawTrack || rawTrack.readyState === 'ended' || rawTrack.muted === true;
+  const outDead = !outTrack || outTrack.readyState === 'ended';
+  const ctxDead = Boolean(gainCtx && gainCtx.state !== 'running');
+  if (!rawDead && !outDead && !ctxDead) return;
+
+  micRecoverInFlight = true;
+  lastMicRecoverAt = Date.now();
+  const oldMic = r.mic;
+  const epoch = r.voiceEpoch || 0;
+  try {
+    const newMic = await createMicTrackForEngine(r.engine);
+    if (room !== r || !r.joined || r.switchingEngine || (r.voiceEpoch || 0) !== epoch || r.engine === 'agora') {
+      try { newMic.close(); } catch {}
+      return;
+    }
+    const shouldBeMuted = Boolean(r.muted || r.serverMuted || !r.micWanted);
+    if (shouldBeMuted) {
+      try { await newMic.setMuted(true); } catch {}
+    }
+    let swapped = false;
+    if (typeof r.client.replaceMicTrack === 'function') {
+      swapped = await r.client.replaceMicTrack(newMic);
+    }
+    if (!swapped) {
+      try { await r.client.unpublish(oldMic); } catch {}
+      try { await r.client.publish(newMic); } catch {}
+    }
+    r.mic = newMic;
+    try { oldMic.close(); } catch {}
+  } catch {
+    // Non-fatal: next foreground/gesture attempt can retry after cooldown.
+  } finally {
+    micRecoverInFlight = false;
+  }
+}
+
+function scheduleLocalMicRecovery(r) {
+  if (!r || room !== r || !r.joined || r.engine === 'agora') return;
+  if (r.muted || r.serverMuted || !r.micWanted) return;
+  clearTimeout(micRecoverTimer);
+  micRecoverTimer = setTimeout(() => {
+    recoverLocalMicIfNeeded(room).catch(() => {});
+  }, 450);
+}
+
 const resumeRemoteAudio = (fromGesture = false) => {
-  resumeAudioEngine();
-  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-  if (activeLoopbackCtx && activeLoopbackCtx.state === 'suspended') activeLoopbackCtx.resume().catch(() => {});
-  if (activeMicGainCtx && activeMicGainCtx.state === 'suspended') activeMicGainCtx.resume().catch(() => {});
+  Promise.resolve(resumeAudioEngine()).catch(() => {});
+  resumeCtxIfNeeded(audioCtx);
+  resumeCtxIfNeeded(activeLoopbackCtx);
+  resumeCtxIfNeeded(activeMicGainCtx);
   if (!room?.client) return;
-  const activeAudioScreen = shown === 'multi' ? multiAudioTarget : shown;
-  for (const user of room.client.remoteUsers) {
-    if (!user.audioTrack || ownsScreen(room, user.uid)) continue;
-    if (isScreen(user.uid) && String(user.uid) !== activeAudioScreen) continue;
-    try { user.audioTrack.play(); } catch {}
+  const isDeaf = Boolean(room.deafened || room.serverDeafened);
+  if (!isDeaf) {
+    const activeAudioScreen = shown === 'multi' ? multiAudioTarget : shown;
+    for (const user of room.client.remoteUsers) {
+      if (!user.audioTrack || ownsScreen(room, user.uid) || isIgnoredRemoteUid(room, user.uid)) continue;
+      if (isScreen(user.uid) && String(user.uid) !== activeAudioScreen) continue;
+      try { user.audioTrack.play(); } catch {}
+    }
   }
   const vidEl = $('video')?.querySelector('video');
   if (vidEl && vidEl.paused) vidEl.play().catch(() => {});
@@ -4184,14 +5057,29 @@ const resumeRemoteAudio = (fromGesture = false) => {
     }
   }
   const anySuspended = Boolean(
-    (audioCtx && audioCtx.state === 'suspended') ||
-    (activeLoopbackCtx && activeLoopbackCtx.state === 'suspended') ||
-    (activeMicGainCtx && activeMicGainCtx.state === 'suspended')
+    isCtxPaused(audioCtx) ||
+    isCtxPaused(activeLoopbackCtx) ||
+    isCtxPaused(activeMicGainCtx)
   );
   if (fromGesture || !anySuspended) $('unmute').hidden = true;
 };
 
+function triggerForegroundAudioHeal() {
+  if (!room?.joined) return;
+  resumeRemoteAudio();
+  clearTimeout(remoteHealTimer);
+  remoteHealTimer = setTimeout(() => {
+    Promise.resolve(resumeAudioEngine()).then(() => {
+      recoverRemoteMediaPlayback(room);
+    }).catch(() => {
+      recoverRemoteMediaPlayback(room);
+    });
+  }, 200);
+  scheduleLocalMicRecovery(room);
+}
+
 function updateMediaSession(r) {
+  try { window.iosApp?.setKeepAwake?.(Boolean(r?.joined)); } catch {}
   // On iOS, do not force mediaSession playbackState='playing' or a silent looping <audio>,
   // otherwise iOS blocks TikTok/Bilibili/WeChat video playback with "audio occupied".
   if (IS_IOS_DEVICE || !('mediaSession' in navigator)) return;
@@ -4211,25 +5099,42 @@ function updateMediaSession(r) {
   } catch {}
 }
 
+window.addEventListener('tide:ios-audio-resume', () => {
+  if (!room?.joined) return;
+  triggerForegroundAudioHeal();
+  if (room.engine === 'agora' && room.client?.connectionState === 'DISCONNECTED') {
+    ensureAgoraConnected(room).catch(() => {});
+  }
+});
+
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible' || !room?.joined) return;
-  resumeRemoteAudio();
+  triggerForegroundAudioHeal();
   if (!room.chatWs || room.chatWs.readyState === WebSocket.CLOSED) {
     clearTimeout(room.chatRetry);
     connectChat(room, true);
   }
   if (room.engine === 'agora' && room.client?.connectionState === 'DISCONNECTED') {
     ensureAgoraConnected(room).catch(() => {});
+  } else if (room.engine !== 'agora') {
+    room.client?.recoverConnection?.();
   }
 });
-sdk?.on('autoplay-failed', () => { $('unmute').hidden = false; });
+window.addEventListener('focus', () => {
+  if (!room?.joined) return;
+  triggerForegroundAudioHeal();
+});
+window.addEventListener('pageshow', () => {
+  if (!room?.joined) return;
+  triggerForegroundAudioHeal();
+});
 window.addEventListener('tide:autoplay-failed', () => { if (room?.joined) $('unmute').hidden = false; });
 $('unmute').onclick = () => resumeRemoteAudio(true);
 document.addEventListener('pointerdown', () => {
-  resumeAudioEngine();
-  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-  if (activeLoopbackCtx && activeLoopbackCtx.state === 'suspended') activeLoopbackCtx.resume().catch(() => {});
-  if (activeMicGainCtx && activeMicGainCtx.state === 'suspended') activeMicGainCtx.resume().catch(() => {});
+  Promise.resolve(resumeAudioEngine()).catch(() => {});
+  resumeCtxIfNeeded(audioCtx);
+  resumeCtxIfNeeded(activeLoopbackCtx);
+  resumeCtxIfNeeded(activeMicGainCtx);
   if (room?.joined && !$('unmute').hidden) resumeRemoteAudio(true);
 });
 
@@ -4273,10 +5178,10 @@ function appendRichChatText(container, text, r) {
         mentionedSelf = true;
       }
       container.appendChild(tag);
-    } else if (m[4] && CHAT_STICKER_SET.has(m[4].toLowerCase())) {
+    } else if (m[4] && resolveStickerSrc(m[4])) {
       const stImg = document.createElement('img');
       stImg.className = 'chat-sticker-inline';
-      stImg.src = `/stickers/${m[4].toLowerCase()}.svg`;
+      stImg.src = resolveStickerSrc(m[4]);
       stImg.alt = m[4];
       container.appendChild(stImg);
     } else {
@@ -4318,7 +5223,7 @@ function getRoomMentionCandidates(r, query) {
   };
   addMember(r.uid);
   for (const u of r.client.remoteUsers) {
-    if (!isScreen(u.uid)) addMember(u.uid);
+    if (!isScreen(u.uid) && !isIgnoredRemoteUid(r, u.uid)) addMember(u.uid);
   }
   return list.filter(c => !q || c.name.toLowerCase().includes(q) || (c.isAll && 'all'.includes(q)));
 }
@@ -4390,8 +5295,68 @@ function updateMentionAutocomplete() {
   renderMentionMenu();
 }
 
+let pendingReply = null;
+const AGY_STICKER_NAME_MAP = new Map([
+  ['01', '元氣招手'], ['02', '閉眼大笑'], ['03', '咧嘴露齒'], ['04', '禮貌微笑'],
+  ['05', '滿地打滾'], ['06', '汗顏苦笑'], ['07', '天使純良'], ['08', '單眼眨眼'],
+  ['09', '調皮吐舌'], ['10', '流口水'], ['11', '雙眼愛心'], ['12', '飛吻比心'],
+  ['13', '幸福被寵'], ['14', '從容裝酷'], ['15', '歪嘴壞笑'], ['16', '面癱無語'],
+  ['17', '大翻白眼'], ['18', '斜嘴角糾結'], ['19', '驚恐倒吸涼氣'], ['20', '痛苦抓狂'],
+  ['21', '垂頭喪氣'], ['22', '紅臉暴怒'], ['23', '傲嬌噴氣'], ['24', '嘴巴貼亂碼'],
+  ['25', '崩潰大哭'], ['26', '軟萌委屈'], ['27', '含淚微笑'], ['28', '休眠待機'],
+  ['29', '大打哈欠'], ['30', '震驚呆滯'], ['31', '目瞪口呆'], ['32', '腦洞大開'],
+  ['33', '深度思考'], ['34', '單邊挑眉'], ['35', '單片眼鏡'], ['36', '蚊香眼'],
+  ['37', '虛線隱身'], ['38', '融化一灘'], ['39', '長嘆一口氣'], ['40', '雙眼放星'],
+  ['41', '雙頰爆紅'], ['42', '齜牙咧嘴'], ['43', '大小眼發癲'], ['44', '捂嘴噗嗤'],
+  ['45', '食指抵唇'], ['46', '噁心反胃'], ['47', '見錢眼開'], ['48', '歡慶派對'],
+  ['49', '微醺恍惚'], ['50', '熱到融化'], ['51', '冷到結冰'], ['52', '舉手敬禮'],
+  ['53', '指縫偷看'], ['54', '左右狂晃'], ['55', '張臂求抱'], ['56', '上下顛倒'],
+  ['57', '負傷病號'], ['58', '搖頭搖手'], ['59', '上下點頭'], ['60', '皮諾曹長鼻'],
+  ['61', '大鬍子假面'], ['62', '極客學霸'], ['63', '雙子宇航'], ['64', '極光孿星'],
+]);
+
+function formatReplySnippet(msg) {
+  const raw = String(msg?.text || '').trim();
+  if (raw) {
+    const clean = raw.replace(/\[sticker:([a-z0-9_-]+)\]/gi, (_, id) => {
+      const label = AGY_STICKER_NAME_MAP.get(String(id).toLowerCase());
+      return label ? `[${label}]` : t('chatReplySticker');
+    });
+    return clean.replace(/\s+/g, ' ').slice(0, 140);
+  }
+  if (msg?.file?.name) return `${t('chatReplyFile')} ${msg.file.name}`;
+  return '';
+}
+
+function clearPendingReply() {
+  pendingReply = null;
+  if ($('chatReplyBar')) $('chatReplyBar').hidden = true;
+  if ($('chatReplyAuthor')) $('chatReplyAuthor').textContent = '';
+  if ($('chatReplyText')) $('chatReplyText').textContent = '';
+}
+
+function setPendingReply(msg, senderName) {
+  if (!msg) return;
+  const text = formatReplySnippet(msg);
+  pendingReply = {
+    id: String(msg.id || '').slice(0, 64),
+    nickname: String(senderName || msg.nickname || '').slice(0, 32),
+    text,
+    ...(msg.file?.name ? { fileName: String(msg.file.name).slice(0, 64) } : {}),
+  };
+  if ($('chatReplyAuthor')) $('chatReplyAuthor').textContent = `${t('chatReplyBtn')} @${pendingReply.nickname}`;
+  if ($('chatReplyText')) $('chatReplyText').textContent = text;
+  if ($('chatReplyBar')) $('chatReplyBar').hidden = false;
+  $('chatInput')?.focus();
+}
+
+if ($('chatReplyCancel')) {
+  $('chatReplyCancel').onclick = () => clearPendingReply();
+}
+
 function resetChatUI() {
   closeMentionMenu();
+  clearPendingReply();
   const feed = $('chatFeed');
   if (feed) {
     const note = document.createElement('p');
@@ -4421,6 +5386,7 @@ function renderChatMessage(r, msg, playPing = false) {
 
   const item = document.createElement('div');
   item.className = 'chat-msg';
+  item.dataset.msgId = msg.id;
   const isSelf = Number(msg.uid) === Number(r.uid);
   if (isSelf) item.dataset.self = 'true';
 
@@ -4451,16 +5417,84 @@ function renderChatMessage(r, msg, playPing = false) {
   const time = document.createElement('span');
   time.className = 'chat-msg-time';
   time.textContent = formatClock(msg.createdAt);
-  meta.append(author, time);
+  const replyTrigger = document.createElement('button');
+  replyTrigger.type = 'button';
+  replyTrigger.className = 'button quiet icon-button chat-reply-trigger';
+  replyTrigger.title = t('chatReplyBtn');
+  replyTrigger.setAttribute('aria-label', t('chatReplyBtn'));
+  replyTrigger.appendChild(createSvgIcon('i-reply'));
+  replyTrigger.onclick = e => {
+    e.stopPropagation();
+    setPendingReply(msg, senderName);
+  };
+  meta.append(author, time, replyTrigger);
   bodyCol.appendChild(meta);
+
+  if (msg.reply && (msg.reply.nickname || msg.reply.text || msg.reply.fileName)) {
+    const quoteBtn = document.createElement('button');
+    quoteBtn.type = 'button';
+    quoteBtn.className = 'chat-quote-box';
+    const qAuthor = document.createElement('span');
+    qAuthor.className = 'chat-quote-author';
+    qAuthor.textContent = msg.reply.nickname || '';
+    const qText = document.createElement('span');
+    qText.className = 'chat-quote-text';
+    qText.textContent = msg.reply.text || (msg.reply.fileName ? `${t('chatReplyFile')} ${msg.reply.fileName}` : '');
+    quoteBtn.append(qAuthor, qText);
+    quoteBtn.onclick = e => {
+      e.stopPropagation();
+      const targetId = msg.reply.id;
+      if (!targetId) return;
+      const targetEl = [...feed.children].find(el => el.dataset?.msgId === targetId);
+      if (!targetEl) return;
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      targetEl.classList.remove('chat-msg-flash');
+      void targetEl.offsetWidth;
+      targetEl.classList.add('chat-msg-flash');
+      setTimeout(() => targetEl.classList.remove('chat-msg-flash'), 1200);
+    };
+    bodyCol.appendChild(quoteBtn);
+  }
+
+  // Right-click (desktop) or long-press (touch) anywhere on message to quote-reply.
+  item.addEventListener('contextmenu', e => {
+    if (e.target.closest('a') || window.getSelection?.()?.toString()) return;
+    e.preventDefault();
+    setPendingReply(msg, senderName);
+  });
+  let lpTimer = null;
+  let lpStart = null;
+  item.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'touch' || e.target.closest('a, button')) return;
+    lpStart = { x: e.clientX, y: e.clientY };
+    clearTimeout(lpTimer);
+    lpTimer = setTimeout(() => {
+      lpTimer = null;
+      setPendingReply(msg, senderName);
+    }, 420);
+  });
+  item.addEventListener('pointermove', e => {
+    if (!lpTimer || !lpStart) return;
+    if (Math.hypot(e.clientX - lpStart.x, e.clientY - lpStart.y) > 8) {
+      clearTimeout(lpTimer);
+      lpTimer = null;
+    }
+  });
+  const cancelLp = () => {
+    if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+    lpStart = null;
+  };
+  item.addEventListener('pointerup', cancelLp);
+  item.addEventListener('pointercancel', cancelLp);
 
   let mentionedSelf = false;
   if (msg.text) {
     const soloMatch = msg.text.trim().match(/^\[sticker:([a-z0-9_-]+)\]$/i);
-    if (soloMatch && CHAT_STICKER_SET.has(soloMatch[1].toLowerCase())) {
+    const soloSrc = soloMatch ? resolveStickerSrc(soloMatch[1]) : '';
+    if (soloSrc) {
       const stImg = document.createElement('img');
       stImg.className = 'chat-sticker-solo';
-      stImg.src = `/stickers/${soloMatch[1].toLowerCase()}.svg`;
+      stImg.src = soloSrc;
       stImg.alt = soloMatch[1];
       bodyCol.appendChild(stImg);
     } else {
@@ -4546,6 +5580,7 @@ function connectChat(r, isReconnect = false) {
     r.chatWs = ws;
     ws.onopen = () => {
       r.chatEverOpened = true;
+      r.lastWsActivityAt = Date.now();
       r.chatRetryDelay = 2500;
       r.lastReportedWatch = -1;
       // cf/p2p may have signalled before the socket finished opening.
@@ -4558,11 +5593,17 @@ function connectChat(r, isReconnect = false) {
       }
       clearInterval(r.chatPing);
       r.chatPing = setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN) ws.send('{"type":"ping"}');
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (Date.now() - (r.lastWsActivityAt || 0) > 25000) {
+          try { ws.close(4000, 'ping-timeout'); } catch {}
+          return;
+        }
+        try { ws.send('{"type":"ping"}'); } catch {}
       }, 15000);
     };
     ws.onmessage = ev => {
       if (room !== r) return;
+      r.lastWsActivityAt = Date.now();
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg.type === 'history' && Array.isArray(msg.messages)) {
@@ -4593,6 +5634,24 @@ function connectChat(r, isReconnect = false) {
         updateRoomEngineUI(r);
         updateRoomInviteBadge(r);
         roster(r);
+      } else if (msg.type === 'member-moderated') {
+        const uid = Number(msg.uid);
+        if (Number.isFinite(uid) && uid > 0) {
+          const prev = r.profiles.get(uid) || { name: displayName(r, uid), avatar: '', bg: '' };
+          r.profiles.set(uid, {
+            ...prev,
+            serverMuted: Boolean(msg.serverMuted),
+            serverDeafened: Boolean(msg.serverDeafened),
+          });
+          if (uid === Number(r.uid)) {
+            applySelfModerationState(r, Boolean(msg.serverMuted), Boolean(msg.serverDeafened), true);
+          } else {
+            roster(r);
+            if (menuTargetUid === uid) {
+              updateMemberMenuUI(uid, r.memberVolumes.get(uid) ?? 100);
+            }
+          }
+        }
       } else if (msg.type === 'kicked') {
         leave(false).then(() => noteKey('kickedNote')).catch(() => {});
       } else if (msg.type === 'room-closed') {
@@ -4613,6 +5672,9 @@ function connectChat(r, isReconnect = false) {
     ws.onclose = ev => {
       clearInterval(r.chatPing);
       if (r.chatWs === ws) r.chatWs = null;
+      if (Array.isArray(r.wsQueue) && r.wsQueue.length) {
+        r.wsQueue = r.wsQueue.filter(m => !['rtc-signal', 'stage-draw', 'rc-input'].includes(m?.type));
+      }
       if (room !== r || !r.joined) return;
       // Release any active RC session immediately on WS drop so host rc-helper never sticks held keys/buttons.
       if (r.rcState || r.rcPendingIn || r.rcPendingOut) {
@@ -4628,10 +5690,11 @@ function connectChat(r, isReconnect = false) {
         leave(false).then(() => noteKey(key)).catch(() => {});
         return;
       }
-      if (r.chatEverOpened) {
-        const delay = r.chatRetryDelay || 2500;
-        r.chatRetryDelay = Math.min(10000, Math.round(delay * 1.6));
-        r.chatRetry = setTimeout(() => connectChat(r, true), delay);
+      if (r.chatEverOpened || r.engine !== 'agora') {
+        const baseDelay = r.chatRetryDelay || 2500;
+        r.chatRetryDelay = Math.min(10000, Math.round(baseDelay * 1.6));
+        const jittered = Math.round(baseDelay * (0.75 + Math.random() * 0.5));
+        r.chatRetry = setTimeout(() => connectChat(r, true), jittered);
       } else {
         // Fallback for local HTTP server without WebSocket upgrade
         api('chat/history', {}, r.session).then(res => {
@@ -4651,12 +5714,14 @@ async function sendChatText() {
   if (!r?.joined || !input) return;
   const text = input.value.trim();
   if (!text) return;
+  const reply = pendingReply ? { ...pendingReply } : null;
   input.value = '';
+  clearPendingReply();
   if (r.chatWs?.readyState === WebSocket.OPEN) {
-    r.chatWs.send(JSON.stringify({ type: 'send', text }));
+    r.chatWs.send(JSON.stringify({ type: 'send', text, ...(reply ? { reply } : {}) }));
   } else {
     try {
-      const res = await api('chat/send', { text }, r.session);
+      const res = await api('chat/send', { text, ...(reply ? { reply } : {}) }, r.session);
       if (res.message) renderChatMessage(r, res.message, false);
     } catch (e) { noteError(e); }
   }
@@ -4710,7 +5775,7 @@ if ($('toggleChat')) {
     if (drawerOpen && drawerTab === 'chat') drawerOpen = false;
     else { drawerOpen = true; drawerTab = 'chat'; }
     syncWorkspaceLayout();
-    if (drawerOpen && drawerTab === 'chat' && !isIosBrowser) $('chatInput')?.focus();
+    if (drawerOpen && drawerTab === 'chat' && !(isIosBrowser || IS_IOS_DEVICE)) $('chatInput')?.focus();
   };
 }
 if ($('closeDrawer')) {
@@ -4757,6 +5822,8 @@ if ($('drawerResizer') && $('rightDrawer')) {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
+      resizer.removeEventListener('lostpointercapture', onUp);
       const finalW = parseInt(drawer.style.width, 10);
       if (finalW >= 280) {
         try { localStorage.setItem(drawerWidthKey, String(finalW)); } catch {}
@@ -4765,6 +5832,8 @@ if ($('drawerResizer') && $('rightDrawer')) {
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
+    resizer.addEventListener('lostpointercapture', onUp);
   });
 }
 document.addEventListener('click', e => {
@@ -4854,7 +5923,7 @@ if ($('stage')) {
   }, { passive: false });
 
   st.addEventListener('dblclick', () => {
-    if (isRcControlling()) return;
+    if (IS_IOS_DEVICE || isRcControlling()) return;
     if (stageZoom > 1) zoomStageAt(1);
   });
 
@@ -4877,10 +5946,14 @@ if ($('stage')) {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
+      st.removeEventListener('lostpointercapture', onUp);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
+    st.addEventListener('lostpointercapture', onUp);
   });
 }
 if ($('stageShotBtn')) {
@@ -4903,20 +5976,30 @@ if ($('stagePipBtn')) {
   };
 }
 
-const CHAT_STICKERS = ['hi', 'love', 'lol', 'cry', 'angry', 'gg', 'shock', 'sleep', 'cheer', 'peek', 'dizzy', 'star'];
-const CHAT_STICKER_SET = new Set(CHAT_STICKERS);
+const AGY_STICKERS = [
+  ['hi', 'Hi'], ['love', 'Love'], ['lol', 'LOL'], ['cry', 'Cry'],
+  ['angry', 'Angry'], ['gg', 'GG'], ['shock', 'Shock'], ['sleep', 'Sleep'],
+  ['cheer', 'Cheer'], ['peek', 'Peek'], ['dizzy', 'Dizzy'], ['star', 'Star'],
+];
+const LEGACY_STICKER_SET = new Set(AGY_STICKERS.map(([id]) => id));
+function resolveStickerSrc(rawId) {
+  const id = String(rawId || '').toLowerCase();
+  if (LEGACY_STICKER_SET.has(id)) return `/stickers/${id}.svg`;
+  return '';
+}
 if ($('chatEmojiPopover') && $('chatEmojiBtn') && $('chatInput')) {
   const pop = $('chatEmojiPopover');
   const btn = $('chatEmojiBtn');
   const input = $('chatInput');
-  pop.replaceChildren(...CHAT_STICKERS.map(id => {
+  pop.replaceChildren(...AGY_STICKERS.map(([id, label]) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'chat-sticker-btn';
-    b.title = id;
+    b.title = label;
     const img = document.createElement('img');
-    img.src = `/stickers/${id}.svg`;
-    img.alt = id;
+    img.src = resolveStickerSrc(id, true);
+    img.alt = label;
+    img.loading = 'lazy';
     b.appendChild(img);
     b.onclick = () => {
       const token = `[sticker:${id}]`;
@@ -5826,10 +6909,36 @@ function setStageDrawMode(on) {
   }
 }
 
+let cachedStageDrawBox = null;
+let cachedStageDrawVideo = null;
+let stageDrawRo = null;
+function invalidateStageDrawBox() {
+  cachedStageDrawBox = null;
+}
+function ensureStageDrawResizeObserver() {
+  if (stageDrawRo || typeof ResizeObserver !== 'function') return;
+  const canvas = $('stageDrawCanvas');
+  const vWrap = $('video');
+  if (!canvas && !vWrap) return;
+  stageDrawRo = new ResizeObserver(invalidateStageDrawBox);
+  if (canvas) stageDrawRo.observe(canvas);
+  if (vWrap) stageDrawRo.observe(vWrap);
+}
+
 function getStageVideoDrawBox() {
   const canvas = $('stageDrawCanvas');
   const v = $('video')?.querySelector('video');
-  if (!canvas || !v || !v.videoWidth || !v.videoHeight) return null;
+  if (!canvas || !v || !v.videoWidth || !v.videoHeight) {
+    cachedStageDrawBox = null;
+    return null;
+  }
+  if (cachedStageDrawVideo !== v) {
+    cachedStageDrawVideo = v;
+    cachedStageDrawBox = null;
+    ensureStageDrawResizeObserver();
+    v.addEventListener('resize', invalidateStageDrawBox);
+  }
+  if (cachedStageDrawBox) return cachedStageDrawBox;
   const cRect = canvas.getBoundingClientRect();
   const vRect = v.getBoundingClientRect();
   if (cRect.width <= 0 || cRect.height <= 0 || vRect.width <= 0 || vRect.height <= 0) return null;
@@ -5843,7 +6952,7 @@ function getStageVideoDrawBox() {
     if (videoRatio > boxRatio) { renderH = vRect.width / videoRatio; offY = (vRect.height - renderH) / 2; }
     else { renderW = vRect.height * videoRatio; offX = (vRect.width - renderW) / 2; }
   }
-  return {
+  cachedStageDrawBox = {
     cw: cRect.width,
     ch: cRect.height,
     left: (vRect.left - cRect.left) + offX,
@@ -5851,6 +6960,7 @@ function getStageVideoDrawBox() {
     w: renderW,
     h: renderH,
   };
+  return cachedStageDrawBox;
 }
 
 function scheduleStageDrawLoop() {
@@ -5909,7 +7019,11 @@ function scheduleStageDrawLoop() {
         const ty = box.top + tip[1] * box.h - 8;
         ctx.shadowBlur = 0;
         ctx.font = '600 11px "Segoe UI","Microsoft YaHei UI",sans-serif';
-        const tw = ctx.measureText(s.fromName).width;
+        if (s._nameWidthKey !== s.fromName) {
+          s._nameWidthKey = s.fromName;
+          s._nameWidth = ctx.measureText(s.fromName).width;
+        }
+        const tw = s._nameWidth;
         ctx.fillStyle = 'rgba(13, 15, 29, 0.72)';
         ctx.beginPath();
         ctx.roundRect(tx - 5, ty - 11, tw + 10, 16, 8);
@@ -6161,9 +7275,10 @@ function spawnStageDanmaku(payload) {
   const parts = String(rawText).slice(0, 80).split(/(\[sticker:[a-z0-9_-]+\])/gi);
   for (const part of parts) {
     const m = part.match(/^\[sticker:([a-z0-9_-]+)\]$/i);
-    if (m && CHAT_STICKER_SET.has(m[1].toLowerCase())) {
+    const stSrc = m ? resolveStickerSrc(m[1]) : '';
+    if (stSrc) {
       const img = document.createElement('img');
-      img.src = `/stickers/${m[1].toLowerCase()}.svg`;
+      img.src = stSrc;
       img.alt = m[1].toLowerCase();
       item.appendChild(img);
     } else if (part) {
@@ -6186,8 +7301,8 @@ if ($('stageDanmakuBtn')) {
 }
 
 // ---- Desktop Client Version Check, Auto-Updater & Version Badges ----
-const LATEST_DESKTOP_VERSION = '1.3.1';
-const WEB_APP_VERSION = '1.3.1';
+const LATEST_DESKTOP_VERSION = '1.4.0';
+const WEB_APP_VERSION = '1.4.0';
 (function renderVersionBadges() {
   const isDesk = Boolean(desktopApp?.isElectron);
   const deskVer = desktopApp?.appVersion || '';
@@ -6238,3 +7353,22 @@ const WEB_APP_VERSION = '1.3.1';
 })();
 
 refreshLanguageUI();
+
+(function initIosBgVoiceTipModal() {
+  const modal = $('iosBgTipModal');
+  const btn = $('iosBgTipBtn');
+  if (!modal || !btn) return;
+  const KEY = 'startalk_ios_bg_tip_seen';
+  let seen = false;
+  try { seen = localStorage.getItem(KEY) === '1'; } catch {}
+  if (!window.iosApp?.isNativeIos || seen) return;
+  modal.hidden = false;
+  const dismiss = () => {
+    modal.hidden = true;
+    try { localStorage.setItem(KEY, '1'); } catch {}
+  };
+  btn.addEventListener('click', dismiss);
+  modal.addEventListener('click', e => {
+    if (e.target === modal) dismiss();
+  });
+})();
