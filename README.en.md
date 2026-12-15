@@ -7,7 +7,7 @@
 
 ---
 
-## Interface Preview (v1.3.1)
+## Interface Preview (v1.4.0)
 
 | Pastel Light Lobby | Monochrome Dark Lobby |
 | :---: | :---: |
@@ -23,10 +23,15 @@
 
 ---
 
-## 1. Features (v1.3.1)
+## 1. Features (v1.4.0)
 
-- **v1.3.1 Dual-Theme Redesign & Custom UI SFX**: Pastel Light and Monochrome Dark modes with smooth theme/drawer transitions, monochrome Sound Lab waveform, and custom Web Audio sound effects (mic/deafen/stream/join/leave/`@mention`).
-- **Compact Mobile Layout**: 2-row in-room mobile topbar paired with a responsive 16:9 widescreen stage so route switching, invite code, members, chat, and dock controls stay crisp without overflow.
+- **New v1.4.0 iOS Native Hybrid Client (Free Apple ID Sideloadable)**: Keeps UI, chat, and screen-watching in `WKWebView` while offloading Agora voice to native Swift (`AgoraAudio_iOS` / `RtcBasic`) so you can **stay in voice chat while watching TikTok, YouTube, or Bilibili** without audio cutoff. Includes call/Siri/AirPods/background recovery; public builds prompt for your self-hosted server URL on every launch (zero hardcoded domains).
+- **Cross-Platform Quick Audio Device Switcher**: Right-click (desktop) or long-press (mobile) the Mic / Deafen buttons for both volume sliders and instant input/output switching (opens native iOS `AVRoutePickerView` & `availableInputs` on iPhone) without dropping microphone publish state.
+- **Host Moderation & Chat Upgrades**: Host right-click **Server Mute / Server Deafen** (persists across reconnects), **12 built-in anime avatar presets**, chat **Reply quoting**, and image stickers in host desktop danmaku overlays.
+- **Full-Platform v1.4.0 Performance & Stability Overhaul**:
+  - **Web & Worker**: On-demand lazy-loading of the 1.63 MB Agora SDK, non-blocking fonts, mobile GPU blur cleanup, 3-second Wi-Fi/5G half-open reconnect & ICE Restart, 8 SQLite secondary indexes, and throttled 60Hz remote-control/laser-pen state persistence.
+  - **Windows Desktop**: Persistent native C# anti-cheat watcher (`ac-watch.exe` via `CreateToolhelp32Snapshot`, eliminating 1.5s `tasklist.exe` micro-stutters in games), incremental DOM-diff voice overlay, idle 4K Canvas VRAM release, and automatic DoH fallback.
+- **Dual-Theme UI & Custom SFX**: Pastel Light and Monochrome Graphite Dark modes with bidirectional drawer/popover transitions, monochrome Sound Lab waveform, custom Web Audio SFX, and a universal `100dvh` mobile layout with single-row remote-control bar placed cleanly below the 16:9 stream.
 
 - **Three Interchangeable WebRTC Engines (selectable on room creation & hot-switchable in-room by host)**:
   - **Cloudflare SFU (`cf`)**: Free **1,000 GB/month** tier; publisher uploads once regardless of viewer count.
@@ -115,15 +120,19 @@ Want to try it without registering any Cloudflare account?
 
 ---
 
-## 4. Optional: Desktop (.exe) & Android Clients
+## 4. Optional: Desktop (.exe), iOS (.ipa) & Android Clients
 
 - **Windows Desktop (Electron, `desktop/`)**:
   ```bash
   cd desktop
   npm install
   set TIDE_SERVER_URL=https://your-worker.workers.dev && npm start
-  # Or build portable Windows .exe:
+  # Or build portable Windows .exe (bundles rc-helper, audio-loopback & ac-watch):
   npm run build
   ```
+- **iOS Native Hybrid Client (`ios/`, Free Apple ID Compatible)**:
+  - Run **Actions → Build iOS Unsigned IPA → Run workflow** ([build-ios-ipa.yml](./.github/workflows/build-ios-ipa.yml)) to compile an unsigned `.ipa` (or download from GitHub Releases).
+  - Leaving `server_url` blank builds the open-source mode that prompts for your server URL on launch; providing your own `https://...` URL bakes it in.
+  - Sideload with **Sideloadly**, **AltStore**, or **SideStore** using a free personal Apple ID (zero paid entitlements, single Bundle ID).
 - **Android (`android/`)**:
   Update `ROOM_URL` in `android/src/app/startalk/client/MainActivity.java` to your deployed HTTPS URL and build with the Android SDK.

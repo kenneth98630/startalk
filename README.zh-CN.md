@@ -7,7 +7,7 @@
 
 ---
 
-## 界面预览（UI Showcase · v1.3.1）
+## 界面预览（UI Showcase · v1.4.0）
 
 | 粉彩亮色大厅（Light Mode） | 极简黑白灰暗色大厅（Dark Mode） |
 | :---: | :---: |
@@ -23,10 +23,15 @@
 
 ---
 
-## 一、核心功能一览（v1.3.1）
+## 一、核心功能一览（v1.4.0）
 
-- **全新 v1.3.1 双主题视觉重构与定制音效管线**：默认粉彩日间模式 + 质感极简黑白灰夜间模式（支持流畅主题过渡动画、Sound Lab 单色声纹），搭配全套定制操作提示音效（开关麦、拒听、开播、进退房与 `@提及`）。
-- **手机端紧凑布局适配**：进房后自动切换双行顶部控制栏与 16:9 宽屏幕直播舞台，完整容纳线路切换、邀请码、成员与聊天入口。
+- **全新 v1.4.0 iOS 原生声网纯语音混血客户端（免费 Apple ID 自签）**：UI、聊天与看直播留于 `WKWebView`，声网语音由原生 Swift `AgoraAudio_iOS`（`RtcBasic`）接管，支持**边刷抖音 / B站 / YouTube 边开黑语音不断麦**，并内置来电 / Siri / AirPods / 后台进程恢复保护；公开版默认**每次打开输入自建服务器网址**，零硬编码个人域名。
+- **全平台右键 / 长按秒切音频设备**：电脑右键 / 手机长按「麦克风」「拒听」保留毛玻璃音量滑条，同时整合输入/输出设备快速切换（iOS 直接唤起系统原生 `AVRoutePickerView` 与输入源列表），切换输出不断麦、各端状态实时同步。
+- **房主权限升级与聊天强化**：新增房主右键**服务器端强制静音 / 服务器端强制拒听**（重连继承防 F5 绕过）、**12 套预设角色头像**、聊天**引用回复（Reply）**与主播桌面弹幕显示图片贴图。
+- **三端深度性能与稳定度优化**：
+  - **Web / 后端**：按需懒加载 1.63 MB 声网 SDK、解除外部字体首屏阻塞、手机端去除无效毛玻璃降温省电、Wi-Fi / 5G 切网 3 秒半开连接自愈与 ICE Restart、Worker SQLite 8 条二级索引与 60Hz 远控/画笔写入节流。
+  - **Windows 桌面端**：全新常驻原生 C# 反作弊助手 `ac-watch.exe`（零进程创建扫描，告别每 1.5 秒拉起 `tasklist.exe` 造成的游戏微掉帧）、语音浮窗按 `uid` 增量 Diff 零闪烁更新、4K 画布闲置释放显存与 DoH 自动回退。
+- **双主题视觉与定制音效管线**：默认粉彩日间模式 + 极简纯中性石墨夜间模式（支持流畅双向抽屉与气泡开关动画、Sound Lab 单色声纹），搭配全套定制操作提示音效；手机端采用通用 `100dvh` 弹性布局，远控横幅外置于 16:9 影片下方单行不挤压画面。
 
 - **三条通话与直播线路（开房前可选，房内随时热切换）**：
   - **Cloudflare SFU**：每月免费 **1,000 GB** 流量，主播只上传 1 份画面即可让多人同时观看。
@@ -121,7 +126,7 @@ npx wrangler deploy
 
 ---
 
-## 四、可选：打包桌面端 (.exe) 与 Android 客户端
+## 四、可选：打包桌面端 (.exe)、iOS (.ipa) 与 Android 客户端
 
 - **Windows 桌面版（Electron，位于 `desktop/`）**：
   ```bash
@@ -129,8 +134,12 @@ npx wrangler deploy
   npm install
   # 指向你部署好的在线网址：
   set TIDE_SERVER_URL=https://你的网址.workers.dev && npm start
-  # 或打包成免安装便携版 .exe：
+  # 或打包成免安装便携版 .exe（含 rc-helper / audio-loopback / ac-watch 三支原生助手）：
   npm run build
   ```
+- **iOS 原生混血客户端（位于 `ios/`，免费 Apple ID 可自签）**：
+  - 本仓库内置 [build-ios-ipa.yml](./.github/workflows/build-ios-ipa.yml)，可直接在 GitHub **Actions → Build iOS Unsigned IPA → Run workflow** 一键编译未签名 `.ipa`（或直接从 Releases 下载）。
+  - `server_url` 留空时，App 每次启动会显示原生服务器输入页让你填入自建网址；若在手动触发时填入自己的 `https://...` 网址，则会编译为直连版 `.ipa`。
+  - 使用 **Sideloadly / AltStore / SideStore** 搭配普通免费 Apple ID 即可自签安装（零付费 Entitlements、单一 Bundle ID）。
 - **Android 客户端（位于 `android/`）**：
   修改 `android/src/app/startalk/client/MainActivity.java` 中的 `ROOM_URL` 为你的 HTTPS 网址后使用 Android SDK 编译即可。
