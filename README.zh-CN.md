@@ -50,6 +50,42 @@
 
 ---
 
+## 系统架构图
+
+```mermaid
+flowchart TB
+  subgraph Clients["全平台客户端（共用在线前端）"]
+    WEB["Web / 手机 PWA<br/>原生 ES Modules · 100dvh · 4 路分屏"]
+    WIN["Windows 桌面端 (Electron)<br/>WASAPI 独立收音 · 远控助手 · ac-watch 反作弊<br/>沙盒语音浮窗与穿透弹幕层"]
+    IOS["iOS 原生混血端 (Swift IPA)<br/>WKWebView（界面 / 聊天 / 看直播）<br/>原生 AgoraAudio_iOS（后台混音语音）"]
+  end
+
+  subgraph Edge["Cloudflare 边缘后端（无服务器）"]
+    WORKER["Cloudflare Worker<br/>静态资源 · 动态票据 API · /setup.html"]
+    DO["Durable Object: RoomHub<br/>WS Hibernation · 信令 · 聊天 · 远控转发"]
+    SQLITE[("内置 SQLite<br/>房间 · 会话 · 管制状态 · 消息 · 10MB 文件")]
+    WORKER --> DO
+    DO <--> SQLITE
+  end
+
+  subgraph Media["三条可热切换音视频线路（房内不断线秒切）"]
+    SFU["Cloudflare Calls SFU<br/>免费 1,000 GB/月 · 多人观看"]
+    P2P["WebRTC P2P 直连 + Cloudflare TURN<br/>超低延迟 · 按需订阅"]
+    AGORA["Agora 声网（可选）<br/>免费 10,000 分钟/月 · iOS 原生语音"]
+  end
+
+  WEB <-->|"HTTPS / WSS"| WORKER
+  WIN <-->|"HTTPS / WSS"| WORKER
+  IOS <-->|"HTTPS / WSS（watchOnly 独立 UID）"| WORKER
+
+  WEB <-->|"WebRTC / Agora Web"| Media
+  WIN <-->|"WebRTC / Agora Web"| Media
+  IOS <-->|"原生语音（语音 UID）"| AGORA
+  IOS -.->|"WKWebView 观看直播"| Media
+```
+
+---
+
 ## 二、保姆级部署教程（两种方式任选）
 
 ### 方案 A（推荐）：5 分钟部署到 Cloudflare Workers（24 小时永久公网，关电脑也能用）

@@ -50,6 +50,42 @@
 
 ---
 
+## System Architecture
+
+```mermaid
+flowchart TB
+  subgraph Clients["Cross-Platform Clients (Shared Live Web Frontend)"]
+    WEB["Web / Mobile PWA<br/>ES Modules · 100dvh · 4-Stream Grid"]
+    WIN["Windows Desktop (Electron)<br/>WASAPI audio-loopback · rc-helper · ac-watch<br/>Sandboxed Voice & Danmaku Overlays"]
+    IOS["iOS Native Hybrid (Swift IPA)<br/>WKWebView (UI / Chat / Stream Watch)<br/>Native AgoraAudio_iOS (Background Mix Voice)"]
+  end
+
+  subgraph Edge["Cloudflare Edge (Serverless)"]
+    WORKER["Cloudflare Worker<br/>Static Assets · Token API · /setup.html"]
+    DO["Durable Object: RoomHub<br/>WebSocket Hibernation · Signaling · Chat · RC"]
+    SQLITE[("Embedded SQLite<br/>Rooms · Sessions · Moderation · Messages · 10MB Files")]
+    WORKER --> DO
+    DO <--> SQLITE
+  end
+
+  subgraph Media["Hot-Switchable Media Engines (In-Room Zero-Disconnect)"]
+    SFU["Cloudflare Calls SFU<br/>1,000 GB/mo Free · Multi-Viewer"]
+    P2P["WebRTC P2P Mesh + Cloudflare TURN<br/>Ultra-Low Latency · On-Demand Sub"]
+    AGORA["Agora RTC (Optional)<br/>10,000 min/mo Free · iOS Native Voice"]
+  end
+
+  WEB <-->|"HTTPS / WSS"| WORKER
+  WIN <-->|"HTTPS / WSS"| WORKER
+  IOS <-->|"HTTPS / WSS (watchOnly UID)"| WORKER
+
+  WEB <-->|"WebRTC / Agora Web"| Media
+  WIN <-->|"WebRTC / Agora Web"| Media
+  IOS <-->|"Native Audio (Voice UID)"| AGORA
+  IOS -.->|"WKWebView Screen Watch"| Media
+```
+
+---
+
 ## 2. Deployment Guide (Pick Either Option)
 
 ### Option A (Recommended): Deploy to Cloudflare Workers (24/7 Cloud Hosting)
