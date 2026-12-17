@@ -1,6 +1,6 @@
 <p align="right"><strong>English</strong> | <a href="./README.zh-TW.md">繁體中文</a> | <a href="./README.zh-CN.md">简体中文</a></p>
 
-# StarTalk (星语) — Private Voice, 1080p60 Screen Share & Real-Time Chat Room
+# StarTalk (星語) — Private Voice, 1080p60 Screen Share & Real-Time Chat Room
 
 > A lightweight, self-hosted private voice & screen-sharing room powered by **Cloudflare Workers + Durable Objects**.  
 > **No VPS or external database required** — deploy in 5 minutes, configure engines via the built-in web UI, and hot-switch between **Cloudflare SFU**, **WebRTC P2P + TURN**, and **Agora RTC** without leaving the room.
