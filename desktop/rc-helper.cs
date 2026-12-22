@@ -91,6 +91,9 @@ namespace StarTalkRC {
     static readonly Stopwatch clock = Stopwatch.StartNew();
     static int lastX = int.MinValue;
     static int lastY = int.MinValue;
+    static int prevX = int.MinValue;
+    static int prevY = int.MinValue;
+    static long lastSendMs = 0;
     static long localYieldUntilMs = 0;
     static readonly HashSet<ushort> heldKeys = new HashSet<ushort>();
     static readonly HashSet<string> heldButtons = new HashSet<string>();
@@ -111,9 +114,18 @@ namespace StarTalkRC {
         int dx = Math.Abs(cur.X - lastX);
         int dy = Math.Abs(cur.Y - lastY);
         if (dx > 12 || dy > 12) {
+          // SendInput is queued asynchronously; within 80ms cursor may still be at prevX/prevY or in transit.
+          bool inFlight = (now - lastSendMs) <= 80 && prevX != int.MinValue && (
+            (Math.Abs(cur.X - prevX) <= 12 && Math.Abs(cur.Y - prevY) <= 12) ||
+            (cur.X >= Math.Min(prevX, lastX) - 12 && cur.X <= Math.Max(prevX, lastX) + 12 &&
+             cur.Y >= Math.Min(prevY, lastY) - 12 && cur.Y <= Math.Max(prevY, lastY) + 12)
+          );
+          if (inFlight) return false;
           localYieldUntilMs = now + 1500;
           lastX = int.MinValue;
           lastY = int.MinValue;
+          prevX = int.MinValue;
+          prevY = int.MinValue;
           ReleaseHeldButtonsLocked();
           ReleaseHeldKeysLocked();
           return true;
@@ -122,20 +134,28 @@ namespace StarTalkRC {
       return false;
     }
 
-    static void ToAbs(int px, int py, out int ax, out int ay) {
+    static void ToAbs(int px, int py, out int ax, out int ay, out int cx, out int cy) {
       int vx = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
       int vy = GetSystemMetrics(77); // SM_YVIRTUALSCREEN
       int vw = Math.Max(1, GetSystemMetrics(78)); // SM_CXVIRTUALSCREEN
       int vh = Math.Max(1, GetSystemMetrics(79)); // SM_CYVIRTUALSCREEN
-      int cx = Math.Max(vx, Math.Min(vx + vw - 1, px));
-      int cy = Math.Max(vy, Math.Min(vy + vh - 1, py));
+      cx = Math.Max(vx, Math.Min(vx + vw - 1, px));
+      cy = Math.Max(vy, Math.Min(vy + vh - 1, py));
       ax = (int)Math.Round(((cx - vx) * 65535.0) / Math.Max(1, vw - 1));
       ay = (int)Math.Round(((cy - vy) * 65535.0) / Math.Max(1, vh - 1));
     }
 
     static bool MoveRawLocked(int px, int py) {
-      int ax, ay;
-      ToAbs(px, py, out ax, out ay);
+      int ax, ay, cx, cy;
+      ToAbs(px, py, out ax, out ay, out cx, out cy);
+      POINT before;
+      if (GetCursorPos(out before)) {
+        prevX = before.X;
+        prevY = before.Y;
+      } else {
+        prevX = lastX;
+        prevY = lastY;
+      }
       INPUT[] inp = new INPUT[1];
       inp[0].type = INPUT_MOUSE;
       inp[0].U.mi.dx = ax;
@@ -146,16 +166,14 @@ namespace StarTalkRC {
         // UIPI blocked SendInput (e.g., over an elevated Admin window) — do NOT update lastX/lastY
         lastX = int.MinValue;
         lastY = int.MinValue;
+        prevX = int.MinValue;
+        prevY = int.MinValue;
         return false;
       }
-      POINT actual;
-      if (GetCursorPos(out actual)) {
-        lastX = actual.X;
-        lastY = actual.Y;
-      } else {
-        lastX = px;
-        lastY = py;
-      }
+      // Record the intended clamped target coordinate so async SendInput delivery never false-triggers local yield.
+      lastX = cx;
+      lastY = cy;
+      lastSendMs = clock.ElapsedMilliseconds;
       return true;
     }
 
@@ -306,6 +324,9 @@ namespace StarTalkRC {
         ReleaseHeldButtonsLocked();
         lastX = int.MinValue;
         lastY = int.MinValue;
+        prevX = int.MinValue;
+        prevY = int.MinValue;
+        lastSendMs = 0;
         localYieldUntilMs = 0;
       }
     }
@@ -345,6 +366,14 @@ namespace StarTalkRC {
           if (hParent != IntPtr.Zero) {
             WaitForSingleObject(hParent, 0xFFFFFFFF);
             CloseHandle(hParent);
+            ReleaseAll();
+            Environment.Exit(0);
+          } else {
+            try {
+              using (Process p = Process.GetProcessById((int)parentPid)) {
+                p.WaitForExit();
+              }
+            } catch {}
             ReleaseAll();
             Environment.Exit(0);
           }

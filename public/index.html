@@ -17,7 +17,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <title>星语 · StarTalk</title>
-  <link rel="stylesheet" href="/style.css?v=81">
+  <link rel="stylesheet" href="/style.css?v=103">
 </head>
 <body class="discord-shell" data-joined="false" data-has-stream="false">
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -57,6 +57,16 @@
     <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></symbol>
     <symbol id="i-reply" viewBox="0 0 24 24"><path d="m9 14-5-5 5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></symbol>
+    <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></symbol>
+    <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></symbol>
+    <symbol id="i-handoff" viewBox="0 0 24 24"><rect x="4" y="3" width="10" height="18" rx="2"/><path d="M14 9h6m-3-3 3 3-3 3"/></symbol>
+    <symbol id="i-megaphone" viewBox="0 0 24 24"><path d="M3 11v2a1 1 0 0 0 1 1h2l4 4v-9l-4 1H4a1 1 0 0 0-1 1Z"/><path d="M10 10l9-4v12l-9-4"/><path d="M19 9a3 3 0 0 1 0 6"/></symbol>
+    <symbol id="i-dots" viewBox="0 0 24 24"><path stroke-width="3.6" d="M4 12h.01M12 12h.01M20 12h.01"/></symbol>
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
   </svg>
 
   <!-- Single Clean Top Bar (No Duplicate Tabs) -->
@@ -65,13 +75,14 @@
       <div class="app-location">
         <img class="brand-logo" src="/gem.svg" alt="" width="20" height="20">
         <span class="wordmark" data-i18n="brand">星语</span>
-        <span class="brand-version" id="brandVersion">v1.4.0</span>
+        <span class="brand-version" id="brandVersion">v2.0.4</span>
         <span class="connection" id="state" data-status="idle" role="status">尚未进房</span>
       </div>
       <div class="app-bar-meta">
         <details class="room-engine" id="roomEngine" hidden>
           <summary class="engine-pill" data-i18n-title="engineTitle" title="切换房间通话线路（不断房）">
             <span class="engine-dot" aria-hidden="true"></span>
+            <svg class="icon engine-signal-icon" aria-hidden="true"><use href="#i-quality"/></svg>
             <span id="roomEngineBadge">SFU</span>
             <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
           </summary>
@@ -124,6 +135,66 @@
           <span class="dc-top-label" data-i18n="chatHeading">文字聊天</span>
         </button>
 
+        <div class="top-pop-wrap" id="topSpacesWrap" hidden>
+          <button class="button quiet dc-top-toggle top-pop-trigger" id="topSpacesBtn" type="button" aria-expanded="false" aria-pressed="false" title="空間與玩法">
+            <svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>
+            <span class="dc-top-label">空間</span>
+          </button>
+          <div class="top-popover top-spaces-pop" id="topSpacesPopover" hidden>
+            <div class="top-pop-header">空間與玩法</div>
+            <div class="top-pop-list">
+              <button class="top-pop-item" type="button" data-mode="spatial" aria-pressed="false">
+                <svg class="icon top-pop-ic" aria-hidden="true"><use href="#i-compass"/></svg>
+                <span class="top-pop-copy">
+                  <span class="top-pop-name">2D 空間座位</span>
+                  <span class="top-pop-sub">拖動頭像定位立體聲方位</span>
+                </span>
+                <span class="top-pop-pill" aria-hidden="true"></span>
+              </button>
+              <button class="top-pop-item" type="button" data-mode="board" aria-pressed="false">
+                <svg class="icon top-pop-ic" aria-hidden="true"><use href="#i-grid"/></svg>
+                <span class="top-pop-copy">
+                  <span class="top-pop-name">戰術板 / 五子棋</span>
+                  <span class="top-pop-sub">排隊等候共享畫布與小遊戲</span>
+                </span>
+                <span class="top-pop-pill" aria-hidden="true"></span>
+              </button>
+            </div>
+            <div class="top-pop-divider"></div>
+            <button class="top-pop-item top-pop-handoff" id="topHandoffBtn" type="button">
+              <svg class="icon top-pop-ic" aria-hidden="true"><use href="#i-handoff"/></svg>
+              <span class="top-pop-copy">
+                <span class="top-pop-name">跨端無縫接力</span>
+                <span class="top-pop-sub">發送 30 秒靜默瞬移到手機/電腦</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div class="top-pop-wrap" id="topVibeWrap" hidden>
+          <button class="button quiet dc-top-toggle top-pop-trigger" id="topVibeBtn" type="button" aria-expanded="false" title="深夜環境音">
+            <svg class="icon" aria-hidden="true"><use href="#i-music"/></svg>
+            <span class="dc-top-label">氛圍</span>
+            <span class="vibe-active-dot" id="vibeActiveDot" hidden aria-hidden="true"></span>
+          </button>
+          <div class="top-popover top-vibe-pop" id="topVibePopover" hidden>
+            <div class="top-pop-header">深夜同步環境音</div>
+            <div class="top-vibe-pane" id="vibeTabAmbient">
+              <div class="vibe-amb-grid" id="vibeAmbientList"></div>
+              <div class="vibe-ctrl-row">
+                <span class="vibe-ctrl-label">環境音量</span>
+                <input class="vibe-range" id="vibeAmbientRange" type="range" min="0" max="100" value="45" aria-label="環境音音量">
+                <span class="vibe-ctrl-val" id="vibeAmbientVal">45%</span>
+              </div>
+              <div class="vibe-amb-foot">
+                <span class="vibe-footnote">有人說話自動閃避淡出</span>
+                <button class="button quiet vibe-off-btn" id="vibeAmbientOffBtn" type="button" hidden>關閉環境音</button>
+              </div>
+              <p class="vibe-footnote" id="vibeAmbientHint" hidden>僅房主可切換房間環境音</p>
+            </div>
+          </div>
+        </div>
+
         <button class="button update-pill" id="desktopUpdateBtn" type="button" hidden></button>
 
         <button class="button quiet icon-button header-icon-btn theme-toggle-btn" id="themeToggle" type="button" aria-label="切换日间/夜间主题" title="切换日间/夜间主题">
@@ -134,6 +205,36 @@
         <button class="button quiet icon-button header-icon-btn" id="openSettings" type="button" data-i18n-aria="settingsBtn" data-i18n-title="settingsBtn" aria-label="设置" title="设置">
           <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
         </button>
+
+        <div class="top-pop-wrap aab-more-wrap" id="topMoreWrap" hidden>
+          <button class="button quiet icon-button header-icon-btn" id="topMoreBtn" type="button" aria-expanded="false" aria-label="更多" title="更多">
+            <svg class="icon" aria-hidden="true"><use href="#i-dots"/></svg>
+          </button>
+          <div class="top-popover aab-more-pop" id="topMorePopover" hidden>
+            <button class="top-pop-item" type="button" data-more-act="spaces">
+              <svg class="icon top-pop-ic" aria-hidden="true"><use href="#i-layers"/></svg>
+              <span class="top-pop-name">空間</span>
+            </button>
+            <button class="top-pop-item" type="button" data-more-act="vibe">
+              <svg class="icon top-pop-ic" aria-hidden="true"><use href="#i-music"/></svg>
+              <span class="top-pop-name">氛圍</span>
+              <span class="vibe-active-dot" id="moreVibeDot" hidden aria-hidden="true"></span>
+            </button>
+            <button class="top-pop-item aab-more-net" type="button" data-more-act="engine">
+              <svg class="icon top-pop-ic" aria-hidden="true"><use href="#i-quality"/></svg>
+              <span class="top-pop-name">通話線路</span>
+            </button>
+            <button class="top-pop-item aab-more-theme" type="button" data-more-act="theme">
+              <svg class="icon top-pop-ic theme-icon-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+              <svg class="icon top-pop-ic theme-icon-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+              <span class="top-pop-name">切換明暗主題</span>
+            </button>
+            <button class="top-pop-item" type="button" data-more-act="settings">
+              <svg class="icon top-pop-ic" aria-hidden="true"><use href="#i-settings"/></svg>
+              <span class="top-pop-name" data-i18n="settingsBtn">設定</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   </header>
@@ -155,89 +256,74 @@
       <div class="dc-lobby-inner">
         <div class="dc-lobby-preview-col">
           <h1 class="visually-hidden" id="stageTitle" data-i18n="stageWatchTitle">观看屏幕直播</h1>
-          <div class="dc-voice-card dc-preview-card sl-card" id="lobbyCardPreview">
+          <div class="dc-voice-card dc-preview-card sl-card aab-profile-card" id="lobbyCardPreview">
             <div class="dc-preview-aura" aria-hidden="true"></div>
-
-            <!-- Sound Lab Header: Circular Avatar + Title + VOICE READY -->
-            <div class="sl-head">
-              <div class="sl-identity">
+            <div class="aab-profile-top">
+              <div class="aab-avatar-stage">
+                <span class="aab-star aab-star-b" aria-hidden="true">✦</span>
+                <span class="aab-star aab-star-p" aria-hidden="true">✦</span>
                 <div class="sl-avatar-ring">
                   <div class="dc-voice-avatar sl-avatar" id="lobbyAvatarPreview"></div>
                 </div>
-                <div class="sl-title-wrap">
-                  <div class="sl-eyebrow">SOUND LAB <span class="sl-sparkle" aria-hidden="true">✦</span></div>
-                  <div class="dc-voice-badge sl-name-row">
-                    <span class="sl-live-dot" aria-hidden="true"></span>
-                    <span class="dc-voice-name" id="lobbyNamePreview" data-i18n="slDefaultNick">你的昵称</span>
+                <button type="button" class="aab-avatar-cam" id="lobbyAvatarEditBtn" title="切換或上傳頭像" aria-label="切換或上傳頭像" aria-expanded="false">
+                  <svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>
+                </button>
+              </div>
+              <div class="aab-profile-info">
+                <div class="dc-voice-name aab-profile-name" id="lobbyNamePreview" data-i18n="slDefaultNick">你的昵称</div>
+                <div class="aab-wave-row">
+                  <div class="sl-viz-bars" id="slVizBars" title="点击开始/停止麦克风实时波形测试">
+                    <span style="--dur:0.9s;--delay:0.05s"></span><span style="--dur:1.2s;--delay:0.18s"></span>
+                    <span style="--dur:0.8s;--delay:0.32s"></span><span style="--dur:1.1s;--delay:0.12s"></span>
+                    <span style="--dur:0.95s;--delay:0.45s"></span><span style="--dur:1.3s;--delay:0.22s"></span>
+                    <span style="--dur:0.85s;--delay:0.08s"></span><span style="--dur:1.05s;--delay:0.38s"></span>
+                    <span style="--dur:0.78s;--delay:0.15s"></span><span style="--dur:1.15s;--delay:0.28s"></span>
+                    <span style="--dur:0.92s;--delay:0.52s"></span><span style="--dur:1.25s;--delay:0.10s"></span>
+                    <span style="--dur:0.88s;--delay:0.42s"></span><span style="--dur:1.08s;--delay:0.24s"></span>
+                    <span style="--dur:0.82s;--delay:0.06s"></span><span style="--dur:1.18s;--delay:0.36s"></span>
+                    <span style="--dur:0.96s;--delay:0.19s"></span><span style="--dur:1.28s;--delay:0.48s"></span>
+                    <span style="--dur:0.86s;--delay:0.14s"></span><span style="--dur:1.12s;--delay:0.29s"></span>
+                    <span style="--dur:0.94s;--delay:0.41s"></span><span style="--dur:1.22s;--delay:0.09s"></span>
+                    <span style="--dur:0.84s;--delay:0.33s"></span><span style="--dur:1.04s;--delay:0.21s"></span>
                   </div>
-                  <div class="sl-sub" data-i18n="slSubtitle">语音试音实验室 · 实时输入检测</div>
+                  <button type="button" class="sl-test-btn aab-test-link" id="slMicTestBtn">試麥</button>
+                  <span class="sl-db-pill visually-hidden" id="slDbReadout" data-i18n="slStateIdle">待机</span>
+                  <span class="sl-ready-pill visually-hidden" id="slReadyBadge"><span class="sl-ready-text">VOICE READY</span></span>
                 </div>
-              </div>
-              <span class="sl-ready-pill" id="slReadyBadge"><span class="sl-ready-dot" aria-hidden="true"></span><span class="sl-ready-text">VOICE READY</span><span class="sl-ready-sparkle" aria-hidden="true">✦</span></span>
-            </div>
-
-            <!-- Center Subpanel: 24-Bar Rhythm-Game Style Mic Visualizer -->
-            <div class="sl-viz-box">
-              <div class="sl-viz-head">
-                <span class="sl-viz-label" data-i18n="slVizLabel">麦克风实时波形</span>
-                <div class="sl-viz-actions">
-                  <span class="sl-db-pill" id="slDbReadout" data-i18n="slStateIdle">待机</span>
-                  <button type="button" class="sl-test-btn" id="slMicTestBtn" data-i18n="slMicTestStart">点此试麦</button>
-                </div>
-              </div>
-              <div class="sl-viz-bars" id="slVizBars" title="点击开始/停止麦克风实时波形测试">
-                <span style="--dur:0.9s;--delay:0.05s"></span><span style="--dur:1.2s;--delay:0.18s"></span>
-                <span style="--dur:0.8s;--delay:0.32s"></span><span style="--dur:1.1s;--delay:0.12s"></span>
-                <span style="--dur:0.95s;--delay:0.45s"></span><span style="--dur:1.3s;--delay:0.22s"></span>
-                <span style="--dur:0.85s;--delay:0.08s"></span><span style="--dur:1.05s;--delay:0.38s"></span>
-                <span style="--dur:0.78s;--delay:0.15s"></span><span style="--dur:1.15s;--delay:0.28s"></span>
-                <span style="--dur:0.92s;--delay:0.52s"></span><span style="--dur:1.25s;--delay:0.10s"></span>
-                <span style="--dur:0.88s;--delay:0.42s"></span><span style="--dur:1.08s;--delay:0.24s"></span>
-                <span style="--dur:0.82s;--delay:0.06s"></span><span style="--dur:1.18s;--delay:0.36s"></span>
-                <span style="--dur:0.96s;--delay:0.19s"></span><span style="--dur:1.28s;--delay:0.48s"></span>
-                <span style="--dur:0.86s;--delay:0.14s"></span><span style="--dur:1.12s;--delay:0.29s"></span>
-                <span style="--dur:0.94s;--delay:0.41s"></span><span style="--dur:1.22s;--delay:0.09s"></span>
-                <span style="--dur:0.84s;--delay:0.33s"></span><span style="--dur:1.04s;--delay:0.21s"></span>
-              </div>
-              <div class="sl-viz-foot">
-                <span data-i18n="slSampleHint">48kHz 立体声低延迟采样</span>
-                <span id="slVizHint" data-i18n="slReleaseHint">进房自动释放麦克风</span>
               </div>
             </div>
 
-            <!-- Bottom Quick Audio Controls (Synced with Settings Panel) -->
-            <div class="sl-controls">
-              <div class="sl-device-grid">
-                <div class="sl-field">
-                  <span class="sl-field-label" data-i18n="slMicLabel">麦克风</span>
-                  <div class="sl-dropdown" id="slMicDrop" data-open="false">
-                    <button type="button" class="sl-drop-trigger" id="slMicTrigger" aria-expanded="false">
-                      <span class="sl-drop-text" id="slMicText" data-i18n="slDefaultMic">系统默认麦克风</span>
-                      <svg class="icon sl-drop-chev" aria-hidden="true"><use href="#i-chevron"/></svg>
-                    </button>
-                    <div class="sl-drop-menu" id="slMicMenu" role="listbox" hidden></div>
-                  </div>
-                </div>
-                <div class="sl-field">
-                  <span class="sl-field-label" data-i18n="slSpkLabel">耳机 / 扬声器</span>
-                  <div class="sl-dropdown" id="slSpkDrop" data-open="false">
-                    <button type="button" class="sl-drop-trigger" id="slSpkTrigger" aria-expanded="false">
-                      <span class="sl-drop-text" id="slSpkText" data-i18n="slDefaultSpk">系统默认输出</span>
-                      <svg class="icon sl-drop-chev" aria-hidden="true"><use href="#i-chevron"/></svg>
-                    </button>
-                    <div class="sl-drop-menu" id="slSpkMenu" role="listbox" hidden></div>
-                  </div>
-                </div>
+            <div class="sl-controls aab-lobby-pills">
+              <div class="sl-dropdown aab-lobby-pill-drop" id="slMicDrop" data-open="false">
+                <button type="button" class="sl-drop-trigger aab-lobby-pill-btn" id="slMicTrigger" aria-expanded="false">
+                  <svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg>
+                  <span class="aab-lobby-pill-lbl" data-i18n="micBtn">麥克風</span>
+                  <span class="sl-drop-text visually-hidden" id="slMicText" data-i18n="slDefaultMic">系统默认麦克风</span>
+                  <svg class="icon sl-drop-chev aab-chev-up" aria-hidden="true"><use href="#i-chevron"/></svg>
+                </button>
+                <div class="sl-drop-menu" id="slMicMenu" role="listbox" hidden></div>
               </div>
-              <div class="sl-toggle-grid">
-                <label class="sl-toggle-pill" for="slOptAec">
-                  <span data-i18n="slAecShort">回声消除</span>
-                  <input id="slOptAec" type="checkbox" checked>
-                </label>
-                <label class="sl-toggle-pill" for="slOptAns">
-                  <span data-i18n="slAnsShort">噪音抑制</span>
-                  <input id="slOptAns" type="checkbox" checked>
-                </label>
+              <div class="sl-dropdown aab-lobby-pill-drop" id="slSpkDrop" data-open="false">
+                <button type="button" class="sl-drop-trigger aab-lobby-pill-btn" id="slSpkTrigger" aria-expanded="false">
+                  <svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg>
+                  <span class="aab-lobby-pill-lbl" data-i18n="deafenBtn">拒聽</span>
+                  <span class="sl-drop-text visually-hidden" id="slSpkText" data-i18n="slDefaultSpk">系统默认输出</span>
+                  <svg class="icon sl-drop-chev aab-chev-up" aria-hidden="true"><use href="#i-chevron"/></svg>
+                </button>
+                <div class="sl-drop-menu" id="slSpkMenu" role="listbox" hidden></div>
+              </div>
+            </div>
+
+            <div class="aab-avatar-pop" id="lobbyAvatarPopover" hidden>
+              <div class="avatar-picker" id="avatarPicker">
+                <div class="avatar-picker-head">
+                  <span class="avatar-picker-label" data-i18n="avatarLabel">選擇頭像</span>
+                  <button type="button" class="button quiet icon-button aab-avatar-pop-close" id="lobbyAvatarCloseBtn" aria-label="關閉">
+                    <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+                  </button>
+                  <input id="avatarFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+                </div>
+                <div class="avatar-options" id="avatarOptions" role="radiogroup" data-i18n-aria="avatarLabel" aria-label="选择头像"></div>
               </div>
             </div>
           </div>
@@ -249,25 +335,28 @@
             <button class="entry-tab" id="modeCreateBtn" type="button" role="tab" aria-selected="false" data-i18n="tabCreate">创建房间</button>
           </div>
 
-          <form class="join-form dc-lobby-form" id="joinForm">
-            <div class="avatar-picker" id="avatarPicker">
-              <div class="avatar-picker-head">
-                <span class="avatar-picker-label" data-i18n="avatarLabel">头像（可选）</span>
-                <span class="avatar-sub-hint" data-i18n="avatarRandomHint">点击切换或上传</span>
-                <input id="avatarFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
-              </div>
-              <div class="avatar-options" id="avatarOptions" role="radiogroup" data-i18n-aria="avatarLabel" aria-label="选择头像"></div>
-            </div>
-
-            <div class="sl-input-row">
+          <form class="join-form dc-lobby-form aab-join-form" id="joinForm">
+            <div class="sl-input-row aab-input-stack">
               <div class="dc-lobby-field">
-                <label class="dc-field-label" for="nickname" data-i18n="nicknameLabel">房间昵称</label>
-                <input id="nickname" class="nickname-input" type="text" maxlength="24" autocomplete="nickname" required data-i18n-placeholder="nicknamePlaceholder" placeholder="输入你的昵称">
+                <label class="dc-field-label" for="nickname">你的暱稱</label>
+                <div class="aab-input-wrap">
+                  <svg class="icon aab-input-ic" aria-hidden="true"><use href="#i-users"/></svg>
+                  <input id="nickname" class="nickname-input" type="text" maxlength="24" autocomplete="nickname" required data-i18n-placeholder="nicknamePlaceholder" placeholder="输入你的昵称">
+                </div>
               </div>
 
               <div class="entry-extra dc-lobby-field" id="codeFieldWrap">
-                <label class="dc-field-label" for="roomCode" data-i18n="roomCodeLabel">6 位邀请码</label>
-                <input id="roomCode" class="nickname-input code-input" type="text" inputmode="numeric" maxlength="7" autocomplete="one-time-code" spellcheck="false" data-i18n-placeholder="roomCodePlaceholder" placeholder="6 位邀请码（如 582910）">
+                <label class="dc-field-label" for="otpBox0">房間邀請碼</label>
+                <input id="roomCode" class="visually-hidden" type="text" inputmode="numeric" maxlength="7" autocomplete="one-time-code" tabindex="-1">
+                <div class="aab-otp-grid" id="otpGrid" role="group" aria-label="6 位房間邀請碼">
+                  <input class="aab-otp-box" id="otpBox0" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="邀請碼第 1 位">
+                  <input class="aab-otp-box" id="otpBox1" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="邀請碼第 2 位">
+                  <input class="aab-otp-box" id="otpBox2" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="邀請碼第 3 位">
+                  <span class="aab-otp-gap" aria-hidden="true"></span>
+                  <input class="aab-otp-box" id="otpBox3" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="邀請碼第 4 位">
+                  <input class="aab-otp-box" id="otpBox4" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="邀請碼第 5 位">
+                  <input class="aab-otp-box" id="otpBox5" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="邀請碼第 6 位">
+                </div>
               </div>
 
               <div class="entry-extra dc-lobby-field" id="pinFieldWrap" hidden>
@@ -307,6 +396,7 @@
           </form>
 
           <p id="lobbyNote" class="notice" role="status"></p>
+          <button class="button primary handoff-banner" id="handoffBanner" type="button" hidden></button>
           <p class="pwa-hint" id="iosPwaHint" hidden data-i18n="iosPwaHint">iPhone 用 Safari 点底部分享 →「添加到主屏幕」，即可作为全屏 App 使用。</p>
         </div>
       </div>
@@ -320,73 +410,12 @@
     <div class="dc-main-grid" id="roomMain" hidden>
       <!-- Center Stage: Voice Member Cards (when no stream) -> Pure-Black 16:9 Stream (when live) -->
       <section class="watch dc-stage-col" data-i18n-aria="watchAria" aria-label="直播播放器">
-        <div class="dc-stage-topbar" id="stageTopbar" hidden>
-          <div class="view-controls">
-            <label class="visually-hidden" for="source" data-i18n="watchingLabel">正在观看</label>
-            <div class="source-picker sl-source-picker" id="slSourceDrop" data-open="false">
-              <svg class="icon" aria-hidden="true"><use href="#i-screen"/></svg>
-              <select id="source" class="sl-native-hidden" disabled><option>暂无共享</option></select>
-              <button type="button" class="sl-source-trigger" id="slSourceTrigger" aria-expanded="false">
-                <span class="sl-drop-text" id="slSourceText">暂无共享</span>
-                <svg class="icon sl-drop-chev" aria-hidden="true"><use href="#i-chevron"/></svg>
-              </button>
-              <div class="sl-drop-menu sl-drop-down" id="slSourceMenu" role="listbox" hidden></div>
-            </div>
-            <button class="button quiet stage-multi-btn" id="stageMultiBtn" type="button" hidden data-i18n="multiViewBtn" title="多视角同屏">多视角</button>
-            <button class="button quiet stage-stop-watch-btn" id="stageStopWatchBtn" type="button" hidden data-i18n="stopWatchBtn" title="退出观看">退出观看</button>
-          </div>
-
-          <div class="dc-stage-top-right">
-            <div class="stage-tools" id="stageTools">
-              <button class="button quiet icon-button stage-tool-btn" id="stageFitBtn" type="button" data-i18n-title="stageFitContain" title="完整显示" aria-pressed="false" disabled>
-                <svg class="icon" aria-hidden="true"><use href="#i-fit"/></svg>
-              </button>
-              <button class="button quiet stage-zoom-btn" id="stageZoomBtn" type="button" data-i18n-title="stageZoomTitle" title="缩放画面" disabled>
-                <svg class="icon" aria-hidden="true"><use href="#i-zoom"/></svg>
-                <span id="stageZoomLabel">1x</span>
-              </button>
-              <button class="button quiet icon-button stage-tool-btn" id="stageShotBtn" type="button" data-i18n-title="stageShotTitle" title="截图到剪贴板" disabled>
-                <svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>
-              </button>
-              <button class="button quiet icon-button stage-tool-btn" id="stagePipBtn" type="button" data-i18n-title="stagePipTitle" title="画中画小窗" disabled>
-                <svg class="icon" aria-hidden="true"><use href="#i-pip"/></svg>
-              </button>
-              <span class="stage-tool-sep" aria-hidden="true"></span>
-              <div class="stage-draw-wrap">
-                <button class="button quiet icon-button stage-tool-btn stage-draw-btn" id="stageDrawBtn" type="button" data-i18n-title="stageDrawTitle" title="屏幕画笔标注（右键/长按换色）" aria-pressed="false" disabled>
-                  <svg class="icon" aria-hidden="true"><use href="#i-pen"/></svg>
-                  <span class="stage-draw-dot" aria-hidden="true"></span>
-                </button>
-                <div class="draw-color-popover" id="drawColorPopover" hidden>
-                  <button class="draw-color-swatch" type="button" data-color="#c084fc" style="--sw:#c084fc" aria-label="紫色"></button>
-                  <button class="draw-color-swatch" type="button" data-color="#38bdf8" style="--sw:#38bdf8" aria-label="天蓝"></button>
-                  <button class="draw-color-swatch" type="button" data-color="#fb7185" style="--sw:#fb7185" aria-label="粉红"></button>
-                  <button class="draw-color-swatch" type="button" data-color="#34d399" style="--sw:#34d399" aria-label="翠绿"></button>
-                  <button class="draw-color-swatch" type="button" data-color="#fbbf24" style="--sw:#fbbf24" aria-label="暖黄"></button>
-                </div>
-              </div>
-              <button class="button quiet icon-button stage-tool-btn" id="stageDanmakuBtn" type="button" data-i18n-title="stageDanmakuTitle" title="直播弹幕" aria-pressed="true" disabled>
-                <svg class="icon" aria-hidden="true"><use href="#i-danmaku"/></svg>
-              </button>
-              <button class="button quiet stage-rc-btn" id="stageRcBtn" type="button" hidden data-i18n-title="rcRequestBtn" title="申请操控">
-                <svg class="icon" aria-hidden="true"><use href="#i-cursor"/></svg>
-                <span id="stageRcLabel" data-i18n="rcRequestBtn">申请操控</span>
-              </button>
-              <details class="stage-ac-popover" id="stageAcPill" hidden>
-                <summary class="stage-ac-pill">
-                  <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
-                  <span data-i18n="stageAcBadge">反作弊保护中</span>
-                </summary>
-                <div class="stage-ac-card">
-                  <div class="stage-ac-card-title" data-i18n="stageAcDetailTitle">已开启反作弊安全保护</div>
-                  <p class="stage-ac-card-body" data-i18n="stageAcDetailBody">主播当前运行着反作弊游戏，为避免触发游戏安全机制，星语已自动暂停远程操控、桌面穿透画笔/弹幕与单窗口进程收音。语音通话与正常画面直播不受影响，关闭游戏后将自动恢复。</p>
-                </div>
-              </details>
-            </div>
+        <div class="dc-stage-topbar aab-stage-topbar" id="stageTopbar" hidden>
+          <div class="aab-stage-left">
             <details class="quality dc-live-popover" id="quality">
-              <summary class="dc-live-pill" id="livePill">
-                <span class="dc-live-spec" id="liveSpec">720p 60FPS</span>
-                <span class="dc-live-badge" data-i18n="memberSharing">直播</span>
+              <summary class="dc-live-pill aab-quality-pill" id="livePill">
+                <span class="aab-live-dot" aria-hidden="true"></span>
+                <span class="dc-live-spec" id="liveSpec">720p · 60 FPS</span>
               </summary>
               <div class="quality-body dc-telemetry-card">
                 <p class="muted" id="statsHint" data-i18n="statsIdle">观看对方屏幕后开始采样。</p>
@@ -400,8 +429,102 @@
                 </dl>
               </div>
             </details>
+            <details class="stage-ac-popover aab-ac-pill" id="stageAcPill" hidden>
+              <summary class="stage-ac-pill">
+                <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
+                <span data-i18n="stageAcBadge">反作弊保护中</span>
+              </summary>
+              <div class="stage-ac-card">
+                <div class="stage-ac-card-title" data-i18n="stageAcDetailTitle">已开启反作弊安全保护</div>
+                <p class="stage-ac-card-body" data-i18n="stageAcDetailBody">主播当前运行着反作弊游戏，为避免触发游戏安全机制，星语已自动暂停远程操控、桌面穿透画笔/弹幕与单窗口进程收音。语音通话与正常画面直播不受影响，关闭游戏后将自动恢复。</p>
+              </div>
+            </details>
+          </div>
+
+          <div class="aab-stage-right view-controls">
+            <label class="visually-hidden" for="source" data-i18n="watchingLabel">正在观看</label>
+            <div class="source-picker sl-source-picker aab-stage-pill" id="slSourceDrop" data-open="false">
+              <span class="aab-streamer-face" id="stageStreamerFace" hidden aria-hidden="true"></span>
+              <svg class="icon aab-source-icon" aria-hidden="true"><use href="#i-screen"/></svg>
+              <select id="source" class="sl-native-hidden" disabled><option>暂无共享</option></select>
+              <button type="button" class="sl-source-trigger" id="slSourceTrigger" aria-expanded="false">
+                <span class="sl-drop-text" id="slSourceText">暂无共享</span>
+                <svg class="icon sl-drop-chev" aria-hidden="true"><use href="#i-chevron"/></svg>
+              </button>
+              <div class="sl-drop-menu sl-drop-down" id="slSourceMenu" role="listbox" hidden></div>
+            </div>
+            <button class="button quiet stage-multi-btn aab-stage-pill" id="stageMultiBtn" type="button" hidden data-i18n-title="multiViewBtn" title="多视角同屏">
+              <svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg>
+              <span class="aab-pill-txt" data-i18n="multiViewBtn">多视角</span>
+            </button>
+            <button class="button quiet aab-stage-pill aab-tools-toggle" id="stageToolsToggleBtn" type="button" aria-expanded="false" aria-pressed="false" title="直播工具">
+              <svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>
+              <span class="aab-pill-txt">工具</span>
+            </button>
+            <button class="button quiet stage-stop-watch-btn aab-exit-watch" id="stageStopWatchBtn" type="button" hidden data-i18n-title="stopWatchBtn" title="退出观看">
+              <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+              <span class="aab-pill-txt" data-i18n="stopWatchBtn">退出观看</span>
+            </button>
           </div>
         </div>
+
+        <div class="aab-stage-body" id="stageBody">
+          <div class="aab-tools-backdrop" id="stageToolsBackdrop" data-open="false" aria-hidden="true"></div>
+          <aside class="stage-tools aab-tools-panel" id="stageTools" data-open="false" inert aria-label="直播工具">
+            <div class="aab-tools-inner">
+              <div class="aab-tools-head">
+                <span class="aab-tools-title">直播工具</span>
+                <button class="button quiet icon-button aab-tools-close" id="stageToolsCloseBtn" type="button" aria-label="關閉工具" title="關閉工具">
+                  <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+                </button>
+              </div>
+              <div class="aab-tools-list">
+                <button class="button quiet stage-tool-btn aab-tool-item" id="stageFitBtn" type="button" data-i18n-title="stageFitContain" title="完整显示" aria-pressed="false" disabled>
+                  <svg class="icon" aria-hidden="true"><use href="#i-fit"/></svg>
+                  <span class="aab-tool-label">完整顯示</span>
+                </button>
+                <button class="button quiet stage-zoom-btn aab-tool-item" id="stageZoomBtn" type="button" data-i18n-title="stageZoomTitle" title="缩放画面" disabled>
+                  <svg class="icon" aria-hidden="true"><use href="#i-zoom"/></svg>
+                  <span class="aab-tool-label">縮放</span>
+                  <span class="aab-tool-val" id="stageZoomLabel">1×</span>
+                </button>
+                <button class="button quiet stage-tool-btn aab-tool-item" id="stagePipBtn" type="button" data-i18n-title="stagePipTitle" title="画中画小窗" disabled>
+                  <svg class="icon" aria-hidden="true"><use href="#i-pip"/></svg>
+                  <span class="aab-tool-label">畫中畫</span>
+                </button>
+                <button class="button quiet stage-tool-btn aab-tool-item" id="stageShotBtn" type="button" data-i18n-title="stageShotTitle" title="截图到剪贴板" disabled>
+                  <svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>
+                  <span class="aab-tool-label">截圖</span>
+                </button>
+                <button class="button quiet stage-tool-btn stage-clip-btn aab-tool-item" id="stageClipBtn" type="button" aria-pressed="false" title="開啟 15 秒高光緩衝" disabled>
+                  <svg class="icon" aria-hidden="true"><use href="#i-screen"/></svg>
+                  <span class="aab-tool-label">高光 15 秒</span>
+                </button>
+                <div class="stage-draw-wrap aab-draw-wrap">
+                  <button class="button quiet stage-tool-btn stage-draw-btn aab-tool-item" id="stageDrawBtn" type="button" data-i18n-title="stageDrawTitle" title="屏幕画笔标注（右键/长按换色）" aria-pressed="false" disabled>
+                    <svg class="icon" aria-hidden="true"><use href="#i-pen"/></svg>
+                    <span class="aab-tool-label">雷射筆</span>
+                    <span class="stage-draw-dot" aria-hidden="true"></span>
+                  </button>
+                  <div class="draw-color-popover" id="drawColorPopover" hidden>
+                    <button class="draw-color-swatch" type="button" data-color="#c084fc" style="--sw:#c084fc" aria-label="紫色"></button>
+                    <button class="draw-color-swatch" type="button" data-color="#38bdf8" style="--sw:#38bdf8" aria-label="天蓝"></button>
+                    <button class="draw-color-swatch" type="button" data-color="#fb7185" style="--sw:#fb7185" aria-label="粉红"></button>
+                    <button class="draw-color-swatch" type="button" data-color="#34d399" style="--sw:#34d399" aria-label="翠绿"></button>
+                    <button class="draw-color-swatch" type="button" data-color="#fbbf24" style="--sw:#fbbf24" aria-label="暖黄"></button>
+                  </div>
+                </div>
+                <button class="button quiet stage-tool-btn aab-tool-item" id="stageDanmakuBtn" type="button" data-i18n-title="stageDanmakuTitle" title="直播弹幕" aria-pressed="true" disabled>
+                  <svg class="icon" aria-hidden="true"><use href="#i-danmaku"/></svg>
+                  <span class="aab-tool-label">彈幕</span>
+                </button>
+                <button class="button quiet stage-rc-btn aab-tool-item" id="stageRcBtn" type="button" hidden data-i18n-title="rcRequestBtn" title="申请操控">
+                  <svg class="icon" aria-hidden="true"><use href="#i-cursor"/></svg>
+                  <span class="aab-tool-label" id="stageRcLabel" data-i18n="rcRequestBtn">申请操控</span>
+                </button>
+              </div>
+            </div>
+          </aside>
 
         <!-- Video Stream Stage (Shown when someone is streaming; fullscreen targets #playerWrap so RC banners remain visible) -->
         <div class="player dc-player" id="playerWrap" hidden>
@@ -437,11 +560,33 @@
             <div class="multi-video-grid" id="multiVideoGrid" hidden></div>
             <canvas class="stage-draw-canvas" id="stageDrawCanvas" aria-hidden="true"></canvas>
             <div class="stage-danmaku-layer" id="stageDanmakuLayer" aria-hidden="true"></div>
+            <div class="aab-osd" id="stageOsd">
+              <div class="stream-volume">
+                <button class="button quiet icon-button stream-mute-btn" id="screenMute" type="button" aria-pressed="false" data-i18n-aria="screenMuteTitle" data-i18n-title="screenMuteTitle" aria-label="静音直播声音" title="静音直播声音">
+                  <svg class="icon when-unmuted" aria-hidden="true"><use href="#i-volume"/></svg>
+                  <svg class="icon when-muted" aria-hidden="true"><use href="#i-volume-off"/></svg>
+                </button>
+                <label class="visually-hidden" for="screenVol" data-i18n="screenVolLabel">直播声音</label>
+                <input id="screenVol" class="stream-vol-range" type="range" min="0" max="100" value="100" data-i18n-aria="screenVolLabel" aria-label="直播声音">
+              </div>
+              <div class="aab-spacer" aria-hidden="true"></div>
+              <button class="button quiet icon-button aab-osd-zoom" id="osdZoomBtn" type="button" title="放大畫面" aria-label="放大畫面">1×</button>
+              <button class="button quiet icon-button" id="osdDanmakuBtn" type="button" title="彈幕" aria-label="彈幕" aria-pressed="true">
+                <svg class="icon" aria-hidden="true"><use href="#i-danmaku"/></svg>
+              </button>
+              <button class="button quiet icon-button" id="osdPipBtn" type="button" title="迷你視窗" aria-label="迷你視窗">
+                <svg class="icon" aria-hidden="true"><use href="#i-pip"/></svg>
+              </button>
+              <button class="button quiet icon-button" id="osdFullBtn" type="button" title="沉浸觀看 (F)" aria-label="沉浸觀看 (F)">
+                <svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg>
+              </button>
+            </div>
             <button class="stage-exit-full-btn" id="stageExitFullBtn" type="button" hidden data-i18n-title="exitFullscreenBtn" title="退出全屏">
-              <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+              <svg class="icon" aria-hidden="true"><use href="#i-left"/></svg>
               <span data-i18n="exitFullscreenBtn">退出全屏</span>
             </button>
           </div>
+        </div>
         </div>
 
         <!-- Discord-Style Voice Member Cards (Shown in Center when Joined & No One is Streaming) -->
@@ -450,6 +595,59 @@
             <button class="button primary voice-multi-btn" id="voiceMultiBtn" type="button"></button>
           </div>
           <div class="dc-voice-grid" id="voiceGrid" data-count="1"></div>
+          <div class="spaces-panel spaces-spatial-panel" id="spacesSpatialWrap" hidden>
+            <div class="spaces-panel-head spaces-spatial-head">
+              <div class="spaces-head-copy">
+                <span class="spaces-panel-title">2D 空間座位</span>
+                <span class="spaces-panel-sub">拖曳或點擊空白處滑行定位</span>
+              </div>
+              <div class="spaces-head-actions">
+                <button type="button" class="button quiet spatial-shout-btn" id="spatialShoutBtn" aria-pressed="false" title="開啟後在任何角落都可讓全房聽見">
+                  <svg class="icon" aria-hidden="true"><use href="#i-megaphone"/></svg>
+                  <span>全房大喊</span>
+                </button>
+                <button type="button" class="button quiet spaces-close-btn">返回卡片</button>
+              </div>
+            </div>
+            <div class="spaces-spatial-stage" id="spacesSpatialStage">
+              <div class="spatial-zone z-game" data-zone="game">
+                <span class="spatial-zone-tag"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><span>開黑主桌</span></span>
+              </div>
+              <div class="spatial-zone z-afk" data-zone="afk">
+                <span class="spatial-zone-tag"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg><span>掛機休息艙</span></span>
+              </div>
+              <div class="spatial-zone z-whisper" data-zone="whisper">
+                <span class="spatial-zone-tag"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span>悄悄話角落</span></span>
+              </div>
+              <svg class="spatial-arcs" id="spatialArcSvg" viewBox="0 0 1000 500" preserveAspectRatio="none" aria-hidden="true"></svg>
+            </div>
+          </div>
+          <div class="spaces-panel" id="spacesBoardWrap" hidden>
+            <div class="spaces-panel-head">
+              <div class="spaces-tabs">
+                <button type="button" class="button quiet board-tab-btn" data-btab="draw" aria-pressed="true">戰術畫布</button>
+                <button type="button" class="button quiet board-tab-btn" data-btab="gomoku" aria-pressed="false">迷你五子棋</button>
+              </div>
+              <button type="button" class="button quiet spaces-close-btn">收起</button>
+            </div>
+            <div class="spaces-draw-pane" id="spacesDrawPane">
+              <div class="spaces-draw-tools">
+                <button type="button" class="board-color-dot" data-color="#7CC6FE" aria-pressed="true" style="background:#7CC6FE" aria-label="天藍"></button>
+                <button type="button" class="board-color-dot" data-color="#FFAEC9" aria-pressed="false" style="background:#FFAEC9" aria-label="粉紅"></button>
+                <button type="button" class="board-color-dot" data-color="#4ADE80" aria-pressed="false" style="background:#4ADE80" aria-label="翠綠"></button>
+                <button type="button" class="board-color-dot" data-color="#FBBF24" aria-pressed="false" style="background:#FBBF24" aria-label="暖黃"></button>
+                <button type="button" class="button quiet" id="spacesBoardClear">清空畫布</button>
+              </div>
+              <canvas id="spacesBoardCanvas" class="spaces-board-canvas" width="1" height="1"></canvas>
+            </div>
+            <div class="spaces-gomoku-pane" id="spacesGomokuPane" hidden>
+              <div class="spaces-draw-tools">
+                <span class="spaces-panel-sub" id="spacesGomokuStatus">輪到黑棋落子</span>
+                <button type="button" class="button quiet" id="spacesGomokuReset">重開一局</button>
+              </div>
+              <canvas id="spacesGomokuCanvas" class="spaces-gomoku-canvas" width="1" height="1"></canvas>
+            </div>
+          </div>
         </div>
 
         <p id="note" class="notice" role="status"></p>
@@ -457,23 +655,17 @@
 
         <!-- Bottom Discord Floating Pill Controls -->
         <div class="call-dock dc-call-dock" id="callDock" hidden>
-          <div class="dc-dock-left">
-            <div class="stream-volume">
-              <button class="button quiet icon-button stream-mute-btn" id="screenMute" type="button" aria-pressed="false" data-i18n-aria="screenMuteTitle" data-i18n-title="screenMuteTitle" aria-label="静音直播声音" title="静音直播声音">
-                <svg class="icon when-unmuted" aria-hidden="true"><use href="#i-volume"/></svg>
-                <svg class="icon when-muted" aria-hidden="true"><use href="#i-volume-off"/></svg>
-              </button>
-              <label class="visually-hidden" for="screenVol" data-i18n="screenVolLabel">直播声音</label>
-              <input id="screenVol" class="stream-vol-range" type="range" min="0" max="100" value="100" data-i18n-aria="screenVolLabel" aria-label="直播声音">
-            </div>
-          </div>
+          <div class="dc-dock-left"></div>
 
           <div class="call-controls dc-pill-bar">
-            <div class="call-pill-wrap">
+            <div class="call-pill-wrap aab-pair-btn" id="micPairWrap">
               <button class="button call-action dc-pill" id="mic" type="button" disabled aria-pressed="false">
                 <svg class="icon when-muted" aria-hidden="true"><use href="#i-mic-off"/></svg>
                 <svg class="icon when-active" aria-hidden="true"><use href="#i-mic"/></svg>
                 <span class="dc-pill-label" data-i18n="micBtn">麦克风</span>
+              </button>
+              <button class="button aab-pair-chev" id="micMenuBtn" type="button" aria-label="麥克風設定與音量" title="麥克風設定與音量">
+                <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
               </button>
               <div class="pill-vol-popover" id="micVolPopover" hidden>
                 <div class="pill-vol-head">
@@ -490,11 +682,14 @@
                 </div>
               </div>
             </div>
-            <div class="call-pill-wrap">
+            <div class="call-pill-wrap aab-pair-btn" id="deafenPairWrap">
               <button class="button call-action deafen-action dc-pill" id="deafen" type="button" disabled aria-pressed="false">
                 <svg class="icon when-listening" aria-hidden="true"><use href="#i-headphones"/></svg>
                 <svg class="icon when-deafened" aria-hidden="true"><use href="#i-headphones-off"/></svg>
                 <span class="dc-pill-label" data-i18n="deafenBtn">拒听</span>
+              </button>
+              <button class="button aab-pair-chev" id="deafenMenuBtn" type="button" aria-label="收聽設定與音量" title="收聽設定與音量">
+                <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
               </button>
               <div class="pill-vol-popover" id="deafenVolPopover" hidden>
                 <div class="pill-vol-head">
@@ -531,6 +726,7 @@
           </div>
         </div>
       </section>
+      <canvas class="vibe-physics-canvas" id="vibePhysicsCanvas" width="1" height="1" aria-hidden="true"></canvas>
 
       <!-- Single Right Collapsible Drawer (Controlled by Top Bar Buttons — Zero Duplicate Tabs!) -->
       <aside class="dc-right-drawer" id="rightDrawer" hidden data-i18n-aria="sidebarAria" aria-label="房间信息">
@@ -569,10 +765,10 @@
                 <button class="button quiet icon-button chat-icon-btn" id="chatAttach" type="button" data-i18n-aria="chatAttachTitle" data-i18n-title="chatAttachTitle" aria-label="上传文件或图片" title="上传文件或图片">
                   <svg class="icon" aria-hidden="true"><use href="#i-paperclip"/></svg>
                 </button>
+                <input id="chatInput" class="chat-input" type="text" maxlength="2000" autocomplete="off" data-i18n-placeholder="chatPlaceholder" placeholder="发消息，@ 提及成员，或拖入文件…">
                 <button class="button quiet icon-button chat-icon-btn" id="chatEmojiBtn" type="button" data-i18n-aria="chatEmojiTitle" data-i18n-title="chatEmojiTitle" aria-label="插入表情" title="插入表情" aria-expanded="false">
                   <svg class="icon" aria-hidden="true"><use href="#i-smile"/></svg>
                 </button>
-                <input id="chatInput" class="chat-input" type="text" maxlength="2000" autocomplete="off" data-i18n-placeholder="chatPlaceholder" placeholder="发消息，@ 提及成员，或拖入文件…">
                 <button class="button icon-button chat-send-btn" id="chatSend" type="submit" data-i18n-aria="chatSendTitle" data-i18n-title="chatSendTitle" aria-label="发送" title="发送">
                   <svg class="icon" aria-hidden="true"><use href="#i-send"/></svg>
                 </button>
@@ -597,7 +793,7 @@
           <button class="settings-nav-btn" type="button" role="tab" data-stab="video" aria-selected="false" data-i18n="settingsVideoGroup">显卡加速与直播编码</button>
           <button class="settings-nav-btn" type="button" role="tab" data-stab="prefs" aria-selected="false" data-i18n="settingsPrefGroup">房间偏好</button>
         </nav>
-        <div class="settings-version" id="appVersionBadge">Web v1.4.0</div>
+        <div class="settings-version" id="appVersionBadge">Web v2.0.4</div>
       </aside>
 
       <div class="settings-main">
@@ -762,6 +958,10 @@
               <label class="toggle-row" id="optOverlayRow" for="optOverlay" hidden>
                 <span data-i18n="settingsOverlay">桌面左侧悬浮窗（显示说话 / 开麦 / 直播）</span>
                 <input id="optOverlay" type="checkbox" checked>
+              </label>
+              <label class="toggle-row desktop-only-field" id="optPresenceRow" for="optPresence">
+                <span>自動顯示正在玩的遊戲與 5 分鐘掛機狀態</span>
+                <input id="optPresence" type="checkbox" checked>
               </label>
             </div>
             <div class="field" id="closeActionField" hidden>
@@ -1139,8 +1339,7 @@
           src.dispatchEvent(new Event('change', { bubbles: true }));
         });
       }
-      syncCheck('optAec', 'slOptAec');
-      syncCheck('optAns', 'slOptAns');
+      // Removed slOptAec/slOptAns from lobby per #017/#018 (#optAec & #optAns remain in Settings)
 
       // 2.5 Upgrade Settings <select> controls to unified pastel .sl-dropdown UI (BUG-006)
       var SETTINGS_SELECT_IDS = ['micSelect', 'speakerSelect', 'codecSelect', 'optModeSelect', 'settingsShareQuality', 'lang', 'closeActionSelect', 'micHotkeySelect'];
@@ -1359,6 +1558,6 @@
       window.addEventListener('pagehide', stopSoundLabMic);
     })();
   </script>
-  <script type="module" src="/room.js?v=81"></script>
+  <script type="module" src="/room.js?v=105"></script>
 </body>
 </html>

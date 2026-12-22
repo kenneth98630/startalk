@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('tideDesktop', {
   isElectron: true,
-  appVersion: '1.4.0',
+  appVersion: '2.0.4',
   webOrigin: (process.env.TIDE_SERVER_URL || 'http://127.0.0.1:8790').replace(/\/$/, ''),
   listSources: () => ipcRenderer.invoke('tide:list-sources'),
   prepareCapture: (id, audio) => ipcRenderer.invoke('tide:prepare-capture', { id, audio }),
@@ -43,5 +43,11 @@ contextBridge.exposeInMainWorld('tideDesktop', {
     const handler = (_event, reason) => cb(reason);
     ipcRenderer.on('audio:ended', handler);
     return () => ipcRenderer.removeListener('audio:ended', handler);
+  },
+  setPresenceEnabled: on => ipcRenderer.send('tide:set-presence-enabled', Boolean(on)),
+  onPresence: cb => {
+    const handler = (_event, data) => cb(data || { game: '', afk: false });
+    ipcRenderer.on('desktop:presence', handler);
+    return () => ipcRenderer.removeListener('desktop:presence', handler);
   },
 });

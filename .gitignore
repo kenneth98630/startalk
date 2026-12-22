@@ -20,3 +20,6 @@ ios/out/
 ios/*.xcodeproj/
 ios/.spm-cache/
 ios/StarTalk/Assets.xcassets/AppIcon.appiconset/
+public/sfx/board/*.mp3
+public/sfx/board/*.wav
+public/sfx/board/*.ogg

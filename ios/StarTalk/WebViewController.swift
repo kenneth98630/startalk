@@ -79,7 +79,7 @@ final class WebViewController: UIViewController {
     }
 
     private var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.4.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.0.4"
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
@@ -219,6 +219,7 @@ final class WebViewController: UIViewController {
 
     @objc private func handleDidBecomeActive() {
         UIApplication.shared.isIdleTimerDisabled = keepAwakeRequested
+        nativeVoice.reactivateSessionIfNeeded()
         if keepAwakeRequested {
             dispatchAudioResumeToWeb()
         }
@@ -244,6 +245,12 @@ final class WebViewController: UIViewController {
     }
 
     private func dispatchNativeVoiceEventToWeb(_ payload: [String: Any]) {
+        if let type = payload["type"] as? String,
+           type == "left" || type == "error" || type == "connection-lost" {
+            if !nativeVoice.isActiveInChannel {
+                nativeVoiceActive = false
+            }
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
         webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('tide:native-voice', { detail: \(json) }));", completionHandler: nil)
@@ -287,7 +294,17 @@ final class WebViewController: UIViewController {
         view.bringSubviewToFront(serverGateOverlay)
     }
 
+    private func resetSessionStateForNavigation() {
+        if nativeVoiceActive || nativeVoice.isActiveInChannel {
+            nativeVoice.leave()
+        }
+        nativeVoiceActive = false
+        keepAwakeRequested = false
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
     private func loadTargetUrl(_ url: URL) {
+        resetSessionStateForNavigation()
         errorOverlay.isHidden = true
         loadingContainer.alpha = 1
         loadingContainer.isHidden = false
@@ -642,12 +659,26 @@ final class WebViewController: UIViewController {
                 try? FileManager.default.removeItem(at: dir)
             }
         }
+        var presenter: UIViewController = self
+        while let next = presenter.presentedViewController, !next.isBeingDismissed {
+            presenter = next
+        }
         if let pop = vc.popoverPresentationController {
-            pop.sourceView = view
-            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            pop.sourceView = presenter.view
+            pop.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
             pop.permittedArrowDirections = []
         }
-        present(vc, animated: true)
+        if presenter is UIAlertController || presenter is UIActivityViewController {
+            presenter.dismiss(animated: false) { [weak self] in
+                guard let self else {
+                    if let dir = cleanupDir { try? FileManager.default.removeItem(at: dir) }
+                    return
+                }
+                self.present(vc, animated: true)
+            }
+            return
+        }
+        presenter.present(vc, animated: true)
     }
 
     private func makeBridgeScript(appVersion: String) -> String {
@@ -682,6 +713,14 @@ final class WebViewController: UIViewController {
             },
             saveImage: function (dataUrl, filename) {
               postNative({ action: 'saveImage', dataUrl: String(dataUrl || ''), filename: String(filename || 'startalk-shot.png') });
+            },
+            haptic: function (style) {
+              postNative({ action: 'haptic', style: String(style || 'light') });
+            },
+            setSpatialPosition: function (uid, pan, gain) {
+              var p = Number(pan);
+              var g = Number(gain);
+              postNative({ action: 'setSpatialPosition', uid: Number(uid) || 0, pan: Number.isFinite(p) ? p : 0, gain: Number.isFinite(g) ? g : 1 });
             },
             voiceJoin: function (cfg) {
               postNative({ action: 'voiceJoin', cfg: cfg || {} });
@@ -758,10 +797,11 @@ extension WebViewController: WKScriptMessageHandler {
             }
 
         case "voiceJoin":
-            nativeVoiceActive = true
             if let cfg = body["cfg"] as? [String: Any] {
                 let appId = cfg["appId"] as? String ?? ""
                 let channel = cfg["channel"] as? String ?? ""
+                guard !appId.isEmpty, !channel.isEmpty else { break }
+                nativeVoiceActive = true
                 let token = cfg["token"] as? String ?? ""
                 let uid = UInt((cfg["uid"] as? NSNumber)?.uint64Value ?? 0)
                 let muted = (cfg["muted"] as? Bool) ?? true
@@ -841,6 +881,27 @@ extension WebViewController: WKScriptMessageHandler {
                 applyNativeThemeColors()
             }
 
+        case "haptic":
+            let style = (body["style"] as? String) ?? "light"
+            DispatchQueue.main.async {
+                if style == "selection" {
+                    let g = UISelectionFeedbackGenerator()
+                    g.selectionChanged()
+                } else {
+                    let impactStyle: UIImpactFeedbackGenerator.FeedbackStyle = style == "medium" ? .medium : (style == "heavy" ? .heavy : .light)
+                    let g = UIImpactFeedbackGenerator(style: impactStyle)
+                    g.impactOccurred()
+                }
+            }
+
+        case "setSpatialPosition":
+            let uid = UInt((body["uid"] as? NSNumber)?.uint64Value ?? 0)
+            let pan = (body["pan"] as? NSNumber)?.doubleValue ?? 0.0
+            let gain = (body["gain"] as? NSNumber)?.doubleValue ?? 1.0
+            if uid > 0 {
+                nativeVoice.setSpatialPosition(uid: uid, pan: pan, gain: gain)
+            }
+
         case "saveImage":
             guard let dataUrl = body["dataUrl"] as? String,
                   let commaIdx = dataUrl.firstIndex(of: ",") else { return }
@@ -861,6 +922,10 @@ extension WebViewController: WKScriptMessageHandler {
 
 // MARK: - WKNavigationDelegate
 extension WebViewController: WKNavigationDelegate {
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        resetSessionStateForNavigation()
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         hideLoadingOverlaySmooth()
         errorOverlay.isHidden = true
@@ -889,6 +954,7 @@ extension WebViewController: WKNavigationDelegate {
     private func showErrorIfNeeded(_ error: Error) {
         let nsErr = error as NSError
         if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+        if nsErr.domain == "WebKitErrorDomain" && nsErr.code == 102 { return }
         slowLoadWork?.cancel()
         slowLoadWork = nil
         loadingSpinner.stopAnimating()
@@ -897,6 +963,38 @@ extension WebViewController: WKNavigationDelegate {
         errorDetailLabel.text = "\(activeServerUrl?.absoluteString ?? "")\n\(error.localizedDescription)"
         errorOverlay.isHidden = false
         view.bringSubviewToFront(errorOverlay)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download)
+            return
+        }
+        if navigationAction.targetFrame?.isMainFrame == true,
+           let url = navigationAction.request.url {
+            let scheme = url.scheme?.lowercased() ?? ""
+            let host = url.host?.lowercased() ?? ""
+            if navigationAction.navigationType == .linkActivated,
+               (scheme == "http" || scheme == "https"),
+               !trustedHost.isEmpty,
+               host != trustedHost {
+                UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                decisionHandler(.cancel)
+                return
+            }
+            if (scheme == "http" || scheme == "https") && !trustedHost.isEmpty && host != trustedHost {
+                resetSessionStateForNavigation()
+            }
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
     }
 
     func webView(
@@ -945,8 +1043,12 @@ extension WebViewController: WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        guard let url = navigationAction.request.url else { return nil }
-        if url.host?.lowercased() == trustedHost {
+        guard let url = navigationAction.request.url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return nil
+        }
+        if !trustedHost.isEmpty && url.host?.lowercased() == trustedHost {
             webView.load(navigationAction.request)
         } else {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)

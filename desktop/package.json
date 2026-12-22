@@ -1,7 +1,7 @@
 {
   "name": "startalk-desktop",
   "productName": "星語",
-  "version": "1.4.0",
+  "version": "2.0.4",
   "private": true,
   "description": "星语 StarTalk 私人语音与 1080p 屏幕直播桌面客户端",
   "main": "main.cjs",

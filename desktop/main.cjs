@@ -63,10 +63,17 @@ let antiCheatClearStreak = 0;
 let acWatchProc = null;
 let acWatchBuf = '';
 let acWatchPending = null;
+let acWatchReqSeq = 0;
+let presenceEnabled = false;
+let presenceTimer = null;
+let lastPresenceKey = '';
 let overlayPendingSend = false;
 let rcHelper = null;
 let rcActive = null; // { sourceId, displayId, display }
 let rcShortcutRegistered = false;
+let rcSetGen = 0;
+let stageOverlayGen = 0;
+const dyingHelpers = new Set();
 const RC_EMERGENCY_SHORTCUT = 'CommandOrControl+Alt+Backspace';
 let audioLoopbackProc = null;
 let audioLoopbackIsolated = false;
@@ -86,6 +93,7 @@ function getSenderOrigin(event) {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  stopPresencePoll();
   stopAntiCheatPoll();
   destroyOverlayWindow();
   destroyStageOverlayWindow();
@@ -105,6 +113,12 @@ app.on('will-quit', () => {
   }
   stopAudioLoopback();
   stopAcWatchProc();
+  for (const child of dyingHelpers) {
+    if (child && !child.killed && child.exitCode === null) {
+      try { child.kill(); } catch {}
+    }
+  }
+  dyingHelpers.clear();
 });
 
 function getAudioLoopbackPath() {
@@ -163,13 +177,16 @@ function startRcHelper() {
     windowsHide: true,
     stdio: ['pipe', 'ignore', 'ignore'],
   });
+  if (child.stdin) child.stdin.on('error', () => {});
   child.on('exit', () => {
+    dyingHelpers.delete(child);
     if (rcHelper === child) {
       rcHelper = null;
       if (rcActive) stopRcHelper('helper-error');
     }
   });
   child.on('error', () => {
+    dyingHelpers.delete(child);
     if (rcHelper === child) {
       rcHelper = null;
       if (rcActive) stopRcHelper('helper-error');
@@ -188,12 +205,14 @@ function stopRcHelper(notifyReason) {
   const child = rcHelper;
   rcHelper = null;
   if (child && !child.killed && child.exitCode === null) {
+    dyingHelpers.add(child);
     try {
       child.stdin.write('{"kind":"releaseAll"}\n');
       child.stdin.end();
     } catch {}
     setTimeout(() => {
       try { if (child.exitCode === null) child.kill(); } catch {}
+      dyingHelpers.delete(child);
     }, 300);
   }
   if (notifyReason && mainWindow && !mainWindow.isDestroyed()) {
@@ -249,12 +268,14 @@ function ensureStageOverlayWindow(disp) {
       sandbox: true,
     },
   });
+  stageOverlayWindow.setBounds(b);
   stageOverlayWindow.setAlwaysOnTop(true, 'screen-saver');
   stageOverlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   stageOverlayWindow.setIgnoreMouseEvents(true);
   stageOverlayWindow.loadFile(path.join(__dirname, 'stage-overlay.html'));
   stageOverlayWindow.once('ready-to-show', () => {
     if (stageOverlayWindow && !stageOverlayWindow.isDestroyed() && !antiCheatBlocked) {
+      try { stageOverlayWindow.setBounds(b); } catch {}
       stageOverlayWindow.showInactive();
     }
   });
@@ -276,6 +297,31 @@ function stopAntiCheatPoll() {
   }
 }
 
+function stopPresencePoll() {
+  presenceEnabled = false;
+  lastPresenceKey = '';
+  if (presenceTimer) {
+    clearInterval(presenceTimer);
+    presenceTimer = null;
+  }
+}
+
+function pollPresenceOnce() {
+  if (!presenceEnabled || !mainWindow || mainWindow.isDestroyed()) return;
+  const helper = ensureAcWatchProc();
+  if (helper && helper.stdin && helper.stdin.writable) {
+    try { helper.stdin.write('presence\n'); } catch {}
+  }
+}
+
+function startPresencePoll() {
+  presenceEnabled = true;
+  if (!presenceTimer) {
+    presenceTimer = setInterval(pollPresenceOnce, 5000);
+  }
+  pollPresenceOnce();
+}
+
 function stopAcWatchProc() {
   if (acWatchPending) {
     const p = acWatchPending;
@@ -287,8 +333,12 @@ function stopAcWatchProc() {
   acWatchProc = null;
   acWatchBuf = '';
   if (child && !child.killed && child.exitCode === null) {
+    dyingHelpers.add(child);
     try { child.stdin.write('quit\n'); child.stdin.end(); } catch {}
-    setTimeout(() => { try { if (child.exitCode === null) child.kill(); } catch {} }, 250);
+    setTimeout(() => {
+      try { if (child.exitCode === null) child.kill(); } catch {}
+      dyingHelpers.delete(child);
+    }, 250);
   }
 }
 
@@ -301,6 +351,7 @@ function ensureAcWatchProc() {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'ignore'],
     });
+    if (child.stdin) child.stdin.on('error', () => {});
     acWatchBuf = '';
     child.stdout.on('data', chunk => {
       if (acWatchProc !== child) return;
@@ -310,7 +361,35 @@ function ensureAcWatchProc() {
       for (const raw of lines) {
         const line = raw.trim();
         if (!line) continue;
-        if (acWatchPending) {
+        if (line.startsWith('P|')) {
+          const parts = line.split('|');
+          const idleSec = Number(parts[1]) || 0;
+          const game = parts.slice(2).join('|').trim();
+          const afk = idleSec >= 300;
+          const key = `${afk ? 1 : 0}|${game}`;
+          if (key !== lastPresenceKey) {
+            lastPresenceKey = key;
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              try { mainWindow.webContents.send('desktop:presence', { game, afk }); } catch {}
+            }
+          }
+          continue;
+        }
+        if (line.startsWith('C|')) {
+          const parts = line.split('|');
+          const reqId = parts[1];
+          const val = parts[2];
+          if (acWatchPending && String(acWatchPending.id) === reqId) {
+            const p = acWatchPending;
+            acWatchPending = null;
+            clearTimeout(p.timer);
+            if (val === '1') p.resolve(true);
+            else if (val === '0') p.resolve(false);
+            else p.resolve(null);
+          }
+          continue;
+        }
+        if (acWatchPending && acWatchPending.id == null) {
           const p = acWatchPending;
           acWatchPending = null;
           clearTimeout(p.timer);
@@ -321,6 +400,7 @@ function ensureAcWatchProc() {
       }
     });
     const onDead = () => {
+      dyingHelpers.delete(child);
       if (acWatchProc === child) {
         acWatchProc = null;
         acWatchBuf = '';
@@ -365,14 +445,19 @@ function checkStrictAntiCheat() {
   const run = async () => {
     const helper = ensureAcWatchProc();
     if (helper && helper.stdin && helper.stdin.writable) {
+      const reqId = ++acWatchReqSeq;
       const res = await new Promise(resolve => {
         const timer = setTimeout(() => {
-          if (acWatchPending && acWatchPending.timer === timer) acWatchPending = null;
+          if (acWatchPending && acWatchPending.timer === timer) {
+            acWatchPending = null;
+            // Restart hung helper so late replies can never phase-shift future checks.
+            stopAcWatchProc();
+          }
           resolve(null);
         }, 2000);
-        acWatchPending = { resolve, timer };
+        acWatchPending = { id: reqId, resolve, timer };
         try {
-          helper.stdin.write('check\n');
+          helper.stdin.write(`check ${reqId}\n`);
         } catch {
           clearTimeout(timer);
           if (acWatchPending && acWatchPending.timer === timer) acWatchPending = null;
@@ -444,9 +529,16 @@ function createWindow() {
   });
 
   const cleanupRendererSession = () => {
+    rcSetGen++;
+    stageOverlayGen++;
+    stopPresencePoll();
     stopAntiCheatPoll();
+    stopAcWatchProc();
     lastOverlayPayload = null;
     antiCheatChecked = false;
+    antiCheatBlocked = false;
+    antiCheatNotified = false;
+    antiCheatClearStreak = 0;
     destroyOverlayWindow();
     destroyStageOverlayWindow();
     stopRcHelper(null);
@@ -597,15 +689,23 @@ function syncOverlayVisibility() {
   const latest = lastOverlayPayload;
   if (latest?.enabled && latest?.joined && Array.isArray(latest.members) && latest.members.length > 0) {
     if (!overlayWindow.isVisible()) {
-      if (!overlayWindow.webContents.isLoading()) {
-        try {
-          overlayWindow.webContents.send('overlay:data', {
-            origin: lastOverlayOrigin || SERVER_URL,
-            theme: currentOverlayTheme,
-            members: latest.members,
+      if (overlayWindow.webContents.isLoading()) {
+        if (!overlayPendingSend) {
+          overlayPendingSend = true;
+          overlayWindow.webContents.once('did-finish-load', () => {
+            overlayPendingSend = false;
+            syncOverlayVisibility();
           });
-        } catch {}
+        }
+        return;
       }
+      try {
+        overlayWindow.webContents.send('overlay:data', {
+          origin: lastOverlayOrigin || SERVER_URL,
+          theme: currentOverlayTheme,
+          members: latest.members,
+        });
+      } catch {}
       overlayWindow.showInactive();
     }
   }
@@ -716,8 +816,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     }
 
     if (!antiCheatChecked) {
-      const detected = await checkStrictAntiCheat();
-      applyAntiCheatState(detected);
+      await checkAndApplyAntiCheat();
       if (!mainWindow || mainWindow.isDestroyed() || lastOverlayPayload !== payload) return;
     }
 
@@ -818,11 +917,20 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     return false;
   }
 
+  let antiCheatApplyFlight = null;
+  function checkAndApplyAntiCheat() {
+    if (antiCheatApplyFlight) return antiCheatApplyFlight;
+    antiCheatApplyFlight = checkStrictAntiCheat()
+      .then(detected => applyAntiCheatState(detected))
+      .finally(() => { antiCheatApplyFlight = null; });
+    return antiCheatApplyFlight;
+  }
+
   function maybeStopAntiCheatPoll() {
     const wantOverlay = Boolean(lastOverlayPayload?.enabled && lastOverlayPayload?.joined && lastOverlayPayload?.members?.length);
     if (!wantOverlay && !rcActive && !audioLoopbackIsolated && !stageOverlayWindow && !antiCheatBlocked) {
       stopAntiCheatPoll();
-      stopAcWatchProc();
+      if (!presenceEnabled) stopAcWatchProc();
     }
   }
 
@@ -834,8 +942,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         stopAntiCheatPoll();
         return;
       }
-      const detected = await checkStrictAntiCheat();
-      applyAntiCheatState(detected);
+      await checkAndApplyAntiCheat();
       if (antiCheatPolling) scheduleNextAntiCheatPoll();
     }, 1500);
   }
@@ -848,17 +955,27 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
 
   ipcMain.handle('tide:ac-status', async event => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return false;
-    const detected = await checkStrictAntiCheat();
-    const blocked = applyAntiCheatState(detected);
+    const blocked = await checkAndApplyAntiCheat();
     // Keep polling active whenever renderer queries AC status (e.g. starting screen share).
     ensureAntiCheatPoll();
     if (blocked) notifyAntiCheatChanged(true);
     return blocked;
   });
 
+  ipcMain.on('tide:set-presence-enabled', (event, on) => {
+    if (!isTrustedUrl(event?.senderFrame?.url)) return;
+    if (on) {
+      startPresencePoll();
+    } else {
+      stopPresencePoll();
+      maybeStopAntiCheatPoll();
+    }
+  });
+
   ipcMain.handle('tide:audio-loopback-stop', event => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return false;
     stopAudioLoopback();
+    maybeStopAntiCheatPoll();
     return true;
   });
 
@@ -872,9 +989,9 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     const sourceId = String(payload?.sourceId || '');
     const isolateWindow = Boolean(payload?.isolateWindow);
     if (isolateWindow) {
-      const detected = await checkStrictAntiCheat();
+      const blocked = await checkAndApplyAntiCheat();
       if (myGen !== audioLoopbackGen) return { ok: false, reason: 'cancelled' };
-      if (applyAntiCheatState(detected)) {
+      if (blocked) {
         return { ok: false, reason: 'anticheat' };
       }
     }
@@ -963,6 +1080,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         if (wasActive) {
           audioLoopbackProc = null;
           audioLoopbackIsolated = false;
+          maybeStopAntiCheatPoll();
         }
         const reason = code === 20 ? 'device-invalidated' : ('exit-' + code);
         if (!settled) {
@@ -974,7 +1092,6 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     });
   });
 
-  let rcSetGen = 0;
   ipcMain.handle('tide:rc-set-active', async (event, payload) => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return { ok: false, reason: 'untrusted' };
     const gen = ++rcSetGen;
@@ -983,9 +1100,9 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       maybeStopAntiCheatPoll();
       return { ok: true };
     }
-    const detected = await checkStrictAntiCheat();
+    const blocked = await checkAndApplyAntiCheat();
     if (gen !== rcSetGen) return { ok: false, reason: 'cancelled' };
-    if (applyAntiCheatState(detected)) {
+    if (blocked) {
       return { ok: false, reason: 'anticheat' };
     }
     const rcSourceId = String(payload.sourceId || '');
@@ -1117,7 +1234,6 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     return false;
   });
 
-  let stageOverlayGen = 0;
   ipcMain.handle('tide:stage-overlay-set', async (event, payload) => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return false;
     const gen = ++stageOverlayGen;
@@ -1126,9 +1242,9 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       maybeStopAntiCheatPoll();
       return true;
     }
-    const detected = await checkStrictAntiCheat();
+    const blocked = await checkAndApplyAntiCheat();
     if (gen !== stageOverlayGen) return false;
-    if (applyAntiCheatState(detected)) {
+    if (blocked) {
       return false;
     }
     stageOverlayTarget = { sourceId: String(payload.sourceId || ''), displayId: String(payload.displayId || '') };

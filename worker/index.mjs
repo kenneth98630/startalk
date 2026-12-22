@@ -176,6 +176,22 @@ export class RoomHub extends DurableObject {
     `);
     this.chatRate = new Map();
     this.drawRate = new Map();
+    this.vibeThrowRate = new Map();
+    this.spatialRate = new Map();
+    this.boardRate = new Map();
+    this.joinRate = new Map();
+    this.uploadRate = new Map();
+    this.iceRate = new Map();
+    this.cfNewRate = new Map();
+    this.handoffRate = new Map();
+    this.rtcSignalRate = new Map();
+    this.roomModeRate = new Map();
+    this.presenceRate = new Map();
+    this.inflightUploadBytes = new Map();
+    this.roomAmbient = new Map();
+    this.roomMode = new Map();
+    this.roomSpatialCoords = new Map();
+    this.handoffs = new Map();
     this.pinFails = new Map();
     this.lastCleanupAt = 0;
     this.alarmScheduled = false;
@@ -262,11 +278,25 @@ export class RoomHub extends DurableObject {
   }
 
   deleteRoomData(roomCode) {
+    const sfuRows = this.sql.exec(
+      "SELECT cf_session_id FROM sessions WHERE room_code = ? AND cf_session_id != ''",
+      roomCode
+    ).toArray();
+    for (const row of sfuRows) {
+      if (row?.cf_session_id) this.closeCfSfuSessionAsync(row.cf_session_id);
+    }
     this.sql.exec('DELETE FROM file_chunks WHERE file_id IN (SELECT id FROM files WHERE room_code = ?)', roomCode);
     this.sql.exec('DELETE FROM files WHERE room_code = ?', roomCode);
     this.sql.exec('DELETE FROM messages WHERE room_code = ?', roomCode);
     this.sql.exec('DELETE FROM sessions WHERE room_code = ?', roomCode);
     this.sql.exec('DELETE FROM rooms WHERE code = ?', roomCode);
+    this.roomAmbient.delete(roomCode);
+    this.roomMode.delete(roomCode);
+    this.roomSpatialCoords.delete(roomCode);
+    this.inflightUploadBytes.delete(roomCode);
+    for (const [k, rec] of this.handoffs.entries()) {
+      if (!rec || rec.roomCode === roomCode) this.handoffs.delete(k);
+    }
     for (const ws of this.ctx.getWebSockets(roomCode)) {
       try { ws.send(JSON.stringify({ type: 'room-closed' })); } catch {}
       try { ws.close(1000, 'room-closed'); } catch {}
@@ -286,6 +316,7 @@ export class RoomHub extends DurableObject {
         const uid = Number(s.member) * 2;
         if (!affectedRooms.has(s.room_code)) affectedRooms.set(s.room_code, new Set());
         affectedRooms.get(s.room_code).add(uid);
+        this.roomSpatialCoords.get(s.room_code)?.delete(uid);
         this.clearRcReferencesToPeer(s.room_code, uid);
         for (const sock of this.ctx.getWebSockets(s.room_code)) {
           const sm = sock.deserializeAttachment();
@@ -321,19 +352,41 @@ export class RoomHub extends DurableObject {
 
   pruneStaleSockets(roomCode, now = Date.now(), excludeWs = null) {
     if (!roomCode) return;
+    const sockets = this.ctx.getWebSockets(roomCode);
+    const liveTokens = new Set();
+    const liveUids = new Set();
+    for (const sock of sockets) {
+      if (sock === excludeWs || sock.readyState !== 1) continue;
+      const sm = sock.deserializeAttachment();
+      if (!sm) continue;
+      const lastHb = Number(sm.hb || 0);
+      if (lastHb === 0 || now - lastHb <= WS_HEARTBEAT_TTL) {
+        if (sm.token) liveTokens.add(sm.token);
+        if (sm.uid) liveUids.add(sm.uid);
+      }
+    }
     const evictedUids = [];
-    for (const sock of this.ctx.getWebSockets(roomCode)) {
+    for (const sock of sockets) {
       if (sock === excludeWs || sock.readyState !== 1) continue;
       const sm = sock.deserializeAttachment();
       if (!sm) continue;
       const lastHb = Number(sm.hb || 0);
       if (lastHb > 0 && now - lastHb > WS_HEARTBEAT_TTL) {
-        let cfSid = String(sm.cfSessionId || '');
-        if (!cfSid && sm.token) {
-          const srow = this.sql.exec('SELECT cf_session_id FROM sessions WHERE id = ? LIMIT 1', sm.token).toArray()[0];
-          if (srow?.cf_session_id) cfSid = String(srow.cf_session_id);
+        const tokenStillLive = Boolean(sm.token && liveTokens.has(sm.token));
+        const uidStillLive = Boolean(sm.uid && liveUids.has(sm.uid));
+        if (!tokenStillLive) {
+          let cfSid = String(sm.cfSessionId || '');
+          if (!cfSid && sm.token) {
+            const srow = this.sql.exec('SELECT cf_session_id FROM sessions WHERE id = ? LIMIT 1', sm.token).toArray()[0];
+            if (srow?.cf_session_id) cfSid = String(srow.cf_session_id);
+          }
+          if (cfSid) {
+            this.closeCfSfuSessionAsync(cfSid);
+            if (sm.token) {
+              try { this.sql.exec("UPDATE sessions SET cf_session_id = '' WHERE id = ?", sm.token); } catch {}
+            }
+          }
         }
-        if (cfSid) this.closeCfSfuSessionAsync(cfSid);
         try {
           sock.serializeAttachment({
             ...sm,
@@ -349,7 +402,7 @@ export class RoomHub extends DurableObject {
           });
         } catch {}
         try { sock.close(4008, 'heartbeat-timeout'); } catch {}
-        if (sm.uid) {
+        if (sm.uid && !uidStillLive) {
           this.clearRcReferencesToPeer(roomCode, sm.uid, sock);
           evictedUids.push(sm.uid);
         }
@@ -420,9 +473,9 @@ export class RoomHub extends DurableObject {
     return map;
   }
 
-  buildTicket(keys, channel, member, screen, watchOnly = false) {
+  buildTicket(keys, channel, member, screen, watchOnly = false, forceSubscriber = false) {
     const uid = watchOnly ? (100000000 + member * 2) : (member * 2 + Number(screen));
-    const role = watchOnly ? tokens.RtcRole.SUBSCRIBER : tokens.RtcRole.PUBLISHER;
+    const role = (watchOnly || forceSubscriber) ? tokens.RtcRole.SUBSCRIBER : tokens.RtcRole.PUBLISHER;
     const token = tokens.RtcTokenBuilder.buildTokenWithUid(
       keys.id,
       keys.cert,
@@ -763,31 +816,46 @@ export class RoomHub extends DurableObject {
     }
     if (data?.type === 'rtc-join') {
       const ownedCfSid = String(session.cf_session_id || '').slice(0, 128);
+      const clientCfSid = typeof data.cfSessionId === 'string' ? data.cfSessionId.trim() : '';
+      if (clientCfSid && !ownedCfSid) {
+        try { ws.send(JSON.stringify({ type: 'sfu-reset' })); } catch {}
+        return;
+      }
+      const cleanTracks = data.tracks && typeof data.tracks === 'object'
+        ? this.sanitizeRtcTracks(data.tracks, ownedCfSid)
+        : this.sanitizeRtcTracks(meta.tracks, ownedCfSid);
+      if (Number(session.server_muted)) delete cleanTracks.mic;
       ws.serializeAttachment({
         ...meta,
         uid: session.member * 2,
         rtcOnline: true,
         cfSessionId: ownedCfSid,
-        tracks: data.tracks && typeof data.tracks === 'object'
-          ? this.sanitizeRtcTracks(data.tracks, ownedCfSid)
-          : this.sanitizeRtcTracks(meta.tracks, ownedCfSid),
+        tracks: cleanTracks,
       });
       this.broadcastRtcPeers(session.room_code);
       return;
     }
     if (data?.type === 'rtc-tracks') {
       const ownedCfSid = String(session.cf_session_id || '').slice(0, 128);
+      const clientCfSid = typeof data.cfSessionId === 'string' ? data.cfSessionId.trim() : '';
+      if (clientCfSid && !ownedCfSid) {
+        try { ws.send(JSON.stringify({ type: 'sfu-reset' })); } catch {}
+        return;
+      }
+      const cleanTracks = this.sanitizeRtcTracks(data.tracks, ownedCfSid);
+      if (Number(session.server_muted)) delete cleanTracks.mic;
       ws.serializeAttachment({
         ...meta,
         uid: session.member * 2,
         rtcOnline: true,
         cfSessionId: ownedCfSid,
-        tracks: this.sanitizeRtcTracks(data.tracks, ownedCfSid),
+        tracks: cleanTracks,
       });
       this.broadcastRtcPeers(session.room_code);
       return;
     }
     if (data?.type === 'rtc-signal') {
+      if (!this.allowRate(this.rtcSignalRate, session.id, 120, 5000, now)) return;
       const toUid = Number(data.toUid);
       if (!Number.isFinite(toUid) || !data.signal) return;
       const msg = JSON.stringify({
@@ -796,6 +864,7 @@ export class RoomHub extends DurableObject {
         signal: data.signal,
       });
       for (const sock of this.ctx.getWebSockets(session.room_code)) {
+        if (sock.readyState !== 1) continue;
         const sm = sock.deserializeAttachment();
         if (sm?.uid === toUid) {
           try { sock.send(msg); } catch {}
@@ -996,6 +1065,113 @@ export class RoomHub extends DurableObject {
       }
       return;
     }
+    if (data?.type === 'vibe-ambient') {
+      if (!this.isRoomHost(session)) return;
+      const scene = ['off', 'rain', 'fire', 'cafe'].includes(data.scene) ? data.scene : 'off';
+      if (scene === 'off') this.roomAmbient.delete(session.room_code);
+      else this.roomAmbient.set(session.room_code, scene);
+      const out = JSON.stringify({ type: 'vibe-ambient', scene });
+      for (const sock of this.ctx.getWebSockets(session.room_code)) {
+        if (sock === ws || sock.readyState !== 1) continue;
+        try { sock.send(out); } catch {}
+      }
+      return;
+    }
+    if (data?.type === 'vibe-sticker-throw') {
+      if (!this.allowRate(this.vibeThrowRate, session.id, 6, 3000, now)) return;
+      const stickerId = typeof data.stickerId === 'string' ? data.stickerId.slice(0, 48) : '';
+      if (!stickerId) return;
+      const out = JSON.stringify({
+        type: 'vibe-sticker-throw',
+        fromUid: session.member * 2,
+        stickerId,
+        fromLeft: Boolean(data.fromLeft),
+        speedX: Math.max(2, Math.min(16, Number(data.speedX) || 7)),
+        speedY: Math.max(2, Math.min(16, Number(data.speedY) || 8)),
+      });
+      for (const sock of this.ctx.getWebSockets(session.room_code)) {
+        if (sock === ws || sock.readyState !== 1) continue;
+        try { sock.send(out); } catch {}
+      }
+      return;
+    }
+    if (data?.type === 'room_mode') {
+      if (!this.allowRate(this.roomModeRate, session.id, 6, 5000, now)) return;
+      const mode = data.mode === 'spatial' ? 'spatial' : 'grid';
+      if (mode === 'grid') {
+        this.roomMode.delete(session.room_code);
+        this.roomSpatialCoords.delete(session.room_code);
+      } else {
+        this.roomMode.set(session.room_code, 'spatial');
+      }
+      const out = JSON.stringify({
+        type: 'room_mode',
+        mode,
+        fromUid: session.member * 2,
+        fromName: String(session.nickname || '').slice(0, 24),
+      });
+      for (const sock of this.ctx.getWebSockets(session.room_code)) {
+        if (sock === ws || sock.readyState !== 1) continue;
+        try { sock.send(out); } catch {}
+      }
+      return;
+    }
+    if (data?.type === 'spatial-pos' || data?.type === 'spatial_move') {
+      if (!this.allowRate(this.spatialRate, session.id, 18, 1000, now)) return;
+      const rawX = Number(data.x);
+      const rawY = Number(data.y);
+      const x = Math.max(0, Math.min(1, Number.isFinite(rawX) ? rawX : 0.5));
+      const y = Math.max(0, Math.min(1, Number.isFinite(rawY) ? rawY : 0.5));
+      const shout = Boolean(data.shout);
+      const uid = session.member * 2;
+      let coords = this.roomSpatialCoords.get(session.room_code);
+      if (!coords) { coords = new Map(); this.roomSpatialCoords.set(session.room_code, coords); }
+      coords.set(uid, { x, y, shout });
+      const out = JSON.stringify({ type: 'spatial-pos', fromUid: uid, x, y, shout });
+      for (const sock of this.ctx.getWebSockets(session.room_code)) {
+        if (sock === ws || sock.readyState !== 1) continue;
+        try { sock.send(out); } catch {}
+      }
+      return;
+    }
+    if (data?.type === 'board-event') {
+      if (!this.allowRate(this.boardRate, session.id, 45, 1000, now) || rawLen > 1024) return;
+      const kind = ['stroke', 'clear', 'stone', 'gomoku-reset'].includes(data.kind) ? data.kind : '';
+      if (!kind) return;
+      const out = JSON.stringify({
+        type: 'board-event',
+        fromUid: session.member * 2,
+        kind,
+        x0: Math.max(0, Math.min(1, Number(data.x0) || 0)),
+        y0: Math.max(0, Math.min(1, Number(data.y0) || 0)),
+        x1: Math.max(0, Math.min(1, Number(data.x1) || 0)),
+        y1: Math.max(0, Math.min(1, Number(data.y1) || 0)),
+        color: typeof data.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(data.color) ? data.color : '#7CC6FE',
+        row: Math.max(0, Math.min(14, Math.floor(Number(data.row) || 0))),
+        col: Math.max(0, Math.min(14, Math.floor(Number(data.col) || 0))),
+        stoneColor: Number(data.color) === 2 ? 2 : 1,
+      });
+      // Preserve numeric color for gomoku stones cleanly
+      const finalOut = kind === 'stone'
+        ? JSON.stringify({ type: 'board-event', fromUid: session.member * 2, kind, row: Math.max(0, Math.min(14, Math.floor(Number(data.row) || 0))), col: Math.max(0, Math.min(14, Math.floor(Number(data.col) || 0))), color: Number(data.color) === 2 ? 2 : 1 })
+        : out;
+      for (const sock of this.ctx.getWebSockets(session.room_code)) {
+        if (sock === ws || sock.readyState !== 1) continue;
+        try { sock.send(finalOut); } catch {}
+      }
+      return;
+    }
+    if (data?.type === 'presence-update') {
+      if (!this.allowRate(this.presenceRate, session.id, 10, 10000, now)) return;
+      const game = typeof data.game === 'string' ? data.game.trim().slice(0, 32) : '';
+      const afk = Boolean(data.afk);
+      const out = JSON.stringify({ type: 'presence-update', fromUid: session.member * 2, game, afk });
+      for (const sock of this.ctx.getWebSockets(session.room_code)) {
+        if (sock === ws || sock.readyState !== 1) continue;
+        try { sock.send(out); } catch {}
+      }
+      return;
+    }
     if (data?.type === 'send') {
       if (!this.allowRate(this.chatRate, session.id, 8, 5000, now)) return;
       const text = typeof data.text === 'string' ? data.text.trim().slice(0, 2000) : '';
@@ -1021,10 +1197,18 @@ export class RoomHub extends DurableObject {
 
   webSocketClose(ws) {
     const meta = ws.deserializeAttachment();
-    try { ws.serializeAttachment({ ...meta, rtcOnline: false, rcReady: false, acProtected: false, drawDisabled: false, rcPendingFrom: 0, rcGrantedTo: 0, watching: 0, tracks: {} }); } catch {}
+    try { ws.serializeAttachment({ ...meta, rtcOnline: false, rcReady: false, acProtected: false, drawDisabled: false, rcPendingFrom: 0, rcGrantedTo: 0, watching: 0, tracks: {}, hb: 0 }); } catch {}
     try { ws.close(); } catch {}
     if (meta?.roomCode) {
-      if (meta?.uid) this.clearRcReferencesToPeer(meta.roomCode, meta.uid, ws);
+      let hasOtherLiveUid = false;
+      if (meta?.uid) {
+        for (const sock of this.ctx.getWebSockets(meta.roomCode)) {
+          if (sock === ws || sock.readyState !== 1) continue;
+          const sm = sock.deserializeAttachment();
+          if (sm?.uid === meta.uid) { hasOtherLiveUid = true; break; }
+        }
+      }
+      if (meta?.uid && !hasOtherLiveUid) this.clearRcReferencesToPeer(meta.roomCode, meta.uid, ws);
       this.broadcastWatchers(meta.roomCode, ws);
       if (meta?.rtcOnline) this.broadcastRtcPeers(meta.roomCode, ws);
       if (meta?.rcReady || meta?.acProtected || meta?.drawDisabled) this.broadcastRcHosts(meta.roomCode, ws);
@@ -1058,6 +1242,27 @@ export class RoomHub extends DurableObject {
       const token = url.searchParams.get('token') || '';
       const session = this.getValidSession(token, now);
       if (!session) return new Response('Unauthorized', { status: 401 });
+      // Close any superseded zombie sockets for this exact session token so broadcasts never prefer stale attachments.
+      for (const oldSock of this.ctx.getWebSockets(session.room_code)) {
+        const sm = oldSock.deserializeAttachment();
+        if (sm?.token === token) {
+          try {
+            oldSock.serializeAttachment({
+              ...sm,
+              rtcOnline: false,
+              rcReady: false,
+              acProtected: false,
+              drawDisabled: false,
+              rcPendingFrom: 0,
+              rcGrantedTo: 0,
+              watching: 0,
+              tracks: {},
+              hb: 0,
+            });
+          } catch {}
+          try { oldSock.close(4000, 'superseded'); } catch {}
+        }
+      }
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server, [session.room_code]);
@@ -1071,6 +1276,16 @@ export class RoomHub extends DurableObject {
       });
       try {
         server.send(JSON.stringify({ type: 'history', messages: this.recentMessages(session.room_code) }));
+        const activeRoomMode = this.roomMode.get(session.room_code) || 'grid';
+        const coordsMap = this.roomSpatialCoords.get(session.room_code);
+        if (activeRoomMode === 'spatial') {
+          const coords = coordsMap ? [...coordsMap.entries()].map(([uid, p]) => ({ uid, ...p })) : [];
+          server.send(JSON.stringify({ type: 'room_mode', mode: 'spatial', coords, snapshot: true }));
+        }
+        const activeAmb = this.roomAmbient.get(session.room_code);
+        if (activeAmb) {
+          server.send(JSON.stringify({ type: 'vibe-ambient', scene: activeAmb }));
+        }
       } catch {}
       this.broadcastWatchers(session.room_code);
       this.broadcastRcHosts(session.room_code);
@@ -1129,19 +1344,29 @@ export class RoomHub extends DurableObject {
       return new Response(bodyStream, { status: 200, headers });
     }
 
-    // Binary file upload endpoint (streamed in ~900KB chunks with per-room quota & orphan cleanup)
+    // Binary file upload endpoint (streamed in ~900KB chunks with atomic per-room quota, rate limit & orphan cleanup)
     if (request.method === 'POST' && p === '/api/upload') {
       const token = request.headers.get('authorization')?.replace(/^Bearer /, '') || '';
       const session = this.getValidSession(token, now);
       if (!session) return jsonResponse({ error: '连接已过期，请重新进房', code: 'SESSION_EXPIRED' }, 401);
+      if (!this.allowRate(this.uploadRate, session.id, 6, 30000, now)) {
+        return jsonResponse({ error: '上传太频繁，请稍后再试', code: 'RATE_LIMITED' }, 429);
+      }
       const declaredLen = Number(request.headers.get('content-length') || 0);
       if (declaredLen > MAX_FILE_BYTES) {
         return jsonResponse({ error: '文件不能超过 10 MB', code: 'FILE_TOO_LARGE' }, 413);
       }
-      const roomUsed = Number(
-        this.sql.exec('SELECT COALESCE(SUM(size), 0) AS used FROM files WHERE room_code = ?', session.room_code).toArray()[0]?.used || 0
-      );
-      if (roomUsed >= MAX_ROOM_FILE_BYTES || (declaredLen > 0 && roomUsed + declaredLen > MAX_ROOM_FILE_BYTES)) {
+      const roomStat = this.sql.exec(
+        'SELECT COALESCE(SUM(size), 0) AS used, COUNT(*) AS cnt FROM files WHERE room_code = ?',
+        session.room_code
+      ).toArray()[0];
+      const roomUsed = Number(roomStat?.used || 0);
+      const roomCount = Number(roomStat?.cnt || 0);
+      if (roomCount >= 60) {
+        return jsonResponse({ error: '房间文件数量已达上限（60 个）', code: 'FILE_TOO_LARGE' }, 413);
+      }
+      const inflightBefore = Number(this.inflightUploadBytes.get(session.room_code) || 0);
+      if (roomUsed + inflightBefore >= MAX_ROOM_FILE_BYTES || (declaredLen > 0 && roomUsed + inflightBefore + declaredLen > MAX_ROOM_FILE_BYTES)) {
         return jsonResponse({ error: '房间文件总容量已达上限（50 MB）', code: 'FILE_TOO_LARGE' }, 413);
       }
       const rawName = request.headers.get('x-file-name') || 'file';
@@ -1158,8 +1383,18 @@ export class RoomHub extends DurableObject {
       let chunkFill = 0;
       let chunkIdx = 0;
       let totalBytes = 0;
+      let reservedBytes = 0;
       const cleanupOrphans = () => {
         try { this.sql.exec('DELETE FROM file_chunks WHERE file_id = ?', fileId); } catch {}
+      };
+      const releaseInflight = () => {
+        if (reservedBytes > 0) {
+          const cur = Number(this.inflightUploadBytes.get(session.room_code) || 0);
+          const next = Math.max(0, cur - reservedBytes);
+          if (next === 0) this.inflightUploadBytes.delete(session.room_code);
+          else this.inflightUploadBytes.set(session.room_code, next);
+          reservedBytes = 0;
+        }
       };
       try {
         while (true) {
@@ -1172,11 +1407,17 @@ export class RoomHub extends DurableObject {
             cleanupOrphans();
             return jsonResponse({ error: '文件不能超过 10 MB', code: 'FILE_TOO_LARGE' }, 413);
           }
-          if (roomUsed + totalBytes > MAX_ROOM_FILE_BYTES) {
+          const curInflight = Number(this.inflightUploadBytes.get(session.room_code) || 0);
+          const liveUsed = Number(
+            this.sql.exec('SELECT COALESCE(SUM(size), 0) AS used FROM files WHERE room_code = ?', session.room_code).toArray()[0]?.used || 0
+          );
+          if (liveUsed + curInflight + value.byteLength > MAX_ROOM_FILE_BYTES) {
             try { await reader.cancel(); } catch {}
             cleanupOrphans();
             return jsonResponse({ error: '房间文件总容量已达上限（50 MB）', code: 'FILE_TOO_LARGE' }, 413);
           }
+          this.inflightUploadBytes.set(session.room_code, curInflight + value.byteLength);
+          reservedBytes += value.byteLength;
           let offset = 0;
           while (offset < value.byteLength) {
             const take = Math.min(CHUNK_BYTES - chunkFill, value.byteLength - offset);
@@ -1193,6 +1434,12 @@ export class RoomHub extends DurableObject {
         if (totalBytes === 0) {
           cleanupOrphans();
           return jsonResponse({ error: '文件为空', code: 'BAD_JSON' }, 400);
+        }
+        // Re-verify room & session still exist after async body streaming to prevent orphan SQLite BLOBs.
+        const stillExists = this.sql.exec('SELECT 1 FROM rooms WHERE code = ? LIMIT 1', session.room_code).toArray().length > 0;
+        if (!stillExists) {
+          cleanupOrphans();
+          return jsonResponse({ error: '房间已关闭', code: 'ROOM_CLOSED' }, 410);
         }
         if (chunkFill > 0) {
           this.sql.exec(
@@ -1215,6 +1462,8 @@ export class RoomHub extends DurableObject {
         try { await reader.cancel(); } catch {}
         cleanupOrphans();
         return jsonResponse({ error: '文件上传失败，请重试', code: 'SERVER_ERROR' }, 500);
+      } finally {
+        releaseInflight();
       }
       const msg = this.appendMessage(session, '', { id: fileId, name: fileName, type: mime, size: totalBytes });
       return jsonResponse({ ok: true, message: msg });
@@ -1330,12 +1579,25 @@ export class RoomHub extends DurableObject {
     }
 
     if (p === '/api/join') {
+      const clientIp = request.headers.get('cf-connecting-ip') || 'unknown';
+      if (!this.allowRate(this.joinRate, clientIp, 15, 60000, now)) {
+        return jsonResponse({ error: '进房尝试过于频繁，请稍后再试', code: 'RATE_LIMITED' }, 429);
+      }
       const code = String(data.invite || '').replace(/\s+/g, '');
       const rm = this.sql.exec('SELECT code, channel, next_member, engine, locked, host_member FROM rooms WHERE code = ?', code).toArray()[0];
       if (!rm) {
         return jsonResponse({ error: '邀请码无效或房间已过期', code: 'INVALID_INVITE' }, 403);
       }
-      if (rm.locked) {
+      const clientId = sanitizeClientId(data.clientId);
+      const oldSessions = clientId
+        ? this.sql.exec(
+            'SELECT id, member, cf_session_id, server_muted, server_deafened FROM sessions WHERE room_code = ? AND client_id = ?',
+            rm.code,
+            clientId
+          ).toArray()
+        : [];
+      // Allow same-device seamless reconnect (e.g. host refresh) even when the room is locked.
+      if (rm.locked && !oldSessions.length) {
         return jsonResponse({ error: '房间已锁定，暂不接受新成员加入', code: 'ROOM_LOCKED' }, 403);
       }
       const engine = ['cf', 'p2p', 'agora'].includes(rm.engine) ? rm.engine : 'agora';
@@ -1351,7 +1613,6 @@ export class RoomHub extends DurableObject {
       const isCustom = customAv.startsWith('data:image/');
       const avatar = isCustom ? customAv : this.pickUniqueAvatar(rm.channel);
       const avatarBg = isCustom ? sanitizeAvatarBg(data.avatarBg) : '';
-      const clientId = sanitizeClientId(data.clientId);
       const member = rm.next_member;
       let effectiveHostMember = Number(rm.host_member || 1);
       let hostTransferredToSelf = false;
@@ -1360,49 +1621,43 @@ export class RoomHub extends DurableObject {
       // Same-device seamless takeover: only match valid non-empty clientId (>= 8 chars).
       let carriedServerMuted = 0;
       let carriedServerDeafened = 0;
-      if (clientId) {
-        const oldSessions = this.sql.exec(
-          'SELECT id, member, cf_session_id, server_muted, server_deafened FROM sessions WHERE room_code = ? AND client_id = ?',
-          rm.code,
-          clientId
-        ).toArray();
-        if (oldSessions.length) {
-          if (oldSessions.some(s => Number(s.member) === effectiveHostMember)) {
-            effectiveHostMember = member;
-            hostTransferredToSelf = true;
-          } else {
-            carriedServerMuted = oldSessions.some(s => Number(s.server_muted)) ? 1 : 0;
-            carriedServerDeafened = oldSessions.some(s => Number(s.server_deafened)) ? 1 : 0;
-          }
-          this.sql.exec('DELETE FROM sessions WHERE room_code = ? AND client_id = ?', rm.code, clientId);
-          for (const old of oldSessions) {
-            const oldUid = Number(old.member) * 2;
-            let cfSid = String(old.cf_session_id || '');
-            for (const sock of this.ctx.getWebSockets(rm.code)) {
-              const sm = sock.deserializeAttachment();
-              if (sm?.token === old.id) {
-                if (!cfSid && sm.cfSessionId) cfSid = String(sm.cfSessionId);
-                try {
-                  sock.serializeAttachment({
-                    ...sm,
-                    rtcOnline: false,
-                    rcReady: false,
-                    acProtected: false,
-                    drawDisabled: false,
-                    rcPendingFrom: 0,
-                    rcGrantedTo: 0,
-                    watching: 0,
-                    tracks: {},
-                    hb: 0,
-                  });
-                } catch {}
-                try { sock.close(4009, 'replaced'); } catch {}
-              }
+      if (oldSessions.length) {
+        if (oldSessions.some(s => Number(s.member) === effectiveHostMember)) {
+          effectiveHostMember = member;
+          hostTransferredToSelf = true;
+        } else {
+          carriedServerMuted = oldSessions.some(s => Number(s.server_muted)) ? 1 : 0;
+          carriedServerDeafened = oldSessions.some(s => Number(s.server_deafened)) ? 1 : 0;
+        }
+        this.sql.exec('DELETE FROM sessions WHERE room_code = ? AND client_id = ?', rm.code, clientId);
+        for (const old of oldSessions) {
+          const oldUid = Number(old.member) * 2;
+          let cfSid = String(old.cf_session_id || '');
+          for (const sock of this.ctx.getWebSockets(rm.code)) {
+            const sm = sock.deserializeAttachment();
+            if (sm?.token === old.id) {
+              if (!cfSid && sm.cfSessionId) cfSid = String(sm.cfSessionId);
+              try {
+                sock.serializeAttachment({
+                  ...sm,
+                  rtcOnline: false,
+                  rcReady: false,
+                  acProtected: false,
+                  drawDisabled: false,
+                  rcPendingFrom: 0,
+                  rcGrantedTo: 0,
+                  watching: 0,
+                  tracks: {},
+                  hb: 0,
+                });
+              } catch {}
+              try { sock.close(4009, 'replaced'); } catch {}
             }
-            if (cfSid) this.closeCfSfuSessionAsync(cfSid);
-            this.clearRcReferencesToPeer(rm.code, oldUid);
-            replacedUids.push(oldUid);
           }
+          if (cfSid) this.closeCfSfuSessionAsync(cfSid);
+          this.roomSpatialCoords.get(rm.code)?.delete(oldUid);
+          this.clearRcReferencesToPeer(rm.code, oldUid);
+          replacedUids.push(oldUid);
         }
       }
 
@@ -1440,7 +1695,7 @@ export class RoomHub extends DurableObject {
         }
       }
       const ticket = engine === 'agora'
-        ? this.buildTicket(keys, rm.channel, member, false)
+        ? this.buildTicket(keys, rm.channel, member, false, false, Boolean(carriedServerMuted))
         : { uid: member * 2, token: '', appId: '', channel: rm.channel };
       return jsonResponse({
         session: sessionId,
@@ -1460,13 +1715,47 @@ export class RoomHub extends DurableObject {
       });
     }
 
-    if (['/api/ticket', '/api/members', '/api/sample', '/api/leave', '/api/close', '/api/engine', '/api/lock', '/api/kick', '/api/moderate', '/api/chat/send', '/api/chat/history', '/api/rtc/ice', '/api/rtc/cf'].includes(p)) {
+    if (p === '/api/handoff/check') {
+      const clientIp = request.headers.get('cf-connecting-ip') || 'unknown';
+      if (!this.allowRate(this.handoffRate, clientIp, 10, 60000, now)) {
+        return jsonResponse({ ok: true, active: false });
+      }
+      const nick = typeof data.nickname === 'string' ? data.nickname.trim().toLowerCase() : '';
+      const key = nick ? `${clientIp}::${nick}` : '';
+      const rec = key ? this.handoffs.get(key) : null;
+      if (rec && rec.expiresAt > now) {
+        return jsonResponse({ ok: true, active: true, roomCode: rec.roomCode, expiresIn: Math.ceil((rec.expiresAt - now) / 1000) });
+      }
+      if (key && rec) this.handoffs.delete(key);
+      return jsonResponse({ ok: true, active: false });
+    }
+
+    if (['/api/ticket', '/api/members', '/api/sample', '/api/leave', '/api/close', '/api/engine', '/api/lock', '/api/kick', '/api/moderate', '/api/handoff/create', '/api/chat/send', '/api/chat/history', '/api/rtc/ice', '/api/rtc/cf'].includes(p)) {
       const token = request.headers.get('authorization')?.replace(/^Bearer /, '') || '';
       const session = this.getValidSession(token, now);
       if (!session) {
         return jsonResponse({ error: '连接已过期，请重新进房', code: 'SESSION_EXPIRED' }, 401);
       }
 
+      if (p === '/api/handoff/create') {
+        const clientIp = request.headers.get('cf-connecting-ip') || 'unknown';
+        const nick = String(session.nickname || '').trim().toLowerCase();
+        if (!nick) return jsonResponse({ error: '无效昵称', code: 'BAD_JSON' }, 400);
+        if (this.handoffs.size > 256) {
+          for (const [k, v] of this.handoffs.entries()) {
+            if (!v || v.expiresAt <= now) this.handoffs.delete(k);
+          }
+        }
+        const key = `${clientIp}::${nick}`;
+        this.handoffs.set(key, {
+          roomCode: session.room_code,
+          member: session.member,
+          sessionId: session.id,
+          ip: clientIp,
+          expiresAt: now + 30000,
+        });
+        return jsonResponse({ ok: true, roomCode: session.room_code, expiresIn: 30 });
+      }
       if (p === '/api/engine') {
         if (!this.isRoomHost(session)) {
           return jsonResponse({ error: '仅房主可切换线路', code: 'FORBIDDEN' }, 403);
@@ -1475,6 +1764,16 @@ export class RoomHub extends DurableObject {
         if (!nextEngine) return jsonResponse({ error: '无效的线路类型', code: 'BAD_JSON' }, 400);
         if (nextEngine === 'agora' && !this.resolveKeys()) {
           return jsonResponse({ error: '服务端尚未配置声网凭据', code: 'NOT_CONFIGURED' }, 503);
+        }
+        if (nextEngine !== 'cf') {
+          const sfuRows = this.sql.exec(
+            "SELECT cf_session_id FROM sessions WHERE room_code = ? AND cf_session_id != ''",
+            session.room_code
+          ).toArray();
+          for (const row of sfuRows) {
+            if (row?.cf_session_id) this.closeCfSfuSessionAsync(row.cf_session_id);
+          }
+          this.sql.exec("UPDATE sessions SET cf_session_id = '' WHERE room_code = ?", session.room_code);
         }
         this.sql.exec('UPDATE rooms SET engine = ?, seen = ? WHERE code = ?', nextEngine, now, session.room_code);
         const payload = JSON.stringify({ type: 'engine-changed', engine: nextEngine });
@@ -1485,6 +1784,9 @@ export class RoomHub extends DurableObject {
       }
 
       if (p === '/api/rtc/ice') {
+        if (!this.allowRate(this.iceRate, session.id, 10, 60000, now)) {
+          return jsonResponse({ iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] });
+        }
         const turnId = this.env.CF_TURN_KEY_ID || '';
         const turnSecret = this.env.CF_TURN_KEY_SECRET || '';
         const fallback = { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] };
@@ -1519,16 +1821,25 @@ export class RoomHub extends DurableObject {
         let method = 'POST';
         let path = '';
         if (action === 'new') {
+          if (!this.allowRate(this.cfNewRate, session.id, 8, 60000, now)) {
+            return jsonResponse({ error: '重建媒体会话过于频繁', code: 'RATE_LIMITED' }, 429);
+          }
           method = 'POST';
           path = `/v1/apps/${appId}/sessions/new`;
         } else if (action === 'tracksNew' && sfuSessionId) {
           if (!session.cf_session_id || session.cf_session_id !== sfuSessionId) {
             return jsonResponse({ error: '无权操作该 SFU 会话', code: 'FORBIDDEN' }, 403);
           }
-          // Verify every remote track pull belongs to a session inside the same room.
+          // Verify every remote track pull belongs to a session inside the same room & enforce server moderation.
           const reqTracks = Array.isArray(data.payload?.tracks) ? data.payload.tracks : [];
           for (const tr of reqTracks) {
+            if (tr?.location === 'local' && Number(session.server_muted) && typeof tr.trackName === 'string' && tr.trackName.startsWith('mic-')) {
+              return jsonResponse({ error: '已被房主静音，无法发布麦克风', code: 'FORBIDDEN' }, 403);
+            }
             if (tr?.location === 'remote') {
+              if (Number(session.server_deafened) && typeof tr.trackName === 'string' && (tr.trackName.startsWith('mic-') || tr.trackName.startsWith('screenAudio-'))) {
+                return jsonResponse({ error: '已被房主拒听，无法拉取音频流', code: 'FORBIDDEN' }, 403);
+              }
               const targetSid = typeof tr.sessionId === 'string' ? tr.sessionId.trim() : '';
               if (!targetSid) {
                 return jsonResponse({ error: '无效的远端媒体会话', code: 'FORBIDDEN' }, 403);
@@ -1579,6 +1890,9 @@ export class RoomHub extends DurableObject {
           try {
             const parsed = JSON.parse(text);
             if (typeof parsed?.sessionId === 'string' && parsed.sessionId) {
+              if (session.cf_session_id && session.cf_session_id !== parsed.sessionId) {
+                this.closeCfSfuSessionAsync(session.cf_session_id);
+              }
               this.sql.exec('UPDATE sessions SET cf_session_id = ? WHERE id = ?', parsed.sessionId.slice(0, 128), token);
             }
           } catch {}
@@ -1592,7 +1906,9 @@ export class RoomHub extends DurableObject {
       if (p === '/api/ticket') {
         const keys = this.resolveKeys();
         if (!keys) return jsonResponse({ error: '服务端尚未配置声网凭据', code: 'NOT_CONFIGURED' }, 503);
-        return jsonResponse(this.buildTicket(keys, session.channel, session.member, data.screen === true, data.watchOnly === true));
+        const isScreenReq = data.screen === true;
+        const forceSub = !isScreenReq && Boolean(session.server_muted);
+        return jsonResponse(this.buildTicket(keys, session.channel, session.member, isScreenReq, data.watchOnly === true, forceSub));
       }
       if (p === '/api/lock') {
         if (!this.isRoomHost(session)) {
@@ -1629,6 +1945,7 @@ export class RoomHub extends DurableObject {
         for (const row of kickedRows) {
           if (row?.cf_session_id) this.closeCfSfuSessionAsync(row.cf_session_id);
         }
+        this.roomSpatialCoords.get(session.room_code)?.delete(targetUid);
         this.clearRcReferencesToPeer(session.room_code, targetUid);
         for (const sock of this.ctx.getWebSockets(session.room_code)) {
           const sm = sock.deserializeAttachment();
@@ -1723,6 +2040,7 @@ export class RoomHub extends DurableObject {
         if (session.cf_session_id) this.closeCfSfuSessionAsync(session.cf_session_id);
         this.sql.exec('DELETE FROM sessions WHERE id = ?', token);
         const selfUid = session.member * 2;
+        this.roomSpatialCoords.get(session.room_code)?.delete(selfUid);
         this.clearRcReferencesToPeer(session.room_code, selfUid);
         for (const sock of this.ctx.getWebSockets(session.room_code)) {
           const sm = sock.deserializeAttachment();
@@ -1837,7 +2155,9 @@ export default {
     headers.set('Referrer-Policy', 'no-referrer');
     headers.set('X-Content-Type-Options', 'nosniff');
     headers.set('X-Frame-Options', 'DENY');
-    if (url.pathname === '/' || url.pathname.endsWith('.js') || url.pathname.endsWith('.css') || url.pathname.endsWith('.html')) {
+    if (url.pathname === '/' || url.pathname.endsWith('.html')) {
+      headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+    } else if (url.pathname.endsWith('.js') || url.pathname.endsWith('.css')) {
       headers.set('Cache-Control', 'no-cache');
     }
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers });

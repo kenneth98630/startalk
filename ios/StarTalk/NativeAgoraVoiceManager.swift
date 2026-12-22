@@ -101,7 +101,7 @@ final class NativeAgoraVoiceManager: NSObject {
 
     private func scheduleActivateRetryLocked() {
         guard inChannel else { return }
-        let delays: [TimeInterval] = [0.35, 0.8, 1.5]
+        let delays: [TimeInterval] = [0.35, 0.8, 1.5, 3.0, 5.0, 5.0]
         guard activateRetryAttempt < delays.count else { return }
         let delay = delays[activateRetryAttempt]
         activateRetryAttempt += 1
@@ -195,6 +195,7 @@ final class NativeAgoraVoiceManager: NSObject {
         if engine != nil {
             AgoraRtcEngineKit.destroy()
             engine = nil
+            spatialEnabled = false
         }
         let cfg = AgoraRtcEngineConfig()
         cfg.appId = appId
@@ -219,24 +220,18 @@ final class NativeAgoraVoiceManager: NSObject {
         channel: String,
         token: String,
         uid: UInt,
-        muted: Bool,
-        deafened: Bool,
-        micGain: Int32,
-        userVolumes: [UInt: Int32],
         epoch: UInt64
     ) {
         guard self.channelEpoch == epoch else { return }
         self.configureMixingAudioSessionLocked(forceActivate: true)
 
         self.localUid = uid
-        self.isMuted = muted
-        self.isDeafened = deafened
-        self.micGain = max(0, min(200, micGain))
-        self.userVolumes = userVolumes
         self.auxUids.removeAll()
         self.lastSpeakingUids.removeAll()
         self.lastVolumeEmitAt = 0
 
+        let muted = self.isMuted
+        let deafened = self.isDeafened
         kit.adjustRecordingSignalVolume(Int(self.micGain))
 
         let opts = AgoraRtcChannelMediaOptions()
@@ -253,6 +248,7 @@ final class NativeAgoraVoiceManager: NSObject {
             kit.muteAllRemoteAudioStreams(deafened)
             self.emitAudioDevicesLocked()
         } else {
+            self.inChannel = false
             self.emit(["type": "error", "code": Int(code)])
         }
     }
@@ -275,9 +271,16 @@ final class NativeAgoraVoiceManager: NSObject {
             self.cancelActivateRetryLocked()
             guard let kit = self.ensureEngineLocked(appId: appId) else { return }
 
+            // Stage initial state BEFORE async leaveChannel so any user mute/deafen/volume changes
+            // arriving during the leave transition are preserved instead of overwritten.
+            self.isMuted = muted
+            self.isDeafened = deafened
+            self.micGain = max(0, min(200, micGain))
+            self.userVolumes = userVolumes.mapValues { max(0, min(200, $0)) }
+
             if self.inChannel {
                 self.inChannel = false
-                kit.leaveChannel { [weak self] _ in
+                let leaveCode = kit.leaveChannel { [weak self] _ in
                     self?.audioQueue.async {
                         guard let self, self.channelEpoch == myEpoch else { return }
                         self.performJoinLocked(
@@ -285,13 +288,20 @@ final class NativeAgoraVoiceManager: NSObject {
                             channel: channel,
                             token: token,
                             uid: uid,
-                            muted: muted,
-                            deafened: deafened,
-                            micGain: micGain,
-                            userVolumes: userVolumes,
                             epoch: myEpoch
                         )
                     }
+                }
+                // If leaveChannel returns non-zero, Agora will NOT invoke the completion closure;
+                // proceed immediately so rejoin never hangs indefinitely.
+                if leaveCode != 0 {
+                    self.performJoinLocked(
+                        kit: kit,
+                        channel: channel,
+                        token: token,
+                        uid: uid,
+                        epoch: myEpoch
+                    )
                 }
                 return
             }
@@ -301,10 +311,6 @@ final class NativeAgoraVoiceManager: NSObject {
                 channel: channel,
                 token: token,
                 uid: uid,
-                muted: muted,
-                deafened: deafened,
-                micGain: micGain,
-                userVolumes: userVolumes,
                 epoch: myEpoch
             )
         }
@@ -355,6 +361,21 @@ final class NativeAgoraVoiceManager: NSObject {
                     kit.adjustUserPlaybackSignalVolume(uid, volume: Int32(max(0, min(200, vol))))
                 }
             }
+        }
+    }
+
+    private var spatialEnabled = false
+
+    func setSpatialPosition(uid: UInt, pan: Double, gain: Double) {
+        audioQueue.async { [weak self] in
+            guard let self, let kit = self.engine, self.inChannel else { return }
+            if !self.spatialEnabled {
+                kit.enableSoundPositionIndication(true)
+                self.spatialEnabled = true
+            }
+            let clampedPan = max(-1.0, min(1.0, pan))
+            let clampedGain = max(0.0, min(100.0, gain * 100.0))
+            kit.setRemoteVoicePosition(uid, pan: clampedPan, gain: clampedGain)
         }
     }
 
@@ -456,10 +477,21 @@ final class NativeAgoraVoiceManager: NSObject {
 extension NativeAgoraVoiceManager: AgoraRtcEngineDelegate {
     func rtcEngine(_ engine: AgoraRtcEngineKit, didJoinChannel channel: String, withUid uid: UInt, elapsed: Int) {
         audioQueue.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.channelEpoch == self.activeJoinEpoch else { return }
             self.inChannel = true
             self.localUid = uid
             self.emit(["type": "joined", "uid": uid])
+        }
+    }
+
+    func rtcEngine(_ engine: AgoraRtcEngineKit, connectionChangedTo state: AgoraConnectionState, reason: AgoraConnectionChangedReason) {
+        audioQueue.async { [weak self] in
+            guard let self, self.channelEpoch == self.activeJoinEpoch, self.inChannel else { return }
+            if state == .failed || (state == .disconnected && reason != .reasonLeaveChannel) {
+                self.inChannel = false
+                self.lastSpeakingUids.removeAll()
+                self.emit(["type": "connection-lost", "reason": reason.rawValue])
+            }
         }
     }
 
