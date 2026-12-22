@@ -34,6 +34,8 @@ targets:
     dependencies:
       - package: AgoraAudio_iOS
         product: RtcBasic
+      - package: AgoraAudio_iOS
+        product: AINS
     settings:
       base:
         PRODUCT_NAME: StarTalk

@@ -207,6 +207,9 @@ final class NativeAgoraVoiceManager: NSObject {
         kit.setParameters("{\"che.audio.allow.mix.with.others\":true}")
         kit.enableAudio()
         kit.disableVideo()
+        if let ainsMode = AUDIO_AINS_MODE(rawValue: 1) { // AINS_MODE_AGGRESSIVE
+            kit.setAINSMode(true, mode: ainsMode)
+        }
         kit.setDefaultAudioRouteToSpeakerphone(true)
         kit.enableAudioVolumeIndication(300, smooth: 3, reportVad: true)
 

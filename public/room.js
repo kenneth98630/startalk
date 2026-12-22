@@ -1,6 +1,7 @@
-import { t, translateServerError, applyTranslations, bindLanguageSelect } from '/i18n.js?v=109';
+import { t, translateServerError, applyTranslations, bindLanguageSelect } from '/i18n.js?v=110';
 import { initVibeModule } from '/vibe.js?v=109';
 import { initSpacesModule } from '/spaces.js?v=109';
+import { attachAiDenoiseChain } from '/ai-denoise.js?v=110';
 import {
   createCloudflareSfuClient,
   createP2pClient,
@@ -384,6 +385,7 @@ const prefs = {
   speakerId: '',
   aec: true,
   ans: true,
+  aiDenoise: true,
   agc: true,
   codec: supportsH264 ? 'h264' : 'vp8',
   optMode: 'detail',
@@ -404,6 +406,7 @@ try {
     if (typeof saved.speakerId === 'string') prefs.speakerId = saved.speakerId;
     if (typeof saved.aec === 'boolean') prefs.aec = saved.aec;
     if (typeof saved.ans === 'boolean') prefs.ans = saved.ans;
+    if (typeof saved.aiDenoise === 'boolean') prefs.aiDenoise = saved.aiDenoise;
     if (typeof saved.agc === 'boolean') prefs.agc = saved.agc;
     if (allowedCodecs.includes(saved.codec)) prefs.codec = saved.codec;
     if (allowedOptModes.includes(saved.optMode)) prefs.optMode = saved.optMode;
@@ -2500,10 +2503,6 @@ function applyLiveMicGain() {
     try { window.iosApp.voiceSetMicGain(val); } catch {}
     return;
   }
-  if (room?.engine === 'agora' && room?.mic?.setVolume) {
-    try { room.mic.setVolume(val); } catch {}
-    return;
-  }
   if (activeMicGainNode && activeMicGainCtx && activeMicGainCtx.state !== 'closed') {
     const linear = val / 100;
     try {
@@ -2511,13 +2510,30 @@ function applyLiveMicGain() {
     } catch {
       activeMicGainNode.gain.value = linear;
     }
+    return;
+  }
+  if (room?.engine === 'agora' && room?.mic?.setVolume) {
+    try { room.mic.setVolume(val); } catch {}
+  }
+}
+
+function shouldUseAiDenoise() {
+  return Boolean(prefs.aiDenoise && typeof AudioWorkletNode !== 'undefined');
+}
+
+function createMicAudioContext(AudioCtx) {
+  try {
+    return new AudioCtx({ latencyHint: 'interactive', sampleRate: 48000 });
+  } catch {
+    return new AudioCtx({ latencyHint: 'interactive' });
   }
 }
 
 async function wrapMicAudioWithGain(engine, audioTrack) {
   if (!audioTrack) return audioTrack;
   const val = Math.max(0, Math.min(200, Number(prefs.micGain ?? 100)));
-  if (engine === 'agora') {
+  const useAi = shouldUseAiDenoise();
+  if (engine === 'agora' && (!useAi || typeof sdk?.createCustomAudioTrack !== 'function')) {
     try { audioTrack.setVolume?.(val); } catch {}
     return audioTrack;
   }
@@ -2526,8 +2542,9 @@ async function wrapMicAudioWithGain(engine, audioTrack) {
   if (!raw || !AudioCtx) return audioTrack;
   let ctx = null;
   let gain = null;
+  let aiChain = null;
   try {
-    ctx = new AudioCtx({ latencyHint: 'interactive' });
+    ctx = createMicAudioContext(AudioCtx);
     activeMicGainCtx = ctx;
     ctx.onstatechange = () => {
       if (activeMicGainCtx === ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted')) {
@@ -2546,6 +2563,11 @@ async function wrapMicAudioWithGain(engine, audioTrack) {
       return audioTrack;
     }
     const src = ctx.createMediaStreamSource(new MediaStream([raw]));
+    let preGain = src;
+    if (useAi) {
+      aiChain = await attachAiDenoiseChain(ctx, src);
+      preGain = aiChain.tail;
+    }
     gain = ctx.createGain();
     gain.gain.value = val / 100;
     activeMicGainNode = gain;
@@ -2556,14 +2578,17 @@ async function wrapMicAudioWithGain(engine, audioTrack) {
     comp.attack.value = 0.002;
     comp.release.value = 0.08;
     const dest = ctx.createMediaStreamDestination();
-    src.connect(gain);
+    preGain.connect(gain);
     gain.connect(comp);
     comp.connect(dest);
     const outTrack = dest.stream.getAudioTracks()[0];
     if (!outTrack) throw new Error('no-mic-gain-track');
-    const wrapped = wrapLocalAudioTrack(outTrack);
+    const wrapped = engine === 'agora'
+      ? sdk.createCustomAudioTrack({ mediaStreamTrack: outTrack, encoderConfig: 'speech_standard' })
+      : wrapLocalAudioTrack(outTrack);
     wrapped._rawTrack = raw;
     wrapped._gainCtx = ctx;
+    wrapped._aiDenoiseActive = Boolean(aiChain?.aiActive);
     const onRawIssue = () => {
       if (closed) return;
       scheduleLocalMicRecovery(room);
@@ -2583,6 +2608,7 @@ async function wrapMicAudioWithGain(engine, audioTrack) {
       if (activeMicGainNode === gain) activeMicGainNode = null;
       if (activeMicGainCtx === ctx) activeMicGainCtx = null;
       try { ctx.onstatechange = null; } catch {}
+      try { aiChain?.destroy?.(); } catch {}
       try { src.disconnect(); gain.disconnect(); comp.disconnect(); } catch {}
       try { ctx.close().catch(() => {}); } catch {}
       try { audioTrack.close(); } catch {}
@@ -2590,6 +2616,7 @@ async function wrapMicAudioWithGain(engine, audioTrack) {
     };
     return wrapped;
   } catch {
+    try { aiChain?.destroy?.(); } catch {}
     if (gain && activeMicGainNode === gain) activeMicGainNode = null;
     if (ctx && activeMicGainCtx === ctx) activeMicGainCtx = null;
     try { ctx?.close?.().catch(() => {}); } catch {}
@@ -2968,7 +2995,8 @@ async function join() {
 }
 
 function micConfig() {
-  const cfg = { AEC: prefs.aec, ANS: prefs.ans, AGC: prefs.agc };
+  // Disable crude browser spectral NS when our local GTCRN AI denoiser is active so it doesn't pre-degrade voice.
+  const cfg = { AEC: prefs.aec, ANS: shouldUseAiDenoise() ? false : prefs.ans, AGC: prefs.agc };
   if (prefs.micId) cfg.microphoneId = prefs.micId;
   return cfg;
 }
@@ -4220,6 +4248,7 @@ function syncSettingsControls() {
   }
   $('optAec').checked = prefs.aec;
   $('optAns').checked = prefs.ans;
+  if ($('optAiDenoise')) $('optAiDenoise').checked = prefs.aiDenoise;
   $('optAgc').checked = prefs.agc;
   $('codecSelect').value = prefs.codec;
   $('optModeSelect').value = prefs.optMode;
@@ -4345,11 +4374,12 @@ syncOutputGainUI();
 if ($('resetSettingsBtn')) {
   let resetTimer = null;
   $('resetSettingsBtn').onclick = async () => {
-    const prevConstraints = `${prefs.micId}|${prefs.aec}|${prefs.ans}|${prefs.agc}`;
+    const prevConstraints = `${prefs.micId}|${prefs.aec}|${prefs.ans}|${prefs.aiDenoise}|${prefs.agc}`;
     prefs.micId = '';
     prefs.speakerId = '';
     prefs.aec = true;
     prefs.ans = true;
+    prefs.aiDenoise = true;
     prefs.agc = true;
     prefs.codec = supportsH264 ? 'h264' : 'vp8';
     prefs.optMode = 'detail';
@@ -4374,7 +4404,7 @@ if ($('resetSettingsBtn')) {
     applyLiveStreamGain();
     applyAudioVolumes(room);
     await applySpeakerDevice('');
-    const nextConstraints = `${prefs.micId}|${prefs.aec}|${prefs.ans}|${prefs.agc}`;
+    const nextConstraints = `${prefs.micId}|${prefs.aec}|${prefs.ans}|${prefs.aiDenoise}|${prefs.agc}`;
     if (room?.mic && prevConstraints !== nextConstraints) {
       rebuildLiveMic().catch(e => noteError(e));
     }
@@ -4510,6 +4540,7 @@ async function stopMicTest(restoreRoomMic = true) {
     try { st.audioEl?.pause?.(); } catch {}
     try { if (st.audioEl) st.audioEl.srcObject = null; } catch {}
     try { st.audioEl?.remove?.(); } catch {}
+    try { st.aiChain?.destroy?.(); } catch {}
     try { st.src?.disconnect?.(); st.gainNode?.disconnect?.(); st.comp?.disconnect?.(); st.analyser?.disconnect?.(); } catch {}
     try { st.ctx?.close?.().catch(() => {}); } catch {}
     try { st.stream?.getTracks?.().forEach(tr => tr.stop()); } catch {}
@@ -4538,6 +4569,7 @@ async function startMicTest(preservePausedFlag = false) {
   let stream = null;
   let ctx = null;
   let audioEl = null;
+  let aiChain = null;
   try {
     if (room?.joined && room.mic?.setMuted && !room.mic.muted) {
       await room.mic.setMuted(true);
@@ -4545,9 +4577,10 @@ async function startMicTest(preservePausedFlag = false) {
       controls();
       roster(room);
     }
+    const useAi = shouldUseAiDenoise();
     const audioConstraints = {
       echoCancellation: prefs.aec,
-      noiseSuppression: prefs.ans,
+      noiseSuppression: useAi ? false : prefs.ans,
       autoGainControl: prefs.agc,
     };
     if (prefs.micId) audioConstraints.deviceId = { ideal: prefs.micId };
@@ -4558,10 +4591,16 @@ async function startMicTest(preservePausedFlag = false) {
     }
     if (myEpoch !== micTestEpoch) throw new Error('__mic_test_cancelled__');
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    ctx = new AudioCtx({ latencyHint: 'interactive' });
+    ctx = createMicAudioContext(AudioCtx);
     if (ctx.state === 'suspended') await ctx.resume().catch(() => {});
     if (myEpoch !== micTestEpoch) throw new Error('__mic_test_cancelled__');
     const src = ctx.createMediaStreamSource(stream);
+    let preGain = src;
+    if (useAi) {
+      aiChain = await attachAiDenoiseChain(ctx, src);
+      if (myEpoch !== micTestEpoch) throw new Error('__mic_test_cancelled__');
+      preGain = aiChain.tail;
+    }
     const gainNode = ctx.createGain();
     gainNode.gain.value = Math.max(0, Math.min(200, Number(prefs.micGain ?? 100))) / 100;
     const comp = ctx.createDynamicsCompressor();
@@ -4574,7 +4613,7 @@ async function startMicTest(preservePausedFlag = false) {
     analyser.fftSize = 512;
     analyser.smoothingTimeConstant = 0.65;
     const dest = ctx.createMediaStreamDestination();
-    src.connect(gainNode);
+    preGain.connect(gainNode);
     gainNode.connect(comp);
     comp.connect(analyser);
     analyser.connect(dest);
@@ -4591,7 +4630,7 @@ async function startMicTest(preservePausedFlag = false) {
     if (myEpoch !== micTestEpoch) throw new Error('__mic_test_cancelled__');
 
     const buf = new Uint8Array(analyser.fftSize);
-    const state = { stream, ctx, src, gainNode, comp, analyser, audioEl, pausedRoomMic, raf: 0 };
+    const state = { stream, ctx, src, aiChain, gainNode, comp, analyser, audioEl, pausedRoomMic, raf: 0 };
     micTestState = state;
     const tick = () => {
       if (micTestState !== state) return;
@@ -4618,6 +4657,7 @@ async function startMicTest(preservePausedFlag = false) {
     try { audioEl?.pause?.(); } catch {}
     try { if (audioEl) audioEl.srcObject = null; } catch {}
     try { audioEl?.remove?.(); } catch {}
+    try { aiChain?.destroy?.(); } catch {}
     try { ctx?.close?.().catch(() => {}); } catch {}
     try { stream?.getTracks?.().forEach(tr => tr.stop()); } catch {}
     const shouldRestore = err?.message !== '__mic_test_cancelled__' || micTestRestoreOnCancel;
@@ -4634,7 +4674,8 @@ async function startMicTest(preservePausedFlag = false) {
 if ($('micTestBtn')) {
   $('micTestBtn').onclick = () => startMicTest();
 }
-for (const [id, key] of [['optAec', 'aec'], ['optAns', 'ans'], ['optAgc', 'agc']]) {
+for (const [id, key] of [['optAec', 'aec'], ['optAns', 'ans'], ['optAiDenoise', 'aiDenoise'], ['optAgc', 'agc']]) {
+  if (!$(id)) continue;
   $(id).onchange = async () => {
     prefs[key] = $(id).checked;
     savePrefs();

@@ -717,6 +717,10 @@
                 <span data-i18n="settingsAns">噪音抑制 (ANS)</span>
                 <input id="optAns" type="checkbox" checked>
               </label>
+              <label class="toggle-row" for="optAiDenoise">
+                <span data-i18n="settingsAiDenoise">AI 深度降噪 (键盘/环境音)</span>
+                <input id="optAiDenoise" type="checkbox" checked>
+              </label>
               <label class="toggle-row" for="optAgc">
                 <span data-i18n="settingsAgc">自动增益 (AGC)</span>
                 <input id="optAgc" type="checkbox" checked>
@@ -1433,6 +1437,6 @@
       window.addEventListener('pagehide', stopSoundLabMic);
     })();
   </script>
-  <script type="module" src="/room.js?v=109"></script>
+  <script type="module" src="/room.js?v=110"></script>
 </body>
 </html>
