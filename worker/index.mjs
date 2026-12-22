@@ -44,6 +44,12 @@ const RANDOM_AVATAR_PRESETS = [
   'preset:lemon',
   'preset:coral',
   'preset:silver',
+  'preset:starcat',
+  'preset:sleepy',
+  'preset:mist',
+  'preset:bonnet',
+  'preset:phrolova-q',
+  'preset:phrolova',
 ];
 
 function sanitizeAvatar(value) {
@@ -1543,7 +1549,7 @@ export class RoomHub extends DurableObject {
         return jsonResponse({ error: '服务器繁忙，请重试', code: 'SERVER_ERROR' }, 503);
       }
       const channel = 'tide_' + code + '_' + randomBytes(4).toString('hex');
-      const avatar = isCustom ? customAv : this.pickUniqueAvatar(channel);
+      const avatar = (isCustom || RANDOM_AVATAR_PRESETS.includes(customAv)) ? customAv : this.pickUniqueAvatar(channel);
       const clientId = sanitizeClientId(data.clientId);
       const member = 1;
       this.sql.exec('INSERT INTO rooms (code, channel, next_member, engine, seen) VALUES (?, ?, ?, ?, ?)', code, channel, 2, engine, now);
@@ -1611,7 +1617,7 @@ export class RoomHub extends DurableObject {
       }
       const customAv = sanitizeAvatar(data.avatar);
       const isCustom = customAv.startsWith('data:image/');
-      const avatar = isCustom ? customAv : this.pickUniqueAvatar(rm.channel);
+      const avatar = (isCustom || RANDOM_AVATAR_PRESETS.includes(customAv)) ? customAv : this.pickUniqueAvatar(rm.channel);
       const avatarBg = isCustom ? sanitizeAvatarBg(data.avatarBg) : '';
       const member = rm.next_member;
       let effectiveHostMember = Number(rm.host_member || 1);

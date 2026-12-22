@@ -1,6 +1,6 @@
-import { t, translateServerError, applyTranslations, bindLanguageSelect } from '/i18n.js';
-import { initVibeModule } from '/vibe.js?v=104';
-import { initSpacesModule } from '/spaces.js?v=104';
+import { t, translateServerError, applyTranslations, bindLanguageSelect } from '/i18n.js?v=109';
+import { initVibeModule } from '/vibe.js?v=109';
+import { initSpacesModule } from '/spaces.js?v=109';
 import {
   createCloudflareSfuClient,
   createP2pClient,
@@ -9,7 +9,7 @@ import {
   wrapLocalAudioTrack,
   resumeAudioEngine,
   suspendOrCloseMeterCtx,
-} from '/webrtc-rtc.js?v=104';
+} from '/webrtc-rtc.js?v=109';
 
 let audioCtx = null;
 function getAudioContext() {
@@ -432,6 +432,7 @@ function savePrefs() {
 }
 
 const nicknameInput = $('nickname');
+let startMuted=true, startDeaf=false;
 const roomCodeInput = $('roomCode');
 const hostPinInput = $('hostPin');
 const hostPinKey = 'tide-host-pin';
@@ -704,6 +705,15 @@ function canSubmitEntry() {
 }
 
 function setEntryMode(mode) {
+  const form=$('joinForm'), oldHeight=form.offsetHeight;
+  const changed=mode!==entryMode;
+  form.classList.toggle('createA',mode==='create');
+  if(changed) requestAnimationFrame(()=>{
+    const h=form.offsetHeight;
+    if(!oldHeight||!h||matchMedia('(prefers-reduced-motion:reduce)').matches)return;
+    if(h!==oldHeight)form.animate([{height:oldHeight+'px',overflow:'clip'},{height:h+'px',overflow:'clip'}],{duration:200,easing:'ease-out'});
+    form.querySelector('.swapZone').animate([{opacity:0,transform:'translateY(4px)'},{opacity:1,transform:'none'}],{duration:170})
+  });
   entryMode = mode === 'create' ? 'create' : 'join';
   if ($('modeJoinBtn')) $('modeJoinBtn').setAttribute('aria-selected', String(entryMode === 'join'));
   if ($('modeCreateBtn')) $('modeCreateBtn').setAttribute('aria-selected', String(entryMode === 'create'));
@@ -917,18 +927,24 @@ function bindDetailsCloseAnimation(el, popoverSelector) {
 }
 
 const AVATAR_PRESETS = [
-  { id: 'preset:pink',   circleSrc: '/avatars/girl-pink-circle.jpg',   popSrc: '/avatars/girl-pink-pop.png',   bg: '#382236', accent: '#f472b6', label: '樱花贝雷' },
-  { id: 'preset:purple', circleSrc: '/avatars/girl-purple-circle.jpg', popSrc: '/avatars/girl-purple-pop.png', bg: '#292045', accent: '#a78bfa', label: '星空魔女' },
-  { id: 'preset:blue',   circleSrc: '/avatars/girl-blue-circle.jpg',   popSrc: '/avatars/girl-blue-pop.png',   bg: '#1b314a', accent: '#38bdf8', label: '天空海风' },
-  { id: 'preset:mint',   circleSrc: '/avatars/girl-mint-circle.jpg',   popSrc: '/avatars/girl-mint-pop.png',   bg: '#183631', accent: '#34d399', label: '薄荷开黑' },
-  { id: 'preset:peach',  circleSrc: '/avatars/girl-peach-circle.jpg',  popSrc: '/avatars/girl-peach-pop.png',  bg: '#3c291f', accent: '#fbbf24', label: '蜜桃烘焙' },
-  { id: 'preset:red',    circleSrc: '/avatars/girl-red-circle.jpg',    popSrc: '/avatars/girl-red-pop.png',    bg: '#401e29', accent: '#fb7185', label: '狐面巫女' },
-  { id: 'preset:indigo', circleSrc: '/avatars/girl-indigo-circle.jpg', popSrc: '/avatars/girl-indigo-pop.png', bg: '#1b2347', accent: '#818cf8', label: '银河学院' },
-  { id: 'preset:sage',   circleSrc: '/avatars/girl-sage-circle.jpg',   popSrc: '/avatars/girl-sage-pop.png',   bg: '#203320', accent: '#84cc16', label: '森系花精' },
-  { id: 'preset:berry',  circleSrc: '/avatars/girl-berry-circle.jpg',  popSrc: '/avatars/girl-berry-pop.png',  bg: '#3b1b32', accent: '#e879f9', label: '莓果甜心' },
-  { id: 'preset:lemon',  circleSrc: '/avatars/girl-lemon-circle.jpg',  popSrc: '/avatars/girl-lemon-pop.png',  bg: '#3a3519', accent: '#fde047', label: '柠檬汽水' },
-  { id: 'preset:coral',  circleSrc: '/avatars/girl-coral-circle.jpg',  popSrc: '/avatars/girl-coral-pop.png',  bg: '#3e231c', accent: '#fb923c', label: '珊瑚人鱼' },
-  { id: 'preset:silver', circleSrc: '/avatars/girl-silver-circle.jpg', popSrc: '/avatars/girl-silver-pop.png', bg: '#232c38', accent: '#e2e8f0', label: '雪国精灵' },
+  { id: 'preset:pink', circleSrc: '/avatars/star-pink.webp', popSrc: '/avatars/star-pink.webp', bg: '#382236', accent: '#f472b6', label: '粉髮雙馬尾' },
+  { id: 'preset:purple', circleSrc: '/avatars/star-purple.webp', popSrc: '/avatars/star-purple.webp', bg: '#292045', accent: '#a78bfa', label: '紫髮貓耳' },
+  { id: 'preset:blue', circleSrc: '/avatars/star-blue.webp', popSrc: '/avatars/star-blue.webp', bg: '#1b314a', accent: '#38bdf8', label: '藍髮耳機' },
+  { id: 'preset:mint', circleSrc: '/avatars/star-mint.webp', popSrc: '/avatars/star-mint.webp', bg: '#183631', accent: '#34d399', label: '水母泡泡' },
+  { id: 'preset:peach', circleSrc: '/avatars/star-peach.webp', popSrc: '/avatars/star-peach.webp', bg: '#3c291f', accent: '#fbbf24', label: '金髮鯛魚燒' },
+  { id: 'preset:red', circleSrc: '/avatars/star-red.webp', popSrc: '/avatars/star-red.webp', bg: '#401e29', accent: '#fb7185', label: '櫻桃糖' },
+  { id: 'preset:indigo', circleSrc: '/avatars/star-indigo.webp', popSrc: '/avatars/star-indigo.webp', bg: '#1b2347', accent: '#818cf8', label: '深藍高馬尾' },
+  { id: 'preset:sage', circleSrc: '/avatars/star-sage.webp', popSrc: '/avatars/star-sage.webp', bg: '#203320', accent: '#84cc16', label: '星月書房' },
+  { id: 'preset:berry', circleSrc: '/avatars/star-berry.webp', popSrc: '/avatars/star-berry.webp', bg: '#3b1b32', accent: '#e879f9', label: '櫻花和服' },
+  { id: 'preset:lemon', circleSrc: '/avatars/star-lemon.webp', popSrc: '/avatars/star-lemon.webp', bg: '#3a3519', accent: '#fde047', label: '耳麥小犬' },
+  { id: 'preset:coral', circleSrc: '/avatars/star-coral.webp', popSrc: '/avatars/star-coral.webp', bg: '#3e231c', accent: '#fb923c', label: '橘子雙丸子' },
+  { id: 'preset:silver', circleSrc: '/avatars/star-silver.webp', popSrc: '/avatars/star-silver.webp', bg: '#232c38', accent: '#e2e8f0', label: '白髮抱兔' },
+  { id: 'preset:starcat', circleSrc: '/avatars/star-starcat.webp', popSrc: '/avatars/star-starcat.webp', bg: '#382236', accent: '#f472b6', label: '金眼呆貓' },
+  { id: 'preset:sleepy', circleSrc: '/avatars/star-sleepy.webp', popSrc: '/avatars/star-sleepy.webp', bg: '#1b314a', accent: '#93c5fd', label: '睏睏金毛' },
+  { id: 'preset:mist', circleSrc: '/avatars/star-mist.webp', popSrc: '/avatars/star-mist.webp', bg: '#1b314a', accent: '#93c5fd', label: '銀髮微笑' },
+  { id: 'preset:bonnet', circleSrc: '/avatars/star-bonnet.webp', popSrc: '/avatars/star-bonnet.webp', bg: '#1b314a', accent: '#93c5fd', label: '金髮白帽' },
+  { id: 'preset:phrolova-q', circleSrc: '/avatars/star-phrolova-q.webp', popSrc: '/avatars/star-phrolova-q.webp', bg: '#1b314a', accent: '#93c5fd', label: '弗洛洛 Q 版' },
+  { id: 'preset:phrolova', circleSrc: '/avatars/star-phrolova.webp', popSrc: '/avatars/star-phrolova.webp', bg: '#1b314a', accent: '#93c5fd', label: '弗洛洛' },
 ];
 function pickDefaultPreset(seedStr) {
   const str = String(seedStr || 'tide');
@@ -954,7 +970,7 @@ try {
   customAvatarBg = localStorage.getItem(customAvatarBgKey) || '';
   const savedAv = localStorage.getItem(avatarKey);
   const savedBg = localStorage.getItem(avatarBgKey) || '';
-  if (savedAv && savedAv.startsWith('data:image/')) {
+  if(avatarPresetMap.has(savedAv)){selectedAvatar=savedAv;selectedAvatarBg=avatarPresetMap.get(savedAv).bg;}else if (savedAv && savedAv.startsWith('data:image/')) {
     selectedAvatar = savedAv;
     selectedAvatarBg = savedBg || customAvatarBg || '#24233b';
   } else if (savedAv === null && customAvatar && customAvatar.startsWith('data:image/')) {
@@ -967,8 +983,7 @@ function saveSelectedAvatar(av, bg) {
   selectedAvatar = av;
   selectedAvatarBg = bg;
   try {
-    if (av) localStorage.setItem(avatarKey, av);
-    else localStorage.removeItem(avatarKey);
+    localStorage.setItem(avatarKey, av);
     if (bg) localStorage.setItem(avatarBgKey, bg);
     else localStorage.removeItem(avatarBgKey);
   } catch {}
@@ -1056,32 +1071,21 @@ function updateLobbyPreview() {
   const nick = trimmedNickname() || t('nicknamePlaceholder');
   nameEl.textContent = nick;
 
-  const hasCustom = Boolean(customAvatar && selectedAvatar === customAvatar);
-  if (hasCustom) {
-    card.style.setProperty('--card-bg', customAvatarBg || '#24233b');
-    card.style.setProperty('--card-accent', '#a78bfa');
-    avWrap.classList.remove('is-popout', 'is-gem');
-    let img = avWrap.querySelector('img');
-    if (!img) {
-      img = document.createElement('img');
-      avWrap.replaceChildren(img);
-    }
-    img.src = customAvatar;
-    img.alt = nick;
-  } else {
-    // Show our transparent StarTalk Starry Gem inside a clean circular frame!
-    card.style.setProperty('--card-bg', '#1c1d38');
-    card.style.setProperty('--card-accent', '#8b74ff');
-    avWrap.classList.remove('is-popout');
-    avWrap.classList.add('is-gem');
-    let img = avWrap.querySelector('img');
-    if (!img) {
-      img = document.createElement('img');
-      avWrap.replaceChildren(img);
-    }
-    img.src = '/gem.svg';
-    img.alt = t('brand');
+  const isRandom = !selectedAvatar;
+  const avatar = isRandom ? null : resolveAvatar(selectedAvatar, selectedAvatarBg, nick);
+  card.style.setProperty('--card-bg', avatar?.bg || '#1c1d38');
+  card.style.setProperty('--card-accent', avatar?.accent || '#8b74ff');
+  avWrap.classList.toggle('is-gem', isRandom);
+  let img = avWrap.querySelector('img');
+  if (!img) {
+    img = document.createElement('img');
+    avWrap.replaceChildren(img);
   }
+  img.src = avatar?.popSrc || '/gem.svg';
+  img.alt = isRandom ? t('avatarDefault') : nick;
+  const status = $('lobbyAvatarStatus');
+  const message = isRandom ? t('avatarRandomOnJoin') : '';
+  if (status && status.textContent !== message) status.textContent = message;
 }
 
 function renderAvatarPicker() {
@@ -1097,8 +1101,8 @@ function renderAvatarPicker() {
   gemBtn.type = 'button';
   gemBtn.className = 'avatar-opt avatar-gem-opt';
   gemBtn.setAttribute('role', 'radio');
-  gemBtn.setAttribute('aria-checked', String(!usingCustom));
-  gemBtn.title = t('avatarRandomHint');
+  gemBtn.setAttribute('aria-checked', String(!selectedAvatar));
+  gemBtn.title = t('avatarRandomOnJoin');
   gemBtn.setAttribute('aria-label', t('avatarDefault'));
   const gemImg = document.createElement('img');
   gemImg.src = '/gem.svg';
@@ -1110,6 +1114,12 @@ function renderAvatarPicker() {
   };
   gemWrap.appendChild(gemBtn);
   nodes.push(gemWrap);
+  for(const p of AVATAR_PRESETS){
+    const b=document.createElement('button'),img=new Image();
+    b.type='button';b.className='avatar-opt';b.title=p.label;b.setAttribute('aria-checked',String(selectedAvatar===p.id));
+    img.src=p.circleSrc;img.alt=p.label;b.append(img);
+    b.onclick=()=>{saveSelectedAvatar(p.id,p.bg);renderAvatarPicker()};nodes.push(b)
+  }
 
   // Circle 2: Uploaded custom photo (with X delete when selected) OR circular '+' import button
   if (customAvatar) {
@@ -1197,7 +1207,7 @@ function syncWorkspaceLayout() {
   document.body.dataset.joined = String(joined);
   document.body.dataset.hasStream = String(hasStream);
 
-  const lobbyPage = $('lobbyPage');
+  const lobbyPage = $('entryA');
   const roomMain = $('roomMain');
   const stageTopbar = $('stageTopbar');
   const playerWrap = $('playerWrap');
@@ -2861,7 +2871,7 @@ async function join() {
       try {
         res = await api('create', payload);
       } catch (err) {
-        if (err?.serverCode === 'NOT_CONFIGURED' && cloudWrap) {
+        if (err?.serverCode === 'NOT_CONFIGURED' && cloudWrap && selectedCreateEngine==='agora') {
           cloudWrap.hidden = false;
         }
         throw err;
@@ -2938,6 +2948,7 @@ async function join() {
       desktopApp.setMicHotkey(prefs.micHotkey).catch(() => {});
     }
     r.joined = true;
+    if(startDeaf&&!r.deafened) toggleDeafen();
     r.joinedAt = Date.now();
     vibeMod?.onJoinRoom?.();
     spacesMod?.onJoinRoom?.();
@@ -2948,6 +2959,10 @@ async function join() {
     refreshMembers(r);
     if (!r.chatWs) connectChat(r);
     r.timer = setInterval(() => measure(r), 2000);
+    if (!startMuted && !r.mic) {
+      $('preMic').click();
+      await microphone().catch(noteError);
+    }
   } catch (e) { await leave(); throw e; }
   finally { $('join').textContent = t(entryMode === 'create' ? 'createBtn' : 'joinBtn'); }
 }
@@ -7991,3 +8006,75 @@ function setStageToolsOpen(open) {
     if (msg && !e.target.closest('.chat-msg-ops, button, a')) msg.classList.toggle('is-picked');
   });
 })();
+
+
+{
+ const paint=()=>{
+  const d=roomCodeInput.value.replace(/\D/g,'').slice(0,6);
+  $('cells').replaceChildren(...Array.from({length:6},(_,i)=>{const el=document.createElement('i');el.textContent=d[i]||'';el.classList.toggle('next',i===Math.min(d.length,5));return el}))
+ };
+ roomCodeInput.addEventListener('input',paint);new MutationObserver(paint).observe($('entryA'),{attributes:true,attributeFilter:['hidden']});paint();
+ roomCodeInput.addEventListener('focus',()=>roomCodeInput.select());
+ const picker=$('avatarPicker');
+ $('portrait').onclick=()=>{picker.hidden=!picker.hidden};
+ document.addEventListener('click',e=>{if(!e.target.closest('#portrait,#avatarPicker')||e.target.closest('.avatar-opt'))picker.hidden=true});
+ document.addEventListener('keydown',e=>{if(e.key==='Escape')picker.hidden=true});
+ const sync=()=>{
+  for(const [id,off,ic] of [['preMic',startMuted,'mic'],['preSpk',startDeaf,'headphones']]){
+   const b=$(id);b.parentNode.classList.toggle('off',off);b.setAttribute('aria-pressed',String(!off));b.querySelector('use').setAttribute('href','#i-'+ic+(off?'-off':''))
+  }
+ };
+ $('preMic').onclick=()=>{startMuted=!startMuted;sync()};
+ $('preSpk').onclick=()=>{startDeaf=!startDeaf;sync()};sync();
+ $('cloudBack').onclick=()=>{$('cloudKeysWrap').hidden=true;noteKey(null)};
+ $('cloudSave').onclick=()=>{
+  if(!['cloudAppId','cloudAppCert'].every(id=>/^[0-9a-f]{32}$/i.test($(id).value.trim()))){$('keyNote').hidden=false;$('keyNote').textContent='App ID / Certificate · 32 hex';return}
+  $('joinForm').requestSubmit()
+ };
+ const syncFields=()=>{
+  $('keyNote').hidden=$('lobbyNote').hidden=!$('lobbyNote').textContent;
+  $('keyNote').textContent=$('lobbyNote').textContent;
+  $('cloudSave').disabled=$('join').disabled;
+  $('routeInfo').textContent=$('createEnginePicker').querySelector('[aria-checked=true]')?.title||'';
+  $('hostA').hidden=$('pinFieldWrap').hidden;
+ };
+ for(const k of ['pinFieldWrap','join','lobbyNote','createEnginePicker'])new MutationObserver(syncFields).observe($(k),{attributes:k!=='lobbyNote',childList:true,subtree:true,...(k==='lobbyNote'?{}:{attributeFilter:['hidden','disabled','aria-checked']})});
+ syncFields();
+}
+
+
+// Keep the controls aligned with the fitted video, including during drawer transitions.
+{
+ const byId=id=>document.getElementById(id);
+ const bar=byId('stageTopbar'), body=byId('stageBody'), tools=byId('stageTools');
+ const area=document.createElement('div');
+ area.id='streamArea';
+ bar.before(area);
+ area.append(bar,body);
+ const host=byId('video'),grid=byId('multiVideoGrid'),stage=byId('stage');
+ function fitStream(){
+   const video=host.querySelector('video');
+   const ratio=grid.hidden && stage.dataset.fit!=='cover' && video?.videoHeight
+     ? video.videoWidth/video.videoHeight : 16/9;
+   area.style.setProperty('--stream-ratio',String(Math.max(1.55,Math.min(2.6,ratio))));
+ }
+ host.addEventListener('resize',fitStream,true);
+ host.addEventListener('loadedmetadata',fitStream,true);
+ const observer=new MutationObserver(fitStream);
+ observer.observe(host,{childList:true,subtree:true});
+ observer.observe(grid,{attributes:true,attributeFilter:['hidden']});
+ observer.observe(stage,{attributes:true,attributeFilter:['data-fit']});
+ new ResizeObserver(()=>{
+   const style=getComputedStyle(tools);
+   const space=style.position==='absolute'||style.position==='fixed'?0:tools.getBoundingClientRect().width+(parseFloat(style.marginRight)||0);
+   area.style.setProperty('--tools-space',space+'px');
+ }).observe(tools);
+ fitStream();
+}
+
+document.addEventListener('keydown', event => {
+  if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) ||
+      event.altKey || event.shiftKey || event.key.toLowerCase() !== 'a') return;
+  if (event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+  event.preventDefault();
+});

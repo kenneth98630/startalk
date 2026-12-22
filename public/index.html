@@ -17,8 +17,8 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <title>星语 · StarTalk</title>
-  <link rel="stylesheet" href="/style.css?v=103">
-</head>
+  <link rel="stylesheet" href="/style.css?v=108">
+<link rel="stylesheet" href="/beta.css?v=108"></head>
 <body class="discord-shell" data-joined="false" data-has-stream="false">
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
     <symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
@@ -241,172 +241,47 @@
 
   <main class="workspace room-shell">
     <!-- Dedicated Full-Screen Starry Anime Lobby Page (Shown before joining) -->
-    <section class="dc-lobby-page" id="lobbyPage" aria-labelledby="stageTitle">
-      <div class="dc-starfield" aria-hidden="true">
-        <span class="star-orb orb-1"></span>
-        <span class="star-orb orb-2"></span>
-        <span class="star-orb orb-3"></span>
-        <span class="twinkle t1">✦</span>
-        <span class="twinkle t2">✦</span>
-        <span class="twinkle t3">✧</span>
-        <span class="twinkle t4">✦</span>
-        <span class="twinkle t5">✧</span>
-        <span class="twinkle t6">✦</span>
-      </div>
-      <div class="dc-lobby-inner">
-        <div class="dc-lobby-preview-col">
-          <h1 class="visually-hidden" id="stageTitle" data-i18n="stageWatchTitle">观看屏幕直播</h1>
-          <div class="dc-voice-card dc-preview-card sl-card aab-profile-card" id="lobbyCardPreview">
-            <div class="dc-preview-aura" aria-hidden="true"></div>
-            <div class="aab-profile-top">
-              <div class="aab-avatar-stage">
-                <span class="aab-star aab-star-b" aria-hidden="true">✦</span>
-                <span class="aab-star aab-star-p" aria-hidden="true">✦</span>
-                <div class="sl-avatar-ring">
-                  <div class="dc-voice-avatar sl-avatar" id="lobbyAvatarPreview"></div>
-                </div>
-                <button type="button" class="aab-avatar-cam" id="lobbyAvatarEditBtn" title="切換或上傳頭像" aria-label="切換或上傳頭像" aria-expanded="false">
-                  <svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>
-                </button>
-              </div>
-              <div class="aab-profile-info">
-                <div class="dc-voice-name aab-profile-name" id="lobbyNamePreview" data-i18n="slDefaultNick">你的昵称</div>
-                <div class="aab-wave-row">
-                  <div class="sl-viz-bars" id="slVizBars" title="点击开始/停止麦克风实时波形测试">
-                    <span style="--dur:0.9s;--delay:0.05s"></span><span style="--dur:1.2s;--delay:0.18s"></span>
-                    <span style="--dur:0.8s;--delay:0.32s"></span><span style="--dur:1.1s;--delay:0.12s"></span>
-                    <span style="--dur:0.95s;--delay:0.45s"></span><span style="--dur:1.3s;--delay:0.22s"></span>
-                    <span style="--dur:0.85s;--delay:0.08s"></span><span style="--dur:1.05s;--delay:0.38s"></span>
-                    <span style="--dur:0.78s;--delay:0.15s"></span><span style="--dur:1.15s;--delay:0.28s"></span>
-                    <span style="--dur:0.92s;--delay:0.52s"></span><span style="--dur:1.25s;--delay:0.10s"></span>
-                    <span style="--dur:0.88s;--delay:0.42s"></span><span style="--dur:1.08s;--delay:0.24s"></span>
-                    <span style="--dur:0.82s;--delay:0.06s"></span><span style="--dur:1.18s;--delay:0.36s"></span>
-                    <span style="--dur:0.96s;--delay:0.19s"></span><span style="--dur:1.28s;--delay:0.48s"></span>
-                    <span style="--dur:0.86s;--delay:0.14s"></span><span style="--dur:1.12s;--delay:0.29s"></span>
-                    <span style="--dur:0.94s;--delay:0.41s"></span><span style="--dur:1.22s;--delay:0.09s"></span>
-                    <span style="--dur:0.84s;--delay:0.33s"></span><span style="--dur:1.04s;--delay:0.21s"></span>
-                  </div>
-                  <button type="button" class="sl-test-btn aab-test-link" id="slMicTestBtn">試麥</button>
-                  <span class="sl-db-pill visually-hidden" id="slDbReadout" data-i18n="slStateIdle">待机</span>
-                  <span class="sl-ready-pill visually-hidden" id="slReadyBadge"><span class="sl-ready-text">VOICE READY</span></span>
-                </div>
-              </div>
-            </div>
-
-            <div class="sl-controls aab-lobby-pills">
-              <div class="sl-dropdown aab-lobby-pill-drop" id="slMicDrop" data-open="false">
-                <button type="button" class="sl-drop-trigger aab-lobby-pill-btn" id="slMicTrigger" aria-expanded="false">
-                  <svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg>
-                  <span class="aab-lobby-pill-lbl" data-i18n="micBtn">麥克風</span>
-                  <span class="sl-drop-text visually-hidden" id="slMicText" data-i18n="slDefaultMic">系统默认麦克风</span>
-                  <svg class="icon sl-drop-chev aab-chev-up" aria-hidden="true"><use href="#i-chevron"/></svg>
-                </button>
-                <div class="sl-drop-menu" id="slMicMenu" role="listbox" hidden></div>
-              </div>
-              <div class="sl-dropdown aab-lobby-pill-drop" id="slSpkDrop" data-open="false">
-                <button type="button" class="sl-drop-trigger aab-lobby-pill-btn" id="slSpkTrigger" aria-expanded="false">
-                  <svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg>
-                  <span class="aab-lobby-pill-lbl" data-i18n="deafenBtn">拒聽</span>
-                  <span class="sl-drop-text visually-hidden" id="slSpkText" data-i18n="slDefaultSpk">系统默认输出</span>
-                  <svg class="icon sl-drop-chev aab-chev-up" aria-hidden="true"><use href="#i-chevron"/></svg>
-                </button>
-                <div class="sl-drop-menu" id="slSpkMenu" role="listbox" hidden></div>
-              </div>
-            </div>
-
-            <div class="aab-avatar-pop" id="lobbyAvatarPopover" hidden>
-              <div class="avatar-picker" id="avatarPicker">
-                <div class="avatar-picker-head">
-                  <span class="avatar-picker-label" data-i18n="avatarLabel">選擇頭像</span>
-                  <button type="button" class="button quiet icon-button aab-avatar-pop-close" id="lobbyAvatarCloseBtn" aria-label="關閉">
-                    <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
-                  </button>
-                  <input id="avatarFileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
-                </div>
-                <div class="avatar-options" id="avatarOptions" role="radiogroup" data-i18n-aria="avatarLabel" aria-label="选择头像"></div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="dc-lobby-form-col">
-          <div class="entry-tabs" id="entryTabs" role="tablist">
-            <button class="entry-tab" id="modeJoinBtn" type="button" role="tab" aria-selected="true" data-i18n="tabJoin">加入房间</button>
-            <button class="entry-tab" id="modeCreateBtn" type="button" role="tab" aria-selected="false" data-i18n="tabCreate">创建房间</button>
-          </div>
-
-          <form class="join-form dc-lobby-form aab-join-form" id="joinForm">
-            <div class="sl-input-row aab-input-stack">
-              <div class="dc-lobby-field">
-                <label class="dc-field-label" for="nickname">你的暱稱</label>
-                <div class="aab-input-wrap">
-                  <svg class="icon aab-input-ic" aria-hidden="true"><use href="#i-users"/></svg>
-                  <input id="nickname" class="nickname-input" type="text" maxlength="24" autocomplete="nickname" required data-i18n-placeholder="nicknamePlaceholder" placeholder="输入你的昵称">
-                </div>
-              </div>
-
-              <div class="entry-extra dc-lobby-field" id="codeFieldWrap">
-                <label class="dc-field-label" for="otpBox0">房間邀請碼</label>
-                <input id="roomCode" class="visually-hidden" type="text" inputmode="numeric" maxlength="7" autocomplete="one-time-code" tabindex="-1">
-                <div class="aab-otp-grid" id="otpGrid" role="group" aria-label="6 位房間邀請碼">
-                  <input class="aab-otp-box" id="otpBox0" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="邀請碼第 1 位">
-                  <input class="aab-otp-box" id="otpBox1" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="邀請碼第 2 位">
-                  <input class="aab-otp-box" id="otpBox2" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="邀請碼第 3 位">
-                  <span class="aab-otp-gap" aria-hidden="true"></span>
-                  <input class="aab-otp-box" id="otpBox3" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="邀請碼第 4 位">
-                  <input class="aab-otp-box" id="otpBox4" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="邀請碼第 5 位">
-                  <input class="aab-otp-box" id="otpBox5" type="text" inputmode="numeric" maxlength="1" autocomplete="off" aria-label="邀請碼第 6 位">
-                </div>
-              </div>
-
-              <div class="entry-extra dc-lobby-field" id="pinFieldWrap" hidden>
-                <label class="dc-field-label" for="hostPin" data-i18n="hostPinLabel">建房密码</label>
-                <input id="hostPin" class="nickname-input code-input" type="password" inputmode="numeric" maxlength="32" autocomplete="off" data-i18n-placeholder="hostPinPlaceholder" placeholder="输入建房密码">
-              </div>
-            </div>
-
-            <div class="entry-extra dc-lobby-field" id="engineFieldWrap" hidden>
-              <span class="dc-field-label" data-i18n="engineLabel">通话与直播线路（房主随时可切换）</span>
-              <div class="engine-picker" id="createEnginePicker" role="radiogroup" data-i18n-aria="engineLabel" aria-label="通话与直播线路">
-                <button class="engine-opt" type="button" role="radio" data-engine="cf" aria-checked="true">
-                  <span class="engine-opt-title" data-i18n="engineCfTitle">Cloudflare SFU</span>
-                  <span class="engine-opt-desc" data-i18n="engineCfDesc">全球稳定中转</span>
-                </button>
-                <button class="engine-opt" type="button" role="radio" data-engine="p2p" aria-checked="false">
-                  <span class="engine-opt-title" data-i18n="engineP2pTitle">WebRTC P2P 直连</span>
-                  <span class="engine-opt-desc" data-i18n="engineP2pDesc">好友点对点直连</span>
-                </button>
-                <button class="engine-opt" type="button" role="radio" data-engine="agora" aria-checked="false">
-                  <span class="engine-opt-title" data-i18n="engineAgoraTitle">声网高稳专线</span>
-                  <span class="engine-opt-desc" data-i18n="engineAgoraDesc">跨网抗丢包加速</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="entry-extra dc-lobby-field" id="cloudKeysWrap" hidden>
-              <p class="field-hint" data-i18n="cloudKeysHint">首次在云端建房请填入声网凭据（自动保存，以后无需重填）。</p>
-              <input id="cloudAppId" class="nickname-input code-input" type="text" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Agora App ID (32 hex)">
-              <input id="cloudAppCert" class="nickname-input code-input" type="password" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Agora App Certificate (32 hex)">
-            </div>
-
-            <div class="lobby-cta-foot">
-              <button class="button primary join-submit dc-lobby-submit" id="join" type="submit" disabled data-i18n="joinBtn">加入房间</button>
-              <p class="dc-lobby-sub" id="stageHelp" data-i18n="stageWatchHelp">输入昵称与 6 位邀请码加入</p>
-            </div>
-          </form>
-
-          <p id="lobbyNote" class="notice" role="status"></p>
-          <button class="button primary handoff-banner" id="handoffBanner" type="button" hidden></button>
-          <p class="pwa-hint" id="iosPwaHint" hidden data-i18n="iosPwaHint">iPhone 用 Safari 点底部分享 →「添加到主屏幕」，即可作为全屏 App 使用。</p>
-        </div>
-      </div>
-
-      <div class="sl-lobby-footer">
-        <span class="sl-footer-brand" aria-hidden="true">StarTalk Studio · Pastel Lab ✦</span>
-      </div>
-    </section>
-
-    <!-- In-Room Discord Workspace (Shown after joining) -->
+    <section id="entryA" aria-labelledby="stageTitle">
+ <div class="abPanels">
+  <div class="abIdentity abPanel" id="lobbyCardPreview">
+   <div class="abShow">
+    <button id="portrait" aria-label="更換頭像" title="更換頭像"><div id="lobbyAvatarPreview"></div><span><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg></span></button>
+    <div id="lobbyIdentityCopy"><h1 id="lobbyNamePreview"></h1><p id="lobbyAvatarStatus" role="status"></p></div>
+    <div class="labWave"><button type="button" id="meter" aria-label="試麥"><span id="slVizBars"><span style="--h:4px;--mix:0%"></span><span style="--h:5px;--mix:3.8%"></span><span style="--h:6px;--mix:7.6%"></span><span style="--h:12px;--mix:11.399999999999999%"></span><span style="--h:9px;--mix:15.2%"></span><span style="--h:8px;--mix:19%"></span><span style="--h:7px;--mix:22.799999999999997%"></span><span style="--h:7px;--mix:26.599999999999998%"></span><span style="--h:10px;--mix:30.4%"></span><span style="--h:24px;--mix:34.199999999999996%"></span><span style="--h:16px;--mix:38%"></span><span style="--h:12px;--mix:41.8%"></span><span style="--h:13px;--mix:45.599999999999994%"></span><span style="--h:5px;--mix:49.4%"></span><span style="--h:10px;--mix:53.199999999999996%"></span><span style="--h:24px;--mix:57%"></span><span style="--h:17px;--mix:60.8%"></span><span style="--h:12px;--mix:64.6%"></span><span style="--h:15px;--mix:68.39999999999999%"></span><span style="--h:5px;--mix:72.2%"></span><span style="--h:6px;--mix:76%"></span><span style="--h:15px;--mix:79.8%"></span><span style="--h:11px;--mix:83.6%"></span><span style="--h:7px;--mix:87.39999999999999%"></span><span style="--h:8px;--mix:91.19999999999999%"></span><span style="--h:5px;--mix:95%"></span><span style="--h:4px;--mix:98.8%"></span></span></button><span id="slDbReadout" hidden></span><span id="slReadyBadge" hidden></span><button id="slMicTestBtn">試麥</button></div>
+   </div>
+   <input id="avatarFileInput" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+   <div id="checkAudio"><div class="abPair sl-dropdown" id="slMicDrop" data-open="false"><button id="preMic" type="button"><svg class="icon" aria-hidden="true"><use href="#i-mic-off"/></svg><span data-i18n="micBtn"></span></button><button id="slMicTrigger" class="arrA sl-drop-trigger" type="button" aria-label="輸入裝置" aria-expanded="false"><span id="slMicText" hidden></span><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></button><div class="sl-drop-menu" id="slMicMenu" hidden></div></div><div class="abPair sl-dropdown" id="slSpkDrop" data-open="false"><button id="preSpk" type="button"><svg class="icon" aria-hidden="true"><use href="#i-headphones"/></svg><span data-i18n="deafenBtn"></span></button><button id="slSpkTrigger" class="arrA sl-drop-trigger" type="button" aria-label="輸出裝置" aria-expanded="false"><span id="slSpkText" hidden></span><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></button><div class="sl-drop-menu" id="slSpkMenu" hidden></div></div></div>
+  </div>
+  <div id="avatarPicker" hidden><div id="avatarOptions" class="avatar-options"></div></div><form class="abPanel" id="joinForm">
+   <button id="handoffBanner" type="button" hidden></button><div class="abTabs" id="entryTabs"><button type="button" aria-selected="true" data-i18n="tabJoin" id="modeJoinBtn">加入房間</button><button type="button" aria-selected="false" data-i18n="tabCreate" id="modeCreateBtn">建立房間</button></div>
+   <label class="abField"><span id="nickLabel">你的暱稱</span><span class="abInput"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><input aria-labelledby="nickLabel" id="nickname" autocomplete="off" data-i18n-placeholder="nicknamePlaceholder" placeholder="輸入房間暱稱" required maxlength="24"></span></label>
+   <div class="swapZone"><div id="codeFieldWrap">
+    <label class="abCodeLabel" for="roomCode">房間邀請碼</label>
+    <div class="abCode"><div id="cells"></div><input id="roomCode" inputmode="numeric" autocomplete="off"  maxlength="7" aria-label="六位房間邀請碼"></div>
+   </div>
+   <div id="hostA"><div id="pinFieldWrap" hidden>
+     <label class="abField"><span>建房密碼</span><span class="abInput"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><input id="hostPin" placeholder="輸入建房密碼" type="password" inputmode="numeric" maxlength="32" autocomplete="off" data-i18n-placeholder="hostPinPlaceholder" aria-label="建房密碼"></span></label>
+     </div><div class="abField" id="engineFieldWrap" hidden>
+       <div class="lineLabel"><span>通話與直播線路</span><small id="routeInfo">好友點對點直連</small></div>
+       <div id="createEnginePicker" role="group" aria-label="通話與直播線路">
+        <button type="button" class="engine-opt" role="radio" data-engine="cf" aria-checked="false" title="Cloudflare SFU"><span>SFU</span></button>
+        <button type="button" class="engine-opt" role="radio" data-engine="p2p" aria-checked="false" title="WebRTC P2P 直連"><span>P2P 直連</span></button>
+        <button type="button" class="engine-opt" role="radio" data-engine="agora" aria-checked="false" title="聲網專線"><span>聲網</span></button>
+       </div>
+     </div>
+   </div>
+   </div><span hidden id="stageHelp"></span><h1 id="stageTitle" hidden></h1><p class="formNote" role="alert" hidden id="lobbyNote"></p><button id="join" type="submit">加入房間</button>
+  </form><p id="iosPwaHint" class="pwa-hint" hidden data-i18n="iosPwaHint"></p>
+  <section id="cloudKeysWrap" class="abPanel" hidden>
+   <button id="cloudBack" type="button"><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>返回建立房間</button>
+   <div><h2>首次設定聲網</h2><p>伺服器尚未設定聲網，請填入 App ID 和憑證。</p></div>
+   <label class="abField"><span>App ID</span><span class="abInput"><input id="cloudAppId" maxlength="32" autocomplete="off" spellcheck="false"></span></label>
+   <label class="abField"><span>App Certificate</span><span class="abInput"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><input type="password" id="cloudAppCert" maxlength="32" autocomplete="off" spellcheck="false"></span></label>
+   <p class="formNote" role="alert" hidden id="keyNote"></p><button id="cloudSave" type="button">設定並進房<svg class="icon" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+  </section>
+ </div>
+</section>
+<!-- In-Room Discord Workspace (Shown after joining) -->
     <div class="dc-main-grid" id="roomMain" hidden>
       <!-- Center Stage: Voice Member Cards (when no stream) -> Pure-Black 16:9 Stream (when live) -->
       <section class="watch dc-stage-col" data-i18n-aria="watchAria" aria-label="直播播放器">
@@ -1558,6 +1433,6 @@
       window.addEventListener('pagehide', stopSoundLabMic);
     })();
   </script>
-  <script type="module" src="/room.js?v=105"></script>
+  <script type="module" src="/room.js?v=109"></script>
 </body>
 </html>
