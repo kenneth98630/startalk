@@ -3,9 +3,9 @@ import { randomBytes, randomInt } from 'node:crypto';
 import tokens from 'agora-token';
 
 const LIFETIME = 3600;
-const SESSION_TTL = 3 * 60 * 1000;
-const ROOM_TTL = 3 * 60 * 1000;
-const WS_HEARTBEAT_TTL = 65 * 1000; // 65s WS heartbeat timeout (tolerant of mobile/background timer throttling)
+const SESSION_TTL = 15 * 60 * 1000;
+const ROOM_TTL = 15 * 60 * 1000;
+const WS_HEARTBEAT_TTL = 95 * 1000; // 95s WS heartbeat timeout (tolerant of mobile/background timer throttling)
 const CLIENT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 const MAX_ROOM_FILE_BYTES = 50 * 1024 * 1024; // 50 MB total storage quota per room
@@ -83,28 +83,40 @@ function sanitizeReply(raw) {
   return { id, nickname, text, ...(fileName ? { fileName } : {}) };
 }
 
-function corsHeaders() {
-  return {
-    'Access-Control-Allow-Origin': '*',
+function corsHeaders(request = null) {
+  const headers = {
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Name',
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',
   };
+  const origin = request?.headers?.get?.('origin') || '';
+  if (origin) {
+    try {
+      const reqOrigin = new URL(request.url).origin;
+      const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+      if (origin === reqOrigin || isLocal) {
+        headers['Access-Control-Allow-Origin'] = origin;
+        headers['Vary'] = 'Origin';
+      }
+    } catch {}
+  }
+  return headers;
 }
 
-function jsonResponse(data, status = 200) {
+function jsonResponse(data, status = 200, request = null) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      ...corsHeaders(),
+      ...corsHeaders(request),
     },
   });
 }
 
 const INLINE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const INLINE_MEDIA_TYPES = new Set(['video/mp4', 'video/webm', 'audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/mp4', 'audio/webm']);
 
 export class RoomHub extends DurableObject {
   constructor(ctx, env) {
@@ -310,12 +322,38 @@ export class RoomHub extends DurableObject {
   }
 
   cleanup(now) {
-    const expiredSessions = this.sql.exec(
+    // Refresh `seen` for any session that currently holds a healthy live WebSocket so active users never expire.
+    const liveTokens = new Set();
+    const activeRoomsPre = this.sql.exec('SELECT code FROM rooms').toArray();
+    for (const rm of activeRoomsPre) {
+      for (const sock of this.ctx.getWebSockets(rm.code)) {
+        if (sock.readyState !== 1) continue;
+        const sm = sock.deserializeAttachment();
+        const lastHb = Number(sm?.hb || 0);
+        if (sm?.token && (lastHb === 0 || now - lastHb <= WS_HEARTBEAT_TTL)) {
+          liveTokens.add(sm.token);
+        }
+      }
+    }
+    const staleCandidates = this.sql.exec(
       'SELECT id, room_code, member, cf_session_id FROM sessions WHERE seen < ?',
       now - SESSION_TTL
     ).toArray();
+    const expiredSessions = [];
+    for (const s of staleCandidates) {
+      if (liveTokens.has(s.id)) {
+        try {
+          this.sql.exec('UPDATE sessions SET seen = ? WHERE id = ?', now, s.id);
+          this.sql.exec('UPDATE rooms SET seen = ? WHERE code = ?', now, s.room_code);
+        } catch {}
+      } else {
+        expiredSessions.push(s);
+      }
+    }
     if (expiredSessions.length) {
-      this.sql.exec('DELETE FROM sessions WHERE seen < ?', now - SESSION_TTL);
+      for (const s of expiredSessions) {
+        this.sql.exec('DELETE FROM sessions WHERE id = ?', s.id);
+      }
       const affectedRooms = new Map();
       for (const s of expiredSessions) {
         if (s.cf_session_id) this.closeCfSfuSessionAsync(s.cf_session_id);
@@ -681,6 +719,27 @@ export class RoomHub extends DurableObject {
       session.room_code,
       MAX_MESSAGES_PER_ROOM - 1
     );
+    // Clean up orphaned files/chunks whose messages were trimmed above (skip files <60s old to avoid racing uploads).
+    try {
+      const orphanCutoff = now - 60000;
+      this.sql.exec(
+        `DELETE FROM file_chunks WHERE file_id IN (
+          SELECT f.id FROM files f
+          LEFT JOIN messages m ON m.file_id = f.id AND m.room_code = f.room_code
+          WHERE f.room_code = ? AND f.created_at < ? AND m.id IS NULL
+        )`,
+        session.room_code,
+        orphanCutoff
+      );
+      this.sql.exec(
+        `DELETE FROM files WHERE room_code = ? AND created_at < ? AND id NOT IN (
+          SELECT file_id FROM messages WHERE room_code = ? AND file_id IS NOT NULL
+        )`,
+        session.room_code,
+        orphanCutoff,
+        session.room_code
+      );
+    } catch {}
     const msg = {
       id,
       uid,
@@ -723,7 +782,7 @@ export class RoomHub extends DurableObject {
     }
   }
 
-  broadcastRtcPeers(roomCode, excludeWs = null) {
+  collectRtcPeers(roomCode, excludeWs = null) {
     const peers = [];
     const seen = new Set();
     const now = Date.now();
@@ -742,10 +801,50 @@ export class RoomHub extends DurableObject {
         });
       }
     }
+    return { peers, sockets };
+  }
+
+  broadcastRtcPeers(roomCode, excludeWs = null) {
+    const { peers, sockets } = this.collectRtcPeers(roomCode, excludeWs);
     const payload = JSON.stringify({ type: 'rtc-peers', peers });
     for (const sock of sockets) {
       if (sock === excludeWs || sock.readyState !== 1) continue;
       try { sock.send(payload); } catch {}
+    }
+  }
+
+  // Rehydrate ephemeral roomMode, ambientScene, and spatialPos from Hibernatable WS attachments after DO eviction (zero SQLite).
+  hydrateEphemeralRoomState(roomCode) {
+    const sockets = this.ctx.getWebSockets(roomCode);
+    let mode = this.roomMode.get(roomCode) || '';
+    let amb = this.roomAmbient.get(roomCode) || '';
+    let coords = this.roomSpatialCoords.get(roomCode);
+    for (const sock of sockets) {
+      if (sock.readyState !== 1) continue;
+      const sm = sock.deserializeAttachment();
+      if (!sm) continue;
+      if (!mode && sm.roomMode === 'spatial') {
+        mode = 'spatial';
+        this.roomMode.set(roomCode, 'spatial');
+      }
+      if (!amb && sm.ambientScene && sm.ambientScene !== 'off') {
+        amb = sm.ambientScene;
+        this.roomAmbient.set(roomCode, amb);
+      }
+      if (sm.uid && sm.spatialPos && typeof sm.spatialPos === 'object') {
+        if (!coords) { coords = new Map(); this.roomSpatialCoords.set(roomCode, coords); }
+        if (!coords.has(sm.uid)) coords.set(sm.uid, sm.spatialPos);
+      }
+    }
+    return { mode: mode || 'grid', amb: amb || '', coords };
+  }
+
+  mirrorRoomAttachmentField(roomCode, patch) {
+    for (const sock of this.ctx.getWebSockets(roomCode)) {
+      if (sock.readyState !== 1) continue;
+      const sm = sock.deserializeAttachment();
+      if (!sm) continue;
+      try { sock.serializeAttachment({ ...sm, ...patch }); } catch {}
     }
   }
 
@@ -1076,6 +1175,7 @@ export class RoomHub extends DurableObject {
       const scene = ['off', 'rain', 'fire', 'cafe'].includes(data.scene) ? data.scene : 'off';
       if (scene === 'off') this.roomAmbient.delete(session.room_code);
       else this.roomAmbient.set(session.room_code, scene);
+      this.mirrorRoomAttachmentField(session.room_code, { ambientScene: scene === 'off' ? '' : scene });
       const out = JSON.stringify({ type: 'vibe-ambient', scene });
       for (const sock of this.ctx.getWebSockets(session.room_code)) {
         if (sock === ws || sock.readyState !== 1) continue;
@@ -1107,8 +1207,10 @@ export class RoomHub extends DurableObject {
       if (mode === 'grid') {
         this.roomMode.delete(session.room_code);
         this.roomSpatialCoords.delete(session.room_code);
+        this.mirrorRoomAttachmentField(session.room_code, { roomMode: 'grid', spatialPos: null });
       } else {
         this.roomMode.set(session.room_code, 'spatial');
+        this.mirrorRoomAttachmentField(session.room_code, { roomMode: 'spatial' });
       }
       const out = JSON.stringify({
         type: 'room_mode',
@@ -1132,7 +1234,9 @@ export class RoomHub extends DurableObject {
       const uid = session.member * 2;
       let coords = this.roomSpatialCoords.get(session.room_code);
       if (!coords) { coords = new Map(); this.roomSpatialCoords.set(session.room_code, coords); }
-      coords.set(uid, { x, y, shout });
+      const posObj = { x, y, shout };
+      coords.set(uid, posObj);
+      try { ws.serializeAttachment({ ...meta, spatialPos: posObj, roomMode: 'spatial' }); } catch {}
       const out = JSON.stringify({ type: 'spatial-pos', fromUid: uid, x, y, shout });
       for (const sock of this.ctx.getWebSockets(session.room_code)) {
         if (sock === ws || sock.readyState !== 1) continue;
@@ -1228,7 +1332,7 @@ export class RoomHub extends DurableObject {
 
   async fetch(request) {
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: corsHeaders() });
+      return new Response(null, { status: 204, headers: corsHeaders(request) });
     }
 
     const url = new URL(request.url);
@@ -1249,9 +1353,14 @@ export class RoomHub extends DurableObject {
       const session = this.getValidSession(token, now);
       if (!session) return new Response('Unauthorized', { status: 401 });
       // Close any superseded zombie sockets for this exact session token so broadcasts never prefer stale attachments.
+      const selfUid = session.member * 2;
+      let supersededRcReset = false;
+      const rcPeersToNotify = new Set();
       for (const oldSock of this.ctx.getWebSockets(session.room_code)) {
         const sm = oldSock.deserializeAttachment();
         if (sm?.token === token) {
+          if (sm.rcGrantedTo) { rcPeersToNotify.add(sm.rcGrantedTo); supersededRcReset = true; }
+          if (sm.rcPendingFrom) { rcPeersToNotify.add(sm.rcPendingFrom); supersededRcReset = true; }
           try {
             oldSock.serializeAttachment({
               ...sm,
@@ -1267,30 +1376,50 @@ export class RoomHub extends DurableObject {
             });
           } catch {}
           try { oldSock.close(4000, 'superseded'); } catch {}
+        } else if (sm && (sm.rcGrantedTo === selfUid || sm.rcPendingFrom === selfUid)) {
+          rcPeersToNotify.add(sm.uid);
+          supersededRcReset = true;
         }
       }
+      if (supersededRcReset) {
+        this.clearRcReferencesToPeer(session.room_code, selfUid);
+        const revokeMsg = JSON.stringify({ type: 'rc-revoke', fromUid: selfUid, fromName: session.nickname || '', reason: 'ended' });
+        for (const sock of this.ctx.getWebSockets(session.room_code)) {
+          if (sock.readyState !== 1) continue;
+          const sm = sock.deserializeAttachment();
+          if (sm?.uid && rcPeersToNotify.has(sm.uid)) {
+            try { sock.send(revokeMsg); } catch {}
+          }
+        }
+      }
+      const ephemeral = this.hydrateEphemeralRoomState(session.room_code);
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server, [session.room_code]);
       server.serializeAttachment({
         token,
         roomCode: session.room_code,
-        uid: session.member * 2,
+        uid: selfUid,
         watching: 0,
         drawDisabled: Boolean(session.draw_disabled),
+        roomMode: ephemeral.mode,
+        ambientScene: ephemeral.amb,
+        spatialPos: ephemeral.coords?.get(selfUid) || null,
         hb: now,
       });
       try {
         server.send(JSON.stringify({ type: 'history', messages: this.recentMessages(session.room_code) }));
-        const activeRoomMode = this.roomMode.get(session.room_code) || 'grid';
-        const coordsMap = this.roomSpatialCoords.get(session.room_code);
-        if (activeRoomMode === 'spatial') {
-          const coords = coordsMap ? [...coordsMap.entries()].map(([uid, p]) => ({ uid, ...p })) : [];
+        // Always push current rtc-peers snapshot on connect so reconnecting clients never get stuck in a 1-person ghost room.
+        const { peers } = this.collectRtcPeers(session.room_code, server);
+        if (peers.length) {
+          server.send(JSON.stringify({ type: 'rtc-peers', peers }));
+        }
+        if (ephemeral.mode === 'spatial') {
+          const coords = ephemeral.coords ? [...ephemeral.coords.entries()].map(([uid, p]) => ({ uid, ...p })) : [];
           server.send(JSON.stringify({ type: 'room_mode', mode: 'spatial', coords, snapshot: true }));
         }
-        const activeAmb = this.roomAmbient.get(session.room_code);
-        if (activeAmb) {
-          server.send(JSON.stringify({ type: 'vibe-ambient', scene: activeAmb }));
+        if (ephemeral.amb) {
+          server.send(JSON.stringify({ type: 'vibe-ambient', scene: ephemeral.amb }));
         }
       } catch {}
       this.broadcastWatchers(session.room_code);
@@ -1298,32 +1427,81 @@ export class RoomHub extends DurableObject {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    // File download endpoint (streamed chunk-by-chunk to prevent DO 128MB OOM)
+    // File download endpoint (streamed chunk-by-chunk with HTTP Range 206 support for iOS/Safari <video>/<audio> clips)
     if (request.method === 'GET' && p.startsWith('/api/file/')) {
       const fileId = p.slice('/api/file/'.length);
       const token = url.searchParams.get('token') || request.headers.get('authorization')?.replace(/^Bearer /, '') || '';
       const session = this.getValidSession(token, now);
-      if (!session) return new Response('Unauthorized', { status: 401, headers: corsHeaders() });
+      if (!session) return new Response('Unauthorized', { status: 401, headers: corsHeaders(request) });
       const meta = this.sql.exec('SELECT * FROM files WHERE id = ? AND room_code = ?', fileId, session.room_code).toArray()[0];
-      if (!meta) return new Response('Not Found', { status: 404, headers: corsHeaders() });
-      const stat = this.sql.exec(
-        'SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(data)), 0) AS total FROM file_chunks WHERE file_id = ?',
+      if (!meta) return new Response('Not Found', { status: 404, headers: corsHeaders(request) });
+      const chunkRows = this.sql.exec(
+        'SELECT idx, LENGTH(data) AS len FROM file_chunks WHERE file_id = ? ORDER BY idx ASC',
         fileId
-      ).toArray()[0];
-      const chunkCount = Number(stat?.cnt || 0);
-      const total = Number(stat?.total || 0);
-      let nextIdx = 0;
+      ).toArray();
+      const total = chunkRows.reduce((acc, r) => acc + Number(r.len || 0), 0);
+      const forceDownload = url.searchParams.get('download') === '1';
+      const isInlineImage = INLINE_IMAGE_TYPES.has(meta.mime) && !forceDownload;
+      const isInlineMedia = INLINE_MEDIA_TYPES.has(meta.mime) && !forceDownload;
+      const encodedName = encodeURIComponent(meta.name);
+      const rangeHeader = request.headers.get('range') || '';
+      let rangeStart = 0;
+      let rangeEnd = Math.max(0, total - 1);
+      let isPartial = false;
+      if (rangeHeader && total > 0) {
+        const m = rangeHeader.match(/^bytes=(\d*)-(\d*)$/i);
+        if (m) {
+          const s = m[1] === '' ? null : Number(m[1]);
+          const e = m[2] === '' ? null : Number(m[2]);
+          if (s === null && e !== null && e > 0) {
+            rangeStart = Math.max(0, total - e);
+            rangeEnd = total - 1;
+            isPartial = true;
+          } else if (s !== null) {
+            rangeStart = s;
+            rangeEnd = e !== null ? Math.min(total - 1, e) : (total - 1);
+            if (rangeStart >= total || rangeStart > rangeEnd) {
+              return new Response(null, {
+                status: 416,
+                headers: {
+                  ...corsHeaders(request),
+                  'Content-Range': `bytes */${total}`,
+                },
+              });
+            }
+            isPartial = true;
+          }
+        }
+      }
+      const sendLen = total > 0 ? (rangeEnd - rangeStart + 1) : 0;
+      // Compute starting chunk offset for O(1) seek across 900KB chunks.
+      const plan = [];
+      let cursor = 0;
+      for (const cr of chunkRows) {
+        const clen = Number(cr.len || 0);
+        const cStart = cursor;
+        const cEnd = cursor + clen - 1;
+        cursor += clen;
+        if (clen <= 0 || cEnd < rangeStart || cStart > rangeEnd) continue;
+        plan.push({
+          idx: Number(cr.idx),
+          sliceStart: Math.max(0, rangeStart - cStart),
+          sliceEnd: Math.min(clen, rangeEnd - cStart + 1),
+        });
+      }
+      let planPos = 0;
       const sql = this.sql;
       const bodyStream = new ReadableStream({
         pull(controller) {
-          if (nextIdx >= chunkCount) {
+          if (planPos >= plan.length) {
             controller.close();
             return;
           }
+          const step = plan[planPos++];
           const row = sql.exec(
             'SELECT data FROM file_chunks WHERE file_id = ? AND idx = ? LIMIT 1',
             fileId,
-            nextIdx++
+            step.idx
           ).toArray()[0];
           if (!row?.data) {
             controller.close();
@@ -1332,22 +1510,27 @@ export class RoomHub extends DurableObject {
           const bytes = row.data instanceof ArrayBuffer
             ? new Uint8Array(row.data)
             : new Uint8Array(row.data.buffer || row.data, row.data.byteOffset || 0, row.data.byteLength);
-          controller.enqueue(bytes);
+          const slice = (step.sliceStart > 0 || step.sliceEnd < bytes.byteLength)
+            ? bytes.subarray(step.sliceStart, step.sliceEnd)
+            : bytes;
+          controller.enqueue(slice);
         },
       });
-      const isInlineImage = INLINE_IMAGE_TYPES.has(meta.mime) && url.searchParams.get('download') !== '1';
-      const encodedName = encodeURIComponent(meta.name);
-      // Spread corsHeaders() FIRST so Cache-Control: private, max-age=3600 is not overwritten by no-store.
+      const contentType = (isInlineImage || isInlineMedia) ? meta.mime : 'application/octet-stream';
       const headers = new Headers({
-        ...corsHeaders(),
-        'Content-Type': isInlineImage ? meta.mime : 'application/octet-stream',
-        'Content-Length': String(total),
-        'Content-Disposition': `${isInlineImage ? 'inline' : 'attachment'}; filename*=UTF-8''${encodedName}`,
+        ...corsHeaders(request),
+        'Content-Type': contentType,
+        'Content-Length': String(sendLen),
+        'Accept-Ranges': 'bytes',
+        'Content-Disposition': `${(isInlineImage || isInlineMedia) ? 'inline' : 'attachment'}; filename*=UTF-8''${encodedName}`,
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'private, max-age=3600',
       });
-      if (!isInlineImage) headers.set('Content-Security-Policy', 'sandbox');
-      return new Response(bodyStream, { status: 200, headers });
+      if (isPartial) headers.set('Content-Range', `bytes ${rangeStart}-${rangeEnd}/${total}`);
+      if (!isInlineImage) {
+        headers.set('Content-Security-Policy', isInlineMedia ? "default-src 'none'; media-src 'self'" : 'sandbox');
+      }
+      return new Response(bodyStream, { status: isPartial ? 206 : 200, headers });
     }
 
     // Binary file upload endpoint (streamed in ~900KB chunks with atomic per-room quota, rate limit & orphan cleanup)
@@ -1362,18 +1545,35 @@ export class RoomHub extends DurableObject {
       if (declaredLen > MAX_FILE_BYTES) {
         return jsonResponse({ error: '文件不能超过 10 MB', code: 'FILE_TOO_LARGE' }, 413);
       }
+      // FIFO-evict oldest room files when hitting 60-file count or 50MB quota so long rooms never lock out uploads.
+      const evictOldestRoomFiles = (needBytes = 0) => {
+        for (let guard = 0; guard < 12; guard++) {
+          const st = this.sql.exec(
+            'SELECT COALESCE(SUM(size), 0) AS used, COUNT(*) AS cnt FROM files WHERE room_code = ?',
+            session.room_code
+          ).toArray()[0];
+          const used = Number(st?.used || 0);
+          const cnt = Number(st?.cnt || 0);
+          const inflightNow = Number(this.inflightUploadBytes.get(session.room_code) || 0);
+          if (cnt < 60 && used + inflightNow + needBytes <= MAX_ROOM_FILE_BYTES) break;
+          const oldest = this.sql.exec(
+            'SELECT id FROM files WHERE room_code = ? ORDER BY created_at ASC LIMIT 1',
+            session.room_code
+          ).toArray()[0];
+          if (!oldest?.id) break;
+          this.sql.exec('DELETE FROM file_chunks WHERE file_id = ?', oldest.id);
+          this.sql.exec('DELETE FROM files WHERE id = ?', oldest.id);
+        }
+      };
+      evictOldestRoomFiles(declaredLen > 0 ? declaredLen : 0);
       const roomStat = this.sql.exec(
         'SELECT COALESCE(SUM(size), 0) AS used, COUNT(*) AS cnt FROM files WHERE room_code = ?',
         session.room_code
       ).toArray()[0];
       const roomUsed = Number(roomStat?.used || 0);
-      const roomCount = Number(roomStat?.cnt || 0);
-      if (roomCount >= 60) {
-        return jsonResponse({ error: '房间文件数量已达上限（60 个）', code: 'FILE_TOO_LARGE' }, 413);
-      }
       const inflightBefore = Number(this.inflightUploadBytes.get(session.room_code) || 0);
       if (roomUsed + inflightBefore >= MAX_ROOM_FILE_BYTES || (declaredLen > 0 && roomUsed + inflightBefore + declaredLen > MAX_ROOM_FILE_BYTES)) {
-        return jsonResponse({ error: '房间文件总容量已达上限（50 MB）', code: 'FILE_TOO_LARGE' }, 413);
+        return jsonResponse({ error: '房间文件总容量已达上限（50 MB）', code: 'FILE_TOO_LARGE' }, 413, request);
       }
       const rawName = request.headers.get('x-file-name') || 'file';
       let decodedName = rawName;
@@ -1980,12 +2180,12 @@ export class RoomHub extends DurableObject {
           return jsonResponse({ error: '无法对该成员执行此操作', code: 'BAD_JSON' }, 400);
         }
         const row = this.sql.exec(
-          'SELECT server_muted, server_deafened FROM sessions WHERE room_code = ? AND member = ? LIMIT 1',
+          'SELECT id, server_muted, server_deafened, cf_session_id FROM sessions WHERE room_code = ? AND member = ? LIMIT 1',
           session.room_code,
           targetMember
         ).toArray()[0];
         if (!row) {
-          return jsonResponse({ error: '该成员已离开房间', code: 'NOT_FOUND' }, 404);
+          return jsonResponse({ error: '该成员已离开房间', code: 'NOT_FOUND' }, 404, request);
         }
         const nextMuted = typeof data.serverMuted === 'boolean' ? (data.serverMuted ? 1 : 0) : Number(row.server_muted || 0);
         const nextDeafened = typeof data.serverDeafened === 'boolean' ? (data.serverDeafened ? 1 : 0) : Number(row.server_deafened || 0);
@@ -1997,6 +2197,12 @@ export class RoomHub extends DurableObject {
           targetMember
         );
         const targetUid = targetMember * 2;
+        let tracksChanged = false;
+        const needSfuReset = Boolean((nextMuted || nextDeafened) && row.cf_session_id);
+        if (needSfuReset) {
+          this.closeCfSfuSessionAsync(row.cf_session_id);
+          this.sql.exec("UPDATE sessions SET cf_session_id = '' WHERE id = ?", row.id);
+        }
         const modPayload = JSON.stringify({
           type: 'member-moderated',
           uid: targetUid,
@@ -2005,14 +2211,34 @@ export class RoomHub extends DurableObject {
         });
         for (const sock of this.ctx.getWebSockets(session.room_code)) {
           if (sock.readyState !== 1) continue;
+          const sm = sock.deserializeAttachment();
+          if (sm?.uid === targetUid && (nextMuted || needSfuReset)) {
+            const nextTracks = sm.tracks && typeof sm.tracks === 'object' ? { ...sm.tracks } : {};
+            if (nextMuted && nextTracks.mic) {
+              delete nextTracks.mic;
+              tracksChanged = true;
+            }
+            try {
+              sock.serializeAttachment({
+                ...sm,
+                ...(needSfuReset ? { cfSessionId: '' } : {}),
+                tracks: nextTracks,
+              });
+            } catch {}
+            if (needSfuReset) {
+              try { sock.send(JSON.stringify({ type: 'sfu-reset' })); } catch {}
+              tracksChanged = true;
+            }
+          }
           try { sock.send(modPayload); } catch {}
         }
+        if (tracksChanged) this.broadcastRtcPeers(session.room_code);
         return jsonResponse({
           ok: true,
           uid: targetUid,
           serverMuted: Boolean(nextMuted),
           serverDeafened: Boolean(nextDeafened),
-        });
+        }, 200, request);
       }
       if (p === '/api/members') {
         const rm = this.sql.exec('SELECT locked, host_member FROM rooms WHERE code = ?', session.room_code).toArray()[0];

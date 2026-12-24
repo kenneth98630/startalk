@@ -1,7 +1,7 @@
-import { t, translateServerError, applyTranslations, bindLanguageSelect } from '/i18n.js?v=110';
-import { initVibeModule } from '/vibe.js?v=109';
-import { initSpacesModule } from '/spaces.js?v=109';
-import { attachAiDenoiseChain } from '/ai-denoise.js?v=110';
+import { t, translateServerError, applyTranslations, bindLanguageSelect } from '/i18n.js?v=111';
+import { initVibeModule } from '/vibe.js?v=111';
+import { initSpacesModule } from '/spaces.js?v=111';
+import { attachAiDenoiseChain } from '/ai-denoise.js?v=111';
 import {
   createCloudflareSfuClient,
   createP2pClient,
@@ -10,7 +10,7 @@ import {
   wrapLocalAudioTrack,
   resumeAudioEngine,
   suspendOrCloseMeterCtx,
-} from '/webrtc-rtc.js?v=109';
+} from '/webrtc-rtc.js?v=111';
 
 let audioCtx = null;
 function getAudioContext() {
@@ -783,7 +783,7 @@ function updateRoomEngineUI(r) {
   if ($('roomEngineBadge')) {
     const compact = window.innerWidth <= 740;
     $('roomEngineBadge').textContent = compact
-      ? (eng === 'p2p' ? 'P2P' : eng === 'agora' ? '聲網' : 'SFU')
+      ? (eng === 'p2p' ? 'P2P' : eng === 'agora' ? t('engineAgoraShort') : 'SFU')
       : engineShortLabel(eng);
   }
   const isHost = isRoomHost(r);
@@ -1451,8 +1451,10 @@ async function refreshMembers(r) {
       roster(r);
       sources(r);
     }
-  } catch {
-    // Ignore transient member list fetch errors; will retry on next event or interval.
+  } catch (err) {
+    if (err?.serverCode === 'SESSION_EXPIRED' && room === r && r.joined) {
+      handleSessionExpired(r);
+    }
   } finally {
     r.fetchingMembers = false;
   }
@@ -1652,7 +1654,7 @@ function renderVoiceGrid(r, members) {
     if (pres && (pres.game || pres.afk)) {
       const pEl = document.createElement('span');
       pEl.className = 'dc-voice-presence';
-      pEl.textContent = pres.afk ? '🌙 掛機中' : `🎮 ${pres.game}`;
+      pEl.textContent = pres.afk ? t('presenceAfk') : `🎮 ${pres.game}`;
       card.appendChild(pEl);
     }
 
@@ -1885,11 +1887,35 @@ function applyStageTransform() {
     $('stageFitBtn').setAttribute('aria-pressed', String(isCover));
     $('stageFitBtn').title = t(isCover ? 'stageFitCover' : 'stageFitContain');
   }
+  const zoomTxt = `${Number.isInteger(stageZoom) ? stageZoom : stageZoom.toFixed(1)}×`;
   if ($('stageZoomLabel')) {
-    $('stageZoomLabel').textContent = `${Number.isInteger(stageZoom) ? stageZoom : stageZoom.toFixed(1)}x`;
+    $('stageZoomLabel').textContent = zoomTxt;
+  }
+  if ($('osdZoomBtn')) {
+    $('osdZoomBtn').textContent = zoomTxt;
+    $('osdZoomBtn').setAttribute('aria-pressed', String(stageZoom > 1));
   }
   if ($('stageZoomBtn')) $('stageZoomBtn').setAttribute('aria-pressed', String(stageZoom > 1));
   invalidateStageDrawBox();
+}
+
+function syncDanmakuButtons() {
+  const on = String(Boolean(prefs.danmaku));
+  if ($('stageDanmakuBtn')) $('stageDanmakuBtn').setAttribute('aria-pressed', on);
+  if ($('osdDanmakuBtn')) $('osdDanmakuBtn').setAttribute('aria-pressed', on);
+}
+
+function exitImmersiveMedia() {
+  try {
+    if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+      document.exitFullscreen().catch(() => {});
+    }
+  } catch {}
+  try {
+    if (document.pictureInPictureElement && typeof document.exitPictureInPicture === 'function') {
+      document.exitPictureInPicture().catch(() => {});
+    }
+  } catch {}
 }
 
 function zoomStageAt(nextZoom, clientX, clientY) {
@@ -1972,8 +1998,8 @@ function video(track) {
   if ($('stageDanmakuLayer')) $('stageDanmakuLayer').replaceChildren();
   if ($('stageDanmakuBtn')) {
     $('stageDanmakuBtn').disabled = !track;
-    $('stageDanmakuBtn').setAttribute('aria-pressed', String(Boolean(prefs.danmaku)));
   }
+  syncDanmakuButtons();
   applyStageTransform();
   renderRcUi(room);
 }
@@ -2000,6 +2026,7 @@ function syncMultiVideoGrid(r, list) {
   grid.dataset.count = String(ids.length);
   $('stage').toggleAttribute('data-playing', ids.length > 0);
   $('full').disabled = ids.length === 0;
+  spacesMod?.onStreamChanged?.(ids.length > 0);
 
   for (const [id, entry] of Array.from(multiPlaying.entries())) {
     if (!ids.includes(id)) {
@@ -2013,7 +2040,7 @@ function syncMultiVideoGrid(r, list) {
     const isMine = id === 'mine';
     const track = isMine
       ? r.screen?.video
-      : r.client.remoteUsers.find(u => String(u.uid) === id)?.videoTrack;
+      : (r.client?.remoteUsers || []).find(u => String(u.uid) === id)?.videoTrack;
     const labelText = isMine ? t('myScreen') : t('memberScreen', { name: displayName(r, id) });
     let entry = multiPlaying.get(id);
     if (!entry) {
@@ -2156,6 +2183,7 @@ function sources(r) {
   $('stageHelp').textContent = shown
     ? t('stageFirstConnect')
     : (canShare ? t('stageBothCanShare') : t('stageWaitRemote'));
+  if (!shown) exitImmersiveMedia();
   syncWorkspaceLayout();
   reportWatching(r);
   renderRcUi(r);
@@ -2253,7 +2281,15 @@ function bind(r, client, screen) {
   // Rebuild Cloudflare SFU session automatically if server evicted it during background throttle.
   client.on('sfu-session-reset', () => {
     if (stale() || !r.joined || r.engine !== 'cf' || r.switchingEngine) return;
-    applyEngineSwitch(r, 'cf', 0, true).catch(() => {});
+    applyEngineSwitch(r, 'cf', 0, true).catch(() => {
+      if (stale() || !r.joined || r.engine !== 'cf') return;
+      clearTimeout(r.sfuResetRetry);
+      r.sfuResetRetry = setTimeout(() => {
+        if (!stale() && r.joined && r.engine === 'cf' && !r.switchingEngine) {
+          applyEngineSwitch(r, 'cf', 0, true).catch(() => {});
+        }
+      }, 4000);
+    });
   });
 
   // Fast 80ms real-time speaking detector via getVolumeLevel() (eliminates Agora's 2s volume-indicator lag!)
@@ -2273,9 +2309,11 @@ function bind(r, client, screen) {
     } else {
       let localRaw = 0;
       const localMediaTrack = r.mic?.getMediaStreamTrack?.();
+      const rawMicTrack = r.mic?._rawTrack || localMediaTrack;
       const localTrackLive = Boolean(
         r.mic && !r.mic.muted &&
-        (!localMediaTrack || (localMediaTrack.readyState === 'live' && localMediaTrack.enabled && !localMediaTrack.muted))
+        (!localMediaTrack || (localMediaTrack.readyState === 'live' && localMediaTrack.enabled)) &&
+        (!rawMicTrack || (rawMicTrack.readyState === 'live' && rawMicTrack.enabled && !rawMicTrack.muted))
       );
       if (localTrackLive && typeof r.mic.getVolumeLevel === 'function') {
         try { localRaw = normalizeAudioLevel(r.engine, r.mic.getVolumeLevel()); } catch {}
@@ -2348,6 +2386,8 @@ function bind(r, client, screen) {
       } else {
         r.speaking.delete(uid);
         memberPresenceMap.delete(uid);
+        spatialMultipliers.delete(uid);
+        try { window.iosApp?.setSpatialPosition?.(uid, 0, 1); } catch {}
         if (r.knownMembers.delete(uid) && room === r && r.joined) sfx.leaveRoom();
       }
     }
@@ -2392,7 +2432,22 @@ function bind(r, client, screen) {
     if (now === 'DISCONNECTED') {
       r.speaking.clear();
       roster(r);
+      // Prevent silent solo-room split-brain on Agora: automatically schedule reconnect with backoff.
+      if (r.engine === 'agora' && r.joined && !r.switchingEngine) {
+        r.agoraDisconnectCount = (r.agoraDisconnectCount || 0) + 1;
+        if (r.agoraDisconnectCount === 1) sfx.leaveRoom();
+        clearTimeout(r.agoraRetryTimer);
+        const delay = Math.min(10000, 1500 * Math.pow(1.6, Math.min(4, r.agoraDisconnectCount - 1)));
+        r.agoraRetryTimer = setTimeout(() => {
+          if (stale() || !r.joined || r.engine !== 'agora' || r.switchingEngine) return;
+          ensureAgoraConnected(r).catch(err => {
+            if (err?.serverCode === 'SESSION_EXPIRED') handleSessionExpired(r);
+          });
+        }, delay);
+      }
     } else if (now === 'CONNECTED') {
+      r.agoraDisconnectCount = 0;
+      clearTimeout(r.agoraRetryTimer);
       refreshMembers(r);
       schedule(r);
     }
@@ -2546,8 +2601,9 @@ async function wrapMicAudioWithGain(engine, audioTrack) {
   try {
     ctx = createMicAudioContext(AudioCtx);
     activeMicGainCtx = ctx;
+    let isMicMuted = false;
     ctx.onstatechange = () => {
-      if (activeMicGainCtx === ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted')) {
+      if (!isMicMuted && activeMicGainCtx === ctx && (ctx.state === 'suspended' || ctx.state === 'interrupted')) {
         ctx.resume().catch(() => {});
       }
     };
@@ -2597,6 +2653,20 @@ async function wrapMicAudioWithGain(engine, audioTrack) {
       // Only trigger mic rebuild on real track 'ended' — hardware mute switches emit 'mute' transiently and must not thrash capture.
       raw.addEventListener('ended', onRawIssue);
     } catch {}
+    const origSetMuted = typeof wrapped.setMuted === 'function' ? wrapped.setMuted.bind(wrapped) : null;
+    wrapped.setMuted = async muted => {
+      const m = Boolean(muted);
+      isMicMuted = m;
+      try { raw.enabled = !m; } catch {}
+      try { await audioTrack.setMuted?.(m); } catch {}
+      if (ctx && ctx.state !== 'closed') {
+        try {
+          if (m && ctx.state === 'running') await ctx.suspend();
+          else if (!m && (ctx.state === 'suspended' || ctx.state === 'interrupted')) await ctx.resume();
+        } catch {}
+      }
+      if (origSetMuted) return await origSetMuted(m);
+    };
     const origClose = wrapped.close.bind(wrapped);
     let closed = false;
     wrapped.close = () => {
@@ -3024,15 +3094,25 @@ async function rebuildLiveMic() {
       return;
     }
     if (wasMuted && next.setMuted) await next.setMuted(true);
-    await r.client.unpublish(prev);
-    prev.close();
-    prevClosed = true;
-    if (room !== r || !r.joined) {
-      next.close();
-      return;
+    let swapped = false;
+    if (typeof r.client?.replaceMicTrack === 'function') {
+      try { swapped = await r.client.replaceMicTrack(next); } catch {}
     }
-    await r.client.publish(next);
-    r.mic = next;
+    if (swapped) {
+      prev.close();
+      prevClosed = true;
+      r.mic = next;
+    } else {
+      await r.client.unpublish(prev);
+      prev.close();
+      prevClosed = true;
+      if (room !== r || !r.joined) {
+        next.close();
+        return;
+      }
+      await r.client.publish(next);
+      r.mic = next;
+    }
   } catch (e) {
     next?.close();
     if (!prevClosed) {
@@ -3875,9 +3955,53 @@ function metrics(data = {}) {
   updateLivePill(data);
 }
 
+let autoRejoining = false;
+let lastAutoRejoinAt = 0;
+
+async function handleSessionExpired(r) {
+  if (!r || room !== r || !r.joined || autoRejoining) return;
+  const code = r.roomCode || '';
+  const wantMic = Boolean(r.micWanted && !r.serverMuted);
+  const wantDeaf = Boolean(r.deafened && !r.serverDeafened);
+  const now = Date.now();
+  // Try seamless silent re-join once if we know the room code and haven't looped within 15s.
+  if (code && now - lastAutoRejoinAt > 15000) {
+    autoRejoining = true;
+    lastAutoRejoinAt = now;
+    try {
+      await leave(false);
+      legacyInvite = '';
+      setEntryMode('join');
+      if (roomCodeInput) roomCodeInput.value = formatRoomCode(code);
+      startMuted = !wantMic;
+      startDeaf = wantDeaf;
+      await join();
+      if (room?.joined) noteKey('sessionAutoRejoinedNote');
+      return;
+    } catch {
+      // Room closed, locked, or offline — fall through to clean leave alert.
+    } finally {
+      autoRejoining = false;
+    }
+  }
+  await leave(false).catch(() => {});
+  noteKey('sessionExpiredLeftNote');
+}
+
 function measure(r) {
   if (!r?.joined || room !== r || r.switchingEngine) return;
-  if (document.hidden) return;
+  if (document.hidden) {
+    // Still send a lightweight 45s HTTP keepalive while minimized/in-game so sessions never expire during WS hiccups.
+    const now = Date.now();
+    if (!r.sending && (!r.lastBgKeepaliveAt || now - r.lastBgKeepaliveAt >= 45000)) {
+      r.lastBgKeepaliveAt = now;
+      r.sending = true;
+      api('sample', {}, r.session).then(() => { r.reportFailed = false; }).catch(err => {
+        if (err?.serverCode === 'SESSION_EXPIRED' && room === r) handleSessionExpired(r);
+      }).finally(() => { r.sending = false; });
+    }
+    return;
+  }
   const client = r.client;
   if (!client) return;
   const watching = Number(shown) || null;
@@ -3917,7 +4041,11 @@ function measure(r) {
   metrics(data);
   if (!r.sending) {
     r.sending = true;
-    api('sample', data, r.session).then(() => { r.reportFailed = false; }).catch(() => {
+    api('sample', data, r.session).then(() => { r.reportFailed = false; }).catch(err => {
+      if (err?.serverCode === 'SESSION_EXPIRED' && room === r) {
+        handleSessionExpired(r);
+        return;
+      }
       if (!r.reportFailed && room === r) noteKey('noteSampleFailed');
       r.reportFailed = true;
     }).finally(() => { r.sending = false; });
@@ -3936,6 +4064,7 @@ async function closeRoom() {
 }
 
 async function leave(notifyLeave = true) {
+  exitImmersiveMedia();
   vibeMod?.onLeaveRoom?.();
   spacesMod?.onLeaveRoom?.();
   spatialMultipliers.clear();
@@ -3955,6 +4084,8 @@ async function leave(notifyLeave = true) {
     r.micWanted = false;
     r.switchingEngine = null;
     r.wsQueue = [];
+    clearTimeout(r.agoraRetryTimer);
+    clearTimeout(r.sfuResetRetry);
     stopRemoteControl(r, '', true);
     sendRcReady(r, false);
     clearInterval(r.timer); clearInterval(r.vadTimer); clearTimeout(r.retry); video(null);
@@ -4395,7 +4526,7 @@ if ($('resetSettingsBtn')) {
     savePrefs();
     populateDevices(false);
     syncSettingsControls();
-    if ($('stageDanmakuBtn')) $('stageDanmakuBtn').setAttribute('aria-pressed', 'true');
+    syncDanmakuButtons();
     if (desktopApp?.setCloseBehavior) desktopApp.setCloseBehavior('tray');
     if (desktopApp?.setMicHotkey && room?.joined) desktopApp.setMicHotkey('').catch(() => {});
     if (room) pushDesktopOverlay(room);
@@ -5526,22 +5657,9 @@ function updateMentionAutocomplete() {
 
 let pendingReply = null;
 const AGY_STICKER_NAME_MAP = new Map([
-  ['01', '元氣招手'], ['02', '閉眼大笑'], ['03', '咧嘴露齒'], ['04', '禮貌微笑'],
-  ['05', '滿地打滾'], ['06', '汗顏苦笑'], ['07', '天使純良'], ['08', '單眼眨眼'],
-  ['09', '調皮吐舌'], ['10', '流口水'], ['11', '雙眼愛心'], ['12', '飛吻比心'],
-  ['13', '幸福被寵'], ['14', '從容裝酷'], ['15', '歪嘴壞笑'], ['16', '面癱無語'],
-  ['17', '大翻白眼'], ['18', '斜嘴角糾結'], ['19', '驚恐倒吸涼氣'], ['20', '痛苦抓狂'],
-  ['21', '垂頭喪氣'], ['22', '紅臉暴怒'], ['23', '傲嬌噴氣'], ['24', '嘴巴貼亂碼'],
-  ['25', '崩潰大哭'], ['26', '軟萌委屈'], ['27', '含淚微笑'], ['28', '休眠待機'],
-  ['29', '大打哈欠'], ['30', '震驚呆滯'], ['31', '目瞪口呆'], ['32', '腦洞大開'],
-  ['33', '深度思考'], ['34', '單邊挑眉'], ['35', '單片眼鏡'], ['36', '蚊香眼'],
-  ['37', '虛線隱身'], ['38', '融化一灘'], ['39', '長嘆一口氣'], ['40', '雙眼放星'],
-  ['41', '雙頰爆紅'], ['42', '齜牙咧嘴'], ['43', '大小眼發癲'], ['44', '捂嘴噗嗤'],
-  ['45', '食指抵唇'], ['46', '噁心反胃'], ['47', '見錢眼開'], ['48', '歡慶派對'],
-  ['49', '微醺恍惚'], ['50', '熱到融化'], ['51', '冷到結冰'], ['52', '舉手敬禮'],
-  ['53', '指縫偷看'], ['54', '左右狂晃'], ['55', '張臂求抱'], ['56', '上下顛倒'],
-  ['57', '負傷病號'], ['58', '搖頭搖手'], ['59', '上下點頭'], ['60', '皮諾曹長鼻'],
-  ['61', '大鬍子假面'], ['62', '極客學霸'], ['63', '雙子宇航'], ['64', '極光孿星'],
+  ['hi', 'Hi'], ['love', 'Love'], ['lol', 'LOL'], ['cry', 'Cry'],
+  ['angry', 'Angry'], ['gg', 'GG'], ['shock', 'Shock'], ['sleep', 'Sleep'],
+  ['cheer', 'Cheer'], ['peek', 'Peek'], ['dizzy', 'Dizzy'], ['star', 'Star'],
 ]);
 
 function formatReplySnippet(msg) {
@@ -5680,8 +5798,8 @@ function renderChatMessage(r, msg, playPing = false) {
     const copyTrigger = document.createElement('button');
     copyTrigger.type = 'button';
     copyTrigger.className = 'button quiet icon-button';
-    copyTrigger.title = '複製';
-    copyTrigger.setAttribute('aria-label', '複製');
+    copyTrigger.title = t('chatCopyBtn');
+    copyTrigger.setAttribute('aria-label', t('chatCopyBtn'));
     copyTrigger.appendChild(createSvgIcon('i-copy'));
     copyTrigger.onclick = e => {
       e.stopPropagation();
@@ -5855,6 +5973,8 @@ function connectChat(r, isReconnect = false) {
       }
       r.chatEverOpened = true;
       r.lastWsActivityAt = Date.now();
+      r.lastWsProbeAt = 0;
+      r.wsConsecClose = 0;
       r.chatRetryDelay = 2500;
       r.lastReportedWatch = -1;
       // cf/p2p may have signalled before the socket finished opening.
@@ -5872,16 +5992,21 @@ function connectChat(r, isReconnect = false) {
       clearInterval(r.chatPing);
       r.chatPing = setInterval(() => {
         if (room !== r || r.chatWs !== ws || ws.readyState !== WebSocket.OPEN) return;
-        if (Date.now() - (r.lastWsActivityAt || 0) > 25000) {
+        const now = Date.now();
+        const idleMs = now - (r.lastWsActivityAt || 0);
+        // Background timer throttling can delay setInterval to ~60s; always probe once before closing for ping-timeout.
+        if (idleMs > 70000 && r.lastWsProbeAt > 0 && now - r.lastWsProbeAt > 12000) {
           try { ws.close(4000, 'ping-timeout'); } catch {}
           return;
         }
+        r.lastWsProbeAt = now;
         try { ws.send('{"type":"ping"}'); } catch {}
-      }, 15000);
+      }, 20000);
     };
     ws.onmessage = ev => {
       if (room !== r || r.chatWs !== ws) return;
       r.lastWsActivityAt = Date.now();
+      r.lastWsProbeAt = 0;
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg.type === 'history' && Array.isArray(msg.messages)) {
@@ -5975,11 +6100,22 @@ function connectChat(r, isReconnect = false) {
         return;
       }
       if (ev?.code === 4001 || ev?.code === 4003 || ev?.reason === 'room-closed') {
+        if (ev.code === 4001 && ev.reason === 'session-expired') {
+          handleSessionExpired(r);
+          return;
+        }
         const key = ev.code === 4003 ? 'kickedNote' : 'roomClosedNote';
         leave(false).then(() => noteKey(key)).catch(() => {});
         return;
       }
       if (r.chatEverOpened || r.engine !== 'agora') {
+        r.wsConsecClose = (r.wsConsecClose || 0) + 1;
+        // Browser reports HTTP 401 WS handshake rejections as code 1006; probe /api/members to detect SESSION_EXPIRED instead of spinning in a 1-person ghost room.
+        if (r.wsConsecClose >= 2 && r.joined) {
+          api('members', {}, r.session).catch(err => {
+            if (err?.serverCode === 'SESSION_EXPIRED' && room === r) handleSessionExpired(r);
+          });
+        }
         const baseDelay = r.chatRetryDelay || 2500;
         r.chatRetryDelay = Math.min(10000, Math.round(baseDelay * 1.6));
         const jittered = Math.round(baseDelay * (0.75 + Math.random() * 0.5));
@@ -7814,6 +7950,7 @@ function spawnStageDanmaku(payload) {
       const img = document.createElement('img');
       img.src = stSrc;
       img.alt = m[1].toLowerCase();
+      img.onerror = () => img.remove();
       item.appendChild(img);
     } else if (part) {
       item.appendChild(document.createTextNode(part));
@@ -7825,17 +7962,17 @@ function spawnStageDanmaku(payload) {
   setTimeout(cleanup, Math.round(durSec * 1000) + 400);
 }
 if ($('stageDanmakuBtn')) {
-  $('stageDanmakuBtn').setAttribute('aria-pressed', String(Boolean(prefs.danmaku)));
+  syncDanmakuButtons();
   $('stageDanmakuBtn').onclick = () => {
     prefs.danmaku = !prefs.danmaku;
     savePrefs();
-    $('stageDanmakuBtn').setAttribute('aria-pressed', String(prefs.danmaku));
+    syncDanmakuButtons();
     if (!prefs.danmaku && $('stageDanmakuLayer')) $('stageDanmakuLayer').replaceChildren();
   };
 }
 
 // ---- Desktop Client Version Check, Auto-Updater & Version Badges ----
-const APP_VERSION = '2.0.4';
+const APP_VERSION = '2.0.5';
 const LATEST_DESKTOP_VERSION = APP_VERSION;
 const WEB_APP_VERSION = APP_VERSION;
 if ($('brandVersion')) $('brandVersion').textContent = `v${APP_VERSION}`;
@@ -8070,7 +8207,7 @@ function setStageToolsOpen(open) {
  $('cloudBack').onclick=()=>{$('cloudKeysWrap').hidden=true;noteKey(null)};
  $('cloudSave').onclick=()=>{
   if(!['cloudAppId','cloudAppCert'].every(id=>/^[0-9a-f]{32}$/i.test($(id).value.trim()))){$('keyNote').hidden=false;$('keyNote').textContent='App ID / Certificate · 32 hex';return}
-  $('joinForm').requestSubmit()
+  action(join);
  };
  const syncFields=()=>{
   $('keyNote').hidden=$('lobbyNote').hidden=!$('lobbyNote').textContent;

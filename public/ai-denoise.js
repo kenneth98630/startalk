@@ -1,7 +1,7 @@
 // StarTalk Local AI Noise Suppression Pipeline (Lazy-Loaded, Zero Idle Cost)
 // Chain: 85Hz High-Pass Filter -> GTCRN 48kHz Neural Network (WASM) -> Smooth Hysteresis Noise Gate
 
-const ASSET_VER = 'v1';
+const ASSET_VER = 'v2';
 const GTCRN_WASM_URL = `/audio/gtcrn.wasm?${ASSET_VER}`;
 const GTCRN_WORKLET_URL = `/audio/gtcrn-worklet.js?${ASSET_VER}`;
 const GATE_WORKLET_URL = `/audio/smooth-gate-worklet.js?${ASSET_VER}`;

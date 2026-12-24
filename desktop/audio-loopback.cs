@@ -189,9 +189,12 @@ namespace StarTalkAudio {
 
       IntPtr hParent = IntPtr.Zero;
       if (parentPid > 0) {
-        // Open parent process BEFORE ActivateAudioInterfaceAsync so an already-dead parent exits immediately.
+        // Open parent process BEFORE ActivateAudioInterfaceAsync; report explicit error if handle cannot be opened.
         hParent = OpenProcess(SYNCHRONIZE, false, parentPid);
-        if (hParent == IntPtr.Zero) return 0;
+        if (hParent == IntPtr.Zero) {
+          Console.Error.WriteLine("ERROR parent-open-failed");
+          return 12;
+        }
       }
 
       AUDIOCLIENT_ACTIVATION_PARAMS actParams = new AUDIOCLIENT_ACTIVATION_PARAMS();

@@ -232,6 +232,7 @@
         const img = document.createElement('img');
         img.src = origin + stPath;
         img.alt = '';
+        img.onerror = () => img.remove();
         item.appendChild(img);
       } else if (part) {
         item.appendChild(document.createTextNode(part));

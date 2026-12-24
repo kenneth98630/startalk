@@ -60,18 +60,25 @@ export function initVibeModule(ctx) {
   let ambDuckTimer = null;
   let ambDucked = false;
 
-  function stopAmbientAudio() {
+  function stopAmbientAudio(immediate = false) {
     if (ambDuckTimer) { clearTimeout(ambDuckTimer); ambDuckTimer = null; }
     ambDucked = false;
     if (!ambNodes) return;
     const nodes = ambNodes;
     ambNodes = null;
+    const cleanup = () => {
+      try { nodes.src?.stop?.(); nodes.src?.disconnect?.(); nodes.filter?.disconnect?.(); nodes.master?.disconnect?.(); } catch {}
+    };
+    if (immediate) {
+      cleanup();
+      return;
+    }
     try {
       if (nodes.master && nodes.ac) nodes.master.gain.setTargetAtTime(0.0001, nodes.ac.currentTime, 0.12);
-      setTimeout(() => {
-        try { nodes.src?.stop?.(); nodes.src?.disconnect?.(); nodes.filter?.disconnect?.(); nodes.master?.disconnect?.(); } catch {}
-      }, 300);
-    } catch {}
+      setTimeout(cleanup, 300);
+    } catch {
+      cleanup();
+    }
   }
 
   function effectiveAmbientGain() {
@@ -413,7 +420,7 @@ export function initVibeModule(ctx) {
   }
 
   function onLeaveRoom() {
-    stopAmbientAudio();
+    stopAmbientAudio(true);
     ambientScene = 'off';
     stopPhysicsLoop();
     smoothEnergy.clear();

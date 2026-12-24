@@ -39,8 +39,14 @@ export function initSpacesModule(ctx) {
     }
   }
 
+  function findActiveStageVideo() {
+    return document.querySelector('#video video')
+      || document.querySelector('#multiVideoGrid .multi-tile[data-audio="true"] video')
+      || document.querySelector('#multiVideoGrid video');
+  }
+
   function startClipBuffer() {
-    const vid = document.querySelector('#video video');
+    const vid = findActiveStageVideo();
     if (!vid || typeof MediaRecorder === 'undefined') {
       noteText?.('當前無可錄製直播畫面或瀏覽器不支援');
       return;
@@ -372,8 +378,15 @@ export function initSpacesModule(ctx) {
     applySpatialGain?.(null, 0, 1); // reset all peers to neutral 1.0
     const r = getRoom();
     if (r?.joined) {
+      const resetUids = new Set();
       for (const m of getMembers?.() || []) {
-        if (!m.self) window.iosApp?.setSpatialPosition?.(m.uid, 0, 1);
+        if (!m.self) resetUids.add(Number(m.uid));
+      }
+      for (const uid of spatialCoords.keys()) {
+        if (Number(uid) !== Number(r.uid)) resetUids.add(Number(uid));
+      }
+      for (const uid of resetUids) {
+        if (Number.isFinite(uid) && uid > 0) window.iosApp?.setSpatialPosition?.(uid, 0, 1);
       }
     }
     const stage = $('spacesSpatialStage');
@@ -392,9 +405,29 @@ export function initSpacesModule(ctx) {
   let boardPenColor = '#7CC6FE';
   let boardDrawing = false;
   let boardLastPt = null;
+  let boardStrokes = [];
   let gomokuGrid = Array.from({ length: 15 }, () => Array(15).fill(0));
   let gomokuTurn = 1; // 1 = black, 2 = white
   let gomokuWinner = 0;
+  let gomokuBlackUid = 0;
+  let gomokuWhiteUid = 0;
+
+  function redrawAllBoardStrokes() {
+    const cv = $('spacesBoardCanvas');
+    if (!cv || cv.width <= 1) return;
+    const g = cv.getContext('2d');
+    if (!g) return;
+    g.clearRect(0, 0, cv.width, cv.height);
+    for (const seg of boardStrokes) {
+      g.strokeStyle = seg.color || '#7CC6FE';
+      g.lineWidth = 3;
+      g.lineCap = 'round';
+      g.beginPath();
+      g.moveTo(seg.x0 * cv.width, seg.y0 * cv.height);
+      g.lineTo(seg.x1 * cv.width, seg.y1 * cv.height);
+      g.stroke();
+    }
+  }
 
   function resizeBoardCanvas() {
     const cv = $('spacesBoardCanvas');
@@ -405,10 +438,15 @@ export function initSpacesModule(ctx) {
     if (cv.width !== w || cv.height !== h) {
       cv.width = w;
       cv.height = h;
+      redrawAllBoardStrokes();
     }
   }
 
-  function drawBoardSegment(x0, y0, x1, y1, color) {
+  function drawBoardSegment(x0, y0, x1, y1, color, record = true) {
+    if (record) {
+      boardStrokes.push({ x0, y0, x1, y1, color: color || '#7CC6FE' });
+      if (boardStrokes.length > 400) boardStrokes.shift();
+    }
     const cv = $('spacesBoardCanvas');
     if (!cv || cv.width <= 1) return;
     const g = cv.getContext('2d');
@@ -484,6 +522,8 @@ export function initSpacesModule(ctx) {
     gomokuGrid = Array.from({ length: 15 }, () => Array(15).fill(0));
     gomokuTurn = 1;
     gomokuWinner = 0;
+    gomokuBlackUid = 0;
+    gomokuWhiteUid = 0;
     renderGomoku();
     if (broadcast) sendWs({ type: 'board-event', kind: 'gomoku-reset' });
   }
@@ -536,6 +576,32 @@ export function initSpacesModule(ctx) {
       gcv.dataset.bound = '1';
       gcv.onclick = e => {
         if (gomokuWinner) return;
+        const r = getRoom();
+        const myUid = Number(r?.uid || 0);
+        const members = getMembers() || [];
+        const soloPractice = members.length <= 1;
+        const color = gomokuTurn;
+        if (!soloPractice && myUid > 0) {
+          if (color === 1) {
+            if (gomokuBlackUid && gomokuBlackUid !== myUid) {
+              noteText?.('目前輪到黑棋方落子');
+              return;
+            }
+            if (gomokuWhiteUid === myUid) {
+              noteText?.('你是白棋方，請等待黑棋落子');
+              return;
+            }
+          } else {
+            if (gomokuWhiteUid && gomokuWhiteUid !== myUid) {
+              noteText?.('目前輪到白棋方落子');
+              return;
+            }
+            if (gomokuBlackUid === myUid) {
+              noteText?.('你是黑棋方，請等待對手執白落子');
+              return;
+            }
+          }
+        }
         const rect = gcv.getBoundingClientRect();
         const pad = 18;
         const step = (gcv.width - pad * 2) / 14;
@@ -544,7 +610,10 @@ export function initSpacesModule(ctx) {
         const col = Math.round((cx - pad) / step);
         const row = Math.round((cy - pad) / step);
         if (row < 0 || row >= 15 || col < 0 || col >= 15 || gomokuGrid[row][col]) return;
-        const color = gomokuTurn;
+        if (!soloPractice && myUid > 0) {
+          if (color === 1 && !gomokuBlackUid) gomokuBlackUid = myUid;
+          if (color === 2 && !gomokuWhiteUid) gomokuWhiteUid = myUid;
+        }
         gomokuGrid[row][col] = color;
         if (checkGomokuWin(row, col, color)) gomokuWinner = color;
         else gomokuTurn = color === 1 ? 2 : 1;
@@ -578,6 +647,7 @@ export function initSpacesModule(ctx) {
     if ($('spacesBoardClear') && !$('spacesBoardClear').dataset.bound) {
       $('spacesBoardClear').dataset.bound = '1';
       $('spacesBoardClear').onclick = () => {
+        boardStrokes = [];
         const c = $('spacesBoardCanvas');
         if (c) c.getContext('2d')?.clearRect(0, 0, c.width, c.height);
         sendWs({ type: 'board-event', kind: 'clear' });
@@ -592,6 +662,7 @@ export function initSpacesModule(ctx) {
   function teardownBoard() {
     boardDrawing = false;
     boardLastPt = null;
+    boardStrokes = [];
     const cv = $('spacesBoardCanvas');
     if (cv) { cv.width = 1; cv.height = 1; }
     const gcv = $('spacesGomokuCanvas');
@@ -716,11 +787,17 @@ export function initSpacesModule(ctx) {
       if (msg.kind === 'stroke') {
         drawBoardSegment(msg.x0, msg.y0, msg.x1, msg.y1, msg.color);
       } else if (msg.kind === 'clear') {
+        boardStrokes = [];
         const c = $('spacesBoardCanvas');
         if (c) c.getContext('2d')?.clearRect(0, 0, c.width, c.height);
       } else if (msg.kind === 'stone') {
         const r = Number(msg.row), c = Number(msg.col), col = Number(msg.color);
+        const senderUid = Number(msg.fromUid || 0);
         if (!gomokuWinner && r >= 0 && r < 15 && c >= 0 && c < 15 && !gomokuGrid[r][c] && (col === 1 || col === 2)) {
+          if (senderUid > 0) {
+            if (col === 1 && !gomokuBlackUid) gomokuBlackUid = senderUid;
+            if (col === 2 && !gomokuWhiteUid) gomokuWhiteUid = senderUid;
+          }
           gomokuGrid[r][c] = col;
           if (checkGomokuWin(r, c, col)) gomokuWinner = col;
           else gomokuTurn = col === 1 ? 2 : 1;
@@ -752,7 +829,7 @@ export function initSpacesModule(ctx) {
   function onStreamChanged(hasTrack) {
     const btn = $('stageClipBtn');
     if (btn) btn.disabled = !hasTrack;
-    const curVid = document.querySelector('#video video');
+    const curVid = findActiveStageVideo();
     if (!hasTrack || (clipRecorder && clipVideoEl && curVid !== clipVideoEl)) {
       stopClipBuffer();
     }
@@ -763,11 +840,16 @@ export function initSpacesModule(ctx) {
     // Pass broadcast=false so leaving never kicks remaining room members out of 2D Spatial Lounge!
     if (activeMode !== 'none') setActiveMode('none', false);
     resetGomoku(false);
+    boardStrokes = [];
     spatialCoords.clear();
   }
 
   window.addEventListener('resize', () => {
     if (activeMode === 'spatial') recomputeSpatialAudio();
+    else if (activeMode === 'board') {
+      if (boardTab === 'draw') resizeBoardCanvas();
+      else renderGomoku();
+    }
   });
 
   return {

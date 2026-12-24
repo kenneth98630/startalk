@@ -663,9 +663,8 @@ class SimpleEmitter {
 
 function createSilentKeepaliveTrack() {
   try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (Ctx) {
-      const ctx = new Ctx();
+    const ctx = getMeterAudioCtx();
+    if (ctx) {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       gain.gain.value = 0;
@@ -673,10 +672,13 @@ function createSilentKeepaliveTrack() {
       osc.connect(gain);
       gain.connect(dst);
       osc.start();
-      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
       const track = dst.stream.getAudioTracks()[0];
       if (track) {
-        track._cleanup = () => { try { osc.stop(); track.stop(); ctx.close(); } catch {} };
+        track._cleanup = () => {
+          try { osc.stop(); } catch {}
+          try { osc.disconnect(); gain.disconnect(); dst.disconnect?.(); } catch {}
+          try { track.stop(); } catch {}
+        };
         return track;
       }
     }
@@ -1389,6 +1391,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
   const localPub = {};
   const pcs = new Map();
   const peerScreenSubs = new Map(); // remoteUid -> Set<'video'|'audio'> for opt-in P2P screen streaming
+  const wantedSubs = new Map(); // remoteBaseUid -> Set<'video'|'audio'> for our active screen subscriptions
   const remoteMap = new Map();
   const peerMeta = new Map();
   const incomingTracks = new Map();
@@ -1717,6 +1720,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
               if (slot === 'screenVideo') localPub.screenVideo?.wrap?._unbindSender?.(old);
               try { pc.removeTrack(old); } catch {}
               entry.senders.delete(slot);
+              negotiatePeer(fromUid, entry);
             }
           }
           return;
@@ -1772,6 +1776,14 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
                     signal: { type: 'sdp', description: fresh.pc.localDescription, mids: collectMids(fresh) },
                   });
                   refreshReceivingSlots(fresh);
+                  // Re-request any active screen subscriptions from this peer after recreating PC.
+                  const mySubs = wantedSubs.get(fromUid);
+                  if (mySubs?.size) {
+                    for (const kind of mySubs) {
+                      sendWs({ type: 'rtc-signal', toUid: fromUid, signal: { type: 'sub', kind } });
+                    }
+                  }
+                  if (fresh.senders.size > 0) negotiatePeer(fromUid, fresh);
                 } catch {
                   if (fresh.pc.signalingState !== 'stable') {
                     try { await fresh.pc.setLocalDescription({ type: 'rollback' }); } catch {}
@@ -1844,13 +1856,14 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
         em.emit('user-joined', vu);
       }
       const micId = p.tracks?.mic?.trackId || '';
+      const micReplaced = Boolean(vu._lastMicId && micId && vu._lastMicId !== micId);
       if (micId) {
         // Un-retire mic track ID if peer re-announced the same live mic after a transient WS drop.
         entry.retiredTrackIds.delete(micId);
       }
-      if (vu.hasAudio && !micId) {
-        const oldMicId = vu.audioTrack?.getMediaStreamTrack?.()?.id;
-        if (oldMicId) {
+      if ((vu.hasAudio && !micId) || micReplaced) {
+        const oldMicId = vu.audioTrack?.getMediaStreamTrack?.()?.id || vu._lastMicId;
+        if (oldMicId && oldMicId !== micId) {
           addRetiredTrackId(entry, oldMicId);
           incomingTracks.get(uid)?.delete(oldMicId);
         }
@@ -1858,8 +1871,9 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
         vu.audioTrack?.close();
         vu.audioTrack = null;
         entry.slotTracks.delete('mic');
-        em.emit('user-unpublished', vu, 'audio');
+        if (!micId) em.emit('user-unpublished', vu, 'audio');
       }
+      vu._lastMicId = micId;
 
       const suid = uid + 1;
       const svId = p.tracks?.screenVideo?.trackId || '';
@@ -1950,6 +1964,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
         if (uid % 2 === 0) {
           peerMeta.delete(uid);
           peerScreenSubs.delete(uid);
+          wantedSubs.delete(uid);
           incomingTracks.delete(uid);
           peerSamplers.delete(uid);
           const entry = pcs.get(uid);
@@ -1999,6 +2014,12 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
               try { await entry.pc.setLocalDescription({ type: 'rollback' }); } catch {}
               negotiatePeer(remoteUid, entry, { iceRestart: true });
             });
+          }
+        }
+        for (const [baseUid, kinds] of wantedSubs.entries()) {
+          if (!kinds?.size) continue;
+          for (const kind of kinds) {
+            sendWs({ type: 'rtc-signal', toUid: baseUid, signal: { type: 'sub', kind } });
           }
         }
       }
@@ -2093,9 +2114,10 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
       if (isScreenClient || closed || !newWrap) return false;
       const mTrack = newWrap.getMediaStreamTrack?.();
       if (!mTrack) return false;
-      localPub.mic = { wrap: newWrap, trackId: mTrack.id };
+      const prevTrackId = localPub.mic?.trackId || '';
       let replacedAny = false;
-      for (const entry of pcs.values()) {
+      let addedNewSender = false;
+      for (const [remoteUid, entry] of pcs.entries()) {
         if (!entry.pc || entry.pc.signalingState === 'closed') continue;
         const sender = entry.senders.get('mic');
         if (sender) {
@@ -2107,12 +2129,17 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
           try {
             const added = entry.pc.addTrack(mTrack, new MediaStream([mTrack]));
             entry.senders.set('mic', added);
+            negotiatePeer(remoteUid, entry);
+            addedNewSender = true;
             replacedAny = true;
           } catch {}
         }
       }
+      // In-place sender.replaceTrack does NOT change remote receiver.track.id, so keep prevTrackId when all peers replaced in-place.
+      const effectiveTrackId = (!addedNewSender && prevTrackId && pcs.size > 0) ? prevTrackId : mTrack.id;
+      localPub.mic = { wrap: newWrap, trackId: effectiveTrackId };
       if (replacedAny || pcs.size === 0) {
-        broadcastMyTracks();
+        if (addedNewSender || !prevTrackId) broadcastMyTracks();
         return true;
       }
       return false;
@@ -2121,6 +2148,9 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
       const uid = Number(user.uid);
       const base = uid - (uid % 2);
       if (uid % 2 === 1 && (kind === 'video' || kind === 'audio')) {
+        let wset = wantedSubs.get(base);
+        if (!wset) { wset = new Set(); wantedSubs.set(base, wset); }
+        wset.add(kind);
         const entry = pcs.get(base);
         const pm = peerMeta.get(base);
         const targetId = kind === 'video' ? pm?.tracks?.screenVideo?.trackId : pm?.tracks?.screenAudio?.trackId;
@@ -2141,6 +2171,11 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
         user.audioTrack = null;
       }
       if (uid % 2 === 1 && (kind === 'video' || kind === 'audio')) {
+        const wset = wantedSubs.get(base);
+        if (wset) {
+          wset.delete(kind);
+          if (!wset.size) wantedSubs.delete(base);
+        }
         const slot = kind === 'video' ? 'screenVideo' : 'screenAudio';
         const entry = pcs.get(base);
         entry?.slotTracks?.delete(slot);

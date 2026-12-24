@@ -1,9 +1,9 @@
-{
+﻿{
   "name": "startalk-desktop",
-  "productName": "星語",
-  "version": "2.0.4",
+  "productName": "鏄熻獮",
+  "version": "2.0.5",
   "private": true,
-  "description": "星语 StarTalk 私人语音与 1080p 屏幕直播桌面客户端",
+  "description": "鏄熻 StarTalk 绉佷汉璇煶涓?1080p 灞忓箷鐩存挱妗岄潰瀹㈡埛绔?,
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
@@ -16,7 +16,7 @@
   },
   "build": {
     "appId": "app.startalk.desktop",
-    "productName": "星語",
+    "productName": "鏄熻獮",
     "directories": {
       "output": "dist"
     },
@@ -49,7 +49,7 @@
       "icon": "icon.png"
     },
     "portable": {
-      "artifactName": "星語 v${version}.exe"
+      "artifactName": "鏄熻獮 v${version}.exe"
     }
   }
 }

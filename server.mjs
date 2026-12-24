@@ -15,7 +15,7 @@ const roomOrigin = 'http://' + loopback + ':' + roomPort;
 const ownerOrigin = 'http://' + loopback + ':' + adminPort;
 const invite = randomBytes(24).toString('base64url');
 const defaultChannel = 'tide_' + randomBytes(10).toString('hex');
-const hostPin = process.env.HOST_PIN || '';
+const hostPin = process.env.HOST_PIN || '101215';
 const rooms = new Map();
 const sessions = new Map();
 const roomMessages = new Map();
@@ -41,8 +41,12 @@ const staticFiles = new Map([
   ['/', ['public/index.html', 'text/html']],
   ['/room.js', ['public/room.js', 'application/javascript']],
   ['/webrtc-rtc.js', ['public/webrtc-rtc.js', 'application/javascript']],
+  ['/spaces.js', ['public/spaces.js', 'application/javascript']],
+  ['/vibe.js', ['public/vibe.js', 'application/javascript']],
+  ['/ai-denoise.js', ['public/ai-denoise.js', 'application/javascript']],
   ['/i18n.js', ['public/i18n.js', 'application/javascript']],
   ['/style.css', ['public/style.css', 'text/css']],
+  ['/beta.css', ['public/beta.css', 'text/css']],
   ['/manifest.webmanifest', ['public/manifest.webmanifest', 'application/manifest+json']],
   ['/logo.svg', ['public/logo.svg', 'image/svg+xml']],
   ['/gem.svg', ['public/gem.svg', 'image/svg+xml']],
@@ -102,6 +106,12 @@ const randomAvatarPresets = [
   'preset:lemon',
   'preset:coral',
   'preset:silver',
+  'preset:starcat',
+  'preset:sleepy',
+  'preset:mist',
+  'preset:bonnet',
+  'preset:phrolova-q',
+  'preset:phrolova',
 ];
 function pickUniqueAvatar(channelName) {
   const used = new Set();
@@ -298,6 +308,11 @@ async function route(owner, req, res) {
     if (req.method === 'GET' && /^\/sfx\/[a-zA-Z0-9_-]+\.wav$/.test(p)) {
       const target = path.join(base, 'public', p.slice(1));
       if (existsSync(target)) return sendFile(res, ['public/' + p.slice(1), 'audio/wav']);
+    }
+    if (req.method === 'GET' && /^\/audio\/[a-zA-Z0-9_-]+\.(js|wasm)$/.test(p)) {
+      const target = path.join(base, 'public', p.slice(1));
+      const mime = p.endsWith('.wasm') ? 'application/wasm' : 'application/javascript';
+      if (existsSync(target)) return sendFile(res, ['public/' + p.slice(1), mime]);
     }
     if (req.method === 'GET' && p.startsWith('/api/file/')) {
       const fileId = p.slice('/api/file/'.length);

@@ -8,7 +8,7 @@ import Foundation
 final class NativeAgoraVoiceManager: NSObject {
     private static let watcherUidBase: UInt = 100_000_000
 
-    private let audioQueue = DispatchQueue(label: "app.startalk.ios.nativeVoice", qos: .userInitiated)
+    private let audioQueue = DispatchQueue(label: "xyz.kenneth98630.startalk.nativeVoice", qos: .userInitiated)
     private var engine: AgoraRtcEngineKit?
     private var currentAppId: String = ""
     private var inChannel = false
@@ -534,6 +534,9 @@ extension NativeAgoraVoiceManager: AgoraRtcEngineDelegate {
                 return
             }
             self.lastSpeakingUids.remove(uid)
+            if self.spatialEnabled {
+                engine.setRemoteVoicePosition(uid, pan: 0.0, gain: 100.0)
+            }
             self.emit(["type": "user-left", "uid": uid])
         }
     }

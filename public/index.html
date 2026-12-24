@@ -75,7 +75,7 @@
       <div class="app-location">
         <img class="brand-logo" src="/gem.svg" alt="" width="20" height="20">
         <span class="wordmark" data-i18n="brand">星语</span>
-        <span class="brand-version" id="brandVersion">v2.0.4</span>
+        <span class="brand-version" id="brandVersion">v2.0.5</span>
         <span class="connection" id="state" data-status="idle" role="status">尚未进房</span>
       </div>
       <div class="app-bar-meta">
@@ -136,26 +136,26 @@
         </button>
 
         <div class="top-pop-wrap" id="topSpacesWrap" hidden>
-          <button class="button quiet dc-top-toggle top-pop-trigger" id="topSpacesBtn" type="button" aria-expanded="false" aria-pressed="false" title="空間與玩法">
+          <button class="button quiet dc-top-toggle top-pop-trigger" id="topSpacesBtn" type="button" aria-expanded="false" aria-pressed="false" data-i18n-title="topSpacesTitle" title="空間與玩法">
             <svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>
-            <span class="dc-top-label">空間</span>
+            <span class="dc-top-label" data-i18n="topSpacesLabel">空間</span>
           </button>
           <div class="top-popover top-spaces-pop" id="topSpacesPopover" hidden>
-            <div class="top-pop-header">空間與玩法</div>
+            <div class="top-pop-header" data-i18n="topSpacesTitle">空間與玩法</div>
             <div class="top-pop-list">
               <button class="top-pop-item" type="button" data-mode="spatial" aria-pressed="false">
                 <svg class="icon top-pop-ic" aria-hidden="true"><use href="#i-compass"/></svg>
                 <span class="top-pop-copy">
-                  <span class="top-pop-name">2D 空間座位</span>
-                  <span class="top-pop-sub">拖動頭像定位立體聲方位</span>
+                  <span class="top-pop-name" data-i18n="spatialTitle">2D 空間座位</span>
+                  <span class="top-pop-sub" data-i18n="spatialSub">拖動頭像定位立體聲方位</span>
                 </span>
                 <span class="top-pop-pill" aria-hidden="true"></span>
               </button>
               <button class="top-pop-item" type="button" data-mode="board" aria-pressed="false">
                 <svg class="icon top-pop-ic" aria-hidden="true"><use href="#i-grid"/></svg>
                 <span class="top-pop-copy">
-                  <span class="top-pop-name">戰術板 / 五子棋</span>
-                  <span class="top-pop-sub">排隊等候共享畫布與小遊戲</span>
+                  <span class="top-pop-name" data-i18n="boardTitle">戰術板 / 五子棋</span>
+                  <span class="top-pop-sub" data-i18n="boardSub">排隊等候共享畫布與小遊戲</span>
                 </span>
                 <span class="top-pop-pill" aria-hidden="true"></span>
               </button>
@@ -164,33 +164,33 @@
             <button class="top-pop-item top-pop-handoff" id="topHandoffBtn" type="button">
               <svg class="icon top-pop-ic" aria-hidden="true"><use href="#i-handoff"/></svg>
               <span class="top-pop-copy">
-                <span class="top-pop-name">跨端無縫接力</span>
-                <span class="top-pop-sub">發送 30 秒靜默瞬移到手機/電腦</span>
+                <span class="top-pop-name" data-i18n="handoffTitle">跨端無縫接力</span>
+                <span class="top-pop-sub" data-i18n="handoffSub">發送 30 秒靜默瞬移到手機/電腦</span>
               </span>
             </button>
           </div>
         </div>
 
         <div class="top-pop-wrap" id="topVibeWrap" hidden>
-          <button class="button quiet dc-top-toggle top-pop-trigger" id="topVibeBtn" type="button" aria-expanded="false" title="深夜環境音">
+          <button class="button quiet dc-top-toggle top-pop-trigger" id="topVibeBtn" type="button" aria-expanded="false" data-i18n-title="topVibeTitle" title="深夜環境音">
             <svg class="icon" aria-hidden="true"><use href="#i-music"/></svg>
-            <span class="dc-top-label">氛圍</span>
+            <span class="dc-top-label" data-i18n="topVibeLabel">氛圍</span>
             <span class="vibe-active-dot" id="vibeActiveDot" hidden aria-hidden="true"></span>
           </button>
           <div class="top-popover top-vibe-pop" id="topVibePopover" hidden>
-            <div class="top-pop-header">深夜同步環境音</div>
+            <div class="top-pop-header" data-i18n="topVibeHeader">深夜同步環境音</div>
             <div class="top-vibe-pane" id="vibeTabAmbient">
               <div class="vibe-amb-grid" id="vibeAmbientList"></div>
               <div class="vibe-ctrl-row">
-                <span class="vibe-ctrl-label">環境音量</span>
+                <span class="vibe-ctrl-label" data-i18n="vibeAmbVol">環境音量</span>
                 <input class="vibe-range" id="vibeAmbientRange" type="range" min="0" max="100" value="45" aria-label="環境音音量">
                 <span class="vibe-ctrl-val" id="vibeAmbientVal">45%</span>
               </div>
               <div class="vibe-amb-foot">
-                <span class="vibe-footnote">有人說話自動閃避淡出</span>
-                <button class="button quiet vibe-off-btn" id="vibeAmbientOffBtn" type="button" hidden>關閉環境音</button>
+                <span class="vibe-footnote" data-i18n="vibeDuckHint">有人說話自動閃避淡出</span>
+                <button class="button quiet vibe-off-btn" id="vibeAmbientOffBtn" type="button" hidden data-i18n="vibeAmbOff">關閉環境音</button>
               </div>
-              <p class="vibe-footnote" id="vibeAmbientHint" hidden>僅房主可切換房間環境音</p>
+              <p class="vibe-footnote" id="vibeAmbientHint" hidden data-i18n="vibeAmbHostOnly">僅房主可切換房間環境音</p>
             </div>
           </div>
         </div>
@@ -668,7 +668,7 @@
           <button class="settings-nav-btn" type="button" role="tab" data-stab="video" aria-selected="false" data-i18n="settingsVideoGroup">显卡加速与直播编码</button>
           <button class="settings-nav-btn" type="button" role="tab" data-stab="prefs" aria-selected="false" data-i18n="settingsPrefGroup">房间偏好</button>
         </nav>
-        <div class="settings-version" id="appVersionBadge">Web v2.0.4</div>
+        <div class="settings-version" id="appVersionBadge">Web v2.0.5</div>
       </aside>
 
       <div class="settings-main">
@@ -839,7 +839,7 @@
                 <input id="optOverlay" type="checkbox" checked>
               </label>
               <label class="toggle-row desktop-only-field" id="optPresenceRow" for="optPresence">
-                <span>自動顯示正在玩的遊戲與 5 分鐘掛機狀態</span>
+                <span data-i18n="settingsPresence">自動顯示正在玩的遊戲與 5 分鐘掛機狀態</span>
                 <input id="optPresence" type="checkbox" checked>
               </label>
             </div>
@@ -1338,9 +1338,10 @@
       var testBtn = document.getElementById('slMicTestBtn');
       var barsWrap = document.getElementById('slVizBars');
       var dbEl = document.getElementById('slDbReadout');
-      var slStream = null, slCtx = null, slRaf = 0;
+      var slStream = null, slCtx = null, slRaf = 0, slEpoch = 0, slBusy = false;
 
       function stopSoundLabMic() {
+        slEpoch++;
         var wasActive = Boolean(slStream || slCtx || slRaf);
         if (slRaf) { cancelAnimationFrame(slRaf); slRaf = 0; }
         if (slStream) {
@@ -1378,17 +1379,35 @@
           else playToggleSfx(false);
           return;
         }
+        if (slBusy) return;
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           if (dbEl) dbEl.textContent = slT('slStateUnsupported', '不支持');
           return;
         }
+        var myEpoch = ++slEpoch;
+        slBusy = true;
+        var acquired = null;
         try {
           var micSel = document.getElementById('micSelect');
           var devId = micSel && micSel.value ? micSel.value : '';
-          slStream = await navigator.mediaDevices.getUserMedia({
-            audio: devId ? { deviceId: { exact: devId } } : true,
-            video: false
-          });
+          try {
+            acquired = await navigator.mediaDevices.getUserMedia({
+              audio: devId ? { deviceId: { exact: devId } } : true,
+              video: false
+            });
+          } catch (devErr) {
+            if (devId && (devErr && (devErr.name === 'OverconstrainedError' || devErr.name === 'NotFoundError'))) {
+              acquired = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            } else {
+              throw devErr;
+            }
+          }
+          if (myEpoch !== slEpoch || document.body.dataset.joined === 'true' || document.hidden) {
+            try { acquired.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+            return;
+          }
+          slStream = acquired;
+          acquired = null;
           refreshSoundLabDevices(false);
           var AC = window.AudioContext || window.webkitAudioContext;
           slCtx = new AC();
@@ -1405,7 +1424,7 @@
           else playToggleSfx(true);
 
           function tick() {
-            if (!slStream) return;
+            if (!slStream || myEpoch !== slEpoch) return;
             analyser.getByteFrequencyData(data);
             var sum = 0;
             for (var i = 0; i < bars.length; i++) {
@@ -1420,8 +1439,15 @@
           }
           tick();
         } catch (err) {
-          stopSoundLabMic();
-          if (dbEl) dbEl.textContent = slT('slStateDenied', '未授权');
+          if (acquired) {
+            try { acquired.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+          }
+          if (myEpoch === slEpoch) {
+            stopSoundLabMic();
+            if (dbEl) dbEl.textContent = slT('slStateDenied', '未授权');
+          }
+        } finally {
+          slBusy = false;
         }
       }
 
@@ -1437,6 +1463,6 @@
       window.addEventListener('pagehide', stopSoundLabMic);
     })();
   </script>
-  <script type="module" src="/room.js?v=110"></script>
+  <script type="module" src="/room.js?v=111"></script>
 </body>
 </html>
