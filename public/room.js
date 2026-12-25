@@ -1578,6 +1578,9 @@ async function refreshMembers(r) {
       r.locked = data.locked;
       updateRoomInviteBadge(r);
     }
+    if (room === r && typeof data.engine === 'string' && VALID_ENGINES.includes(data.engine) && r.engine !== data.engine && !r.switchingEngine) {
+      applyEngineSwitch(r, data.engine).catch(() => {});
+    }
     if (room === r && syncNamesFromMap(r, data.members, data.profiles)) {
       roster(r);
       sources(r);
@@ -2934,15 +2937,12 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false) 
     return false;
   }
   if (!forceSame && nextEngine === previousEngine) return false;
-  if (nextEngine === 'agora') {
-    try { await ensureAgoraSdk(); } catch { noteKey('noteNoSdk'); return false; }
-    if (!r?.joined || room !== r || r.switchingEngine) return false;
-  }
 
+  // Acquire the switch lock SYNCHRONOUSLY before any `await` so concurrent WS `engine-changed`
+  // + HTTP `/api/engine` responses can NEVER spawn two Agora clients and trigger UID_CONFLICT.
+  r.switchingEngine = nextEngine;
   const wantsMic = Boolean(r.mic) || Boolean(r.micWanted);
   const wasMicMuted = Boolean(r.mic?.muted) && !micTestState?.pausedRoomMic;
-  await stopMicTest(false);
-  r.switchingEngine = nextEngine;
   r.engine = nextEngine;
   noteKey('engineSwitchingNote', { name: engineFullLabel(nextEngine) });
   controls();
@@ -2950,6 +2950,12 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false) 
   let failure = null;
   let newClient = null;
   try {
+    if (nextEngine === 'agora') {
+      await ensureAgoraSdk();
+      if (room !== r || !r.joined) return false;
+    }
+    await stopMicTest(false);
+    if (room !== r || !r.joined) return false;
     if (r.screen) await stopScreen(r, false);
     if (room !== r) return false;
     // Bumping the epoch silences every handler still bound to the old client,
@@ -3047,14 +3053,17 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false) 
   }
 
   noteError(failure);
-  if (attempt === 0 && !forceSame) {
-    const rolledBack = await applyEngineSwitch(r, previousEngine, 1).catch(() => false);
-    if (!rolledBack && room === r && !r.client) {
-      await leave(false).catch(() => {});
-      noteError(failure);
-      return false;
+  // NEVER silently roll a single client back to `previousEngine` while the server room has moved to `nextEngine`
+  // (that caused split-brain ghost rooms!). Instead retry `nextEngine` once with a short backoff.
+  if (attempt === 0) {
+    const targetRetry = queued || nextEngine;
+    await new Promise(res => setTimeout(res, 750));
+    if (room === r && r.joined) {
+      const retried = await applyEngineSwitch(r, targetRetry, 1, true).catch(() => false);
+      if (retried) return true;
     }
-  } else if (room === r && !r.client) {
+  }
+  if (room === r && !r.client) {
     await leave(false).catch(() => {});
     noteError(failure);
     return false;
@@ -5180,7 +5189,10 @@ if ($('inRoomEngineList')) {
       if ($('roomEngine')) closeDetailsPopover($('roomEngine'));
       action(async () => {
         const res = await api('engine', { engine: next }, r.session);
-        await applyEngineSwitch(r, res?.engine || next);
+        const target = res?.engine || next;
+        if (room === r && r.engine !== target && !r.switchingEngine) {
+          await applyEngineSwitch(r, target);
+        }
       });
     };
   }

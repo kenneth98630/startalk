@@ -1996,10 +1996,16 @@ export class RoomHub extends DurableObject {
       });
       try {
         server.send(JSON.stringify({ type: 'history', messages: this.recentMessages(session.room_code) }));
-        // Always push current rtc-peers snapshot on connect so reconnecting clients never get stuck in a 1-person ghost room.
-        const { peers } = this.collectRtcPeers(session.room_code, server);
-        if (peers.length) {
-          server.send(JSON.stringify({ type: 'rtc-peers', peers }));
+        const rmEng = this.sql.exec('SELECT engine FROM rooms WHERE code = ?', session.room_code).toArray()[0]?.engine || '';
+        if (rmEng) {
+          server.send(JSON.stringify({ type: 'engine-changed', engine: rmEng, snapshot: true }));
+        }
+        // Always push current rtc-peers snapshot on connect for P2P/SFU rooms so reconnecting clients never get stuck in a 1-person ghost room.
+        if (rmEng !== 'agora') {
+          const { peers } = this.collectRtcPeers(session.room_code, server);
+          if (peers.length) {
+            server.send(JSON.stringify({ type: 'rtc-peers', peers }));
+          }
         }
         if (ephemeral.mode === 'spatial') {
           const coords = ephemeral.coords ? [...ephemeral.coords.entries()].map(([uid, p]) => ({ uid, ...p })) : [];
@@ -2651,6 +2657,12 @@ export class RoomHub extends DurableObject {
         this.sql.exec('UPDATE rooms SET engine = ?, seen = ? WHERE code = ?', nextEngine, now, session.room_code);
         const payload = JSON.stringify({ type: 'engine-changed', engine: nextEngine });
         for (const sock of this.ctx.getWebSockets(session.room_code)) {
+          if (nextEngine === 'agora') {
+            try {
+              const sm = sock.deserializeAttachment();
+              if (sm) sock.serializeAttachment({ ...sm, rtcOnline: false, cfSessionId: '', tracks: {} });
+            } catch {}
+          }
           try { sock.send(payload); } catch {}
         }
         return jsonResponse({ ok: true, engine: nextEngine });
@@ -2908,12 +2920,13 @@ export class RoomHub extends DurableObject {
         }, 200, request);
       }
       if (p === '/api/members') {
-        const rm = this.sql.exec('SELECT locked, host_member FROM rooms WHERE code = ?', session.room_code).toArray()[0];
+        const rm = this.sql.exec('SELECT locked, host_member, engine FROM rooms WHERE code = ?', session.room_code).toArray()[0];
         return jsonResponse({
           members: this.activeMembers(session.channel),
           profiles: this.activeProfiles(session.channel),
           locked: Boolean(rm?.locked),
           hostMember: Number(rm?.host_member || 1),
+          engine: rm?.engine || 'agora',
         });
       }
       if (p === '/api/chat/history') {
