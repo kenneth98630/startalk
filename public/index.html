@@ -17,7 +17,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <title>星语 · StarTalk</title>
-  <link rel="stylesheet" href="/style.css?v=114">
+  <link rel="stylesheet" href="/style.css?v=115">
 <link rel="stylesheet" href="/beta.css?v=108"></head>
 <body class="discord-shell" data-joined="false" data-has-stream="false">
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -72,6 +72,7 @@
     <symbol id="i-skip-prev" viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20" fill="currentColor" stroke="none"/><line x1="5" y1="5" x2="5" y2="19"/></symbol>
     <symbol id="i-skip-next" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4" fill="currentColor" stroke="none"/><line x1="19" y1="5" x2="19" y2="19"/></symbol>
     <symbol id="i-repeat" viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
   </svg>
 
   <!-- Single Clean Top Bar (No Duplicate Tabs) -->
@@ -605,6 +606,23 @@
 
         <p id="note" class="notice" role="status"></p>
         <button class="button" id="unmute" type="button" hidden data-i18n="unmuteBtn">点此播放声音</button>
+
+        <!-- Desktop Stream Viewers Indicator (Discord-style, hidden on iOS & when not sharing) -->
+        <div class="stream-viewers-bar" id="streamViewersBar" hidden>
+          <button class="stream-viewers-pill" id="streamViewersBtn" type="button" aria-expanded="false" aria-haspopup="true" data-has-viewers="false">
+            <span class="sv-live-dot" aria-hidden="true"></span>
+            <svg class="icon sv-eye-ic" aria-hidden="true"><use href="#i-eye"/></svg>
+            <span class="sv-avatars" id="streamViewersAvatars" aria-hidden="true"></span>
+            <span class="sv-label" id="streamViewersLabel"></span>
+          </button>
+          <div class="stream-viewers-pop" id="streamViewersPop" hidden role="region" data-i18n-aria="streamViewersTitle" aria-label="正在观看你的直播">
+            <div class="sv-pop-head">
+              <span class="sv-pop-title" data-i18n="streamViewersTitle">正在观看你的直播</span>
+              <span class="sv-pop-count" id="streamViewersPopCount">0</span>
+            </div>
+            <div class="sv-pop-list" id="streamViewersList"></div>
+          </div>
+        </div>
 
         <!-- Bottom Discord Floating Pill Controls -->
         <div class="call-dock dc-call-dock" id="callDock" hidden>
@@ -1541,6 +1559,6 @@
       window.addEventListener('pagehide', stopSoundLabMic);
     })();
   </script>
-  <script type="module" src="/room.js?v=114"></script>
+  <script type="module" src="/room.js?v=115"></script>
 </body>
 </html>

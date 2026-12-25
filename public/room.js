@@ -1,4 +1,4 @@
-import { t, translateServerError, applyTranslations, bindLanguageSelect } from '/i18n.js?v=112';
+import { t, translateServerError, applyTranslations, bindLanguageSelect } from '/i18n.js?v=115';
 import { initVibeModule } from '/vibe.js?v=114';
 import { initSpacesModule } from '/spaces.js?v=111';
 import { attachAiDenoiseChain } from '/ai-denoise.js?v=111';
@@ -140,6 +140,22 @@ const sfx = {
     playStarChime(ac, { freq: 783.99, start: 0.07, duration: 0.26, gain: 0.09, shimmer: 0.15 });
     playStarChime(ac, { freq: 523.25, start: 0.14, duration: 0.34, gain: 0.09, shimmer: 0.12 });
   },
+  // Crisp Discord-inspired starry chime when a viewer tunes into your live stream (desktop only)
+  viewerJoin() {
+    recordSfx('viewerJoin');
+    if (!prefs.sfx) return;
+    const ac = getAudioContext(); if (!ac) return;
+    playStarChime(ac, { freq: 587.33, start: 0.00, duration: 0.16, gain: 0.085, shimmer: 0.20, attack: 0.004 });
+    playStarChime(ac, { freq: 880.00, start: 0.07, duration: 0.24, gain: 0.095, shimmer: 0.24, attack: 0.004 });
+  },
+  // Gentle descending starry mirror when a viewer closes your live stream (desktop only)
+  viewerLeave() {
+    recordSfx('viewerLeave');
+    if (!prefs.sfx) return;
+    const ac = getAudioContext(); if (!ac) return;
+    playStarChime(ac, { freq: 880.00, start: 0.00, duration: 0.15, gain: 0.075, shimmer: 0.14, attack: 0.004 });
+    playStarChime(ac, { freq: 587.33, start: 0.075, duration: 0.22, gain: 0.08, shimmer: 0.10, attack: 0.004 });
+  },
   // Clear starry music-box speaker test
   async testSpeaker(deviceId = '') {
     const ac = getAudioContext(); if (!ac) return;
@@ -204,9 +220,9 @@ const sfx = {
 };
 
 // Recorded StarTalk sound set (/sfx/*.wav). Falls back to the synthesized tones above until a file has loaded.
-const SFX_FILE_NAMES = ['joinRoom', 'leaveRoom', 'micOn', 'micOff', 'deafen', 'undeafen', 'streamOn', 'streamOff', 'chatMsg', 'mentionPing', 'rcRequest', 'testSpeaker', 'toggleOn', 'toggleOff'];
-const SFX_MUTED_WHEN_DEAFENED = new Set(['joinRoom', 'leaveRoom', 'streamOn', 'streamOff', 'chatMsg', 'mentionPing', 'rcRequest']);
-const SFX_FILE_VERSION = '2';
+const SFX_FILE_NAMES = ['joinRoom', 'leaveRoom', 'micOn', 'micOff', 'deafen', 'undeafen', 'streamOn', 'streamOff', 'viewerJoin', 'viewerLeave', 'chatMsg', 'mentionPing', 'rcRequest', 'testSpeaker', 'toggleOn', 'toggleOff'];
+const SFX_MUTED_WHEN_DEAFENED = new Set(['joinRoom', 'leaveRoom', 'streamOn', 'streamOff', 'viewerJoin', 'viewerLeave', 'chatMsg', 'mentionPing', 'rcRequest']);
+const SFX_FILE_VERSION = '3';
 const sfxBuffers = new Map();
 let sfxPreloadStarted = false;
 async function preloadSfxFiles() {
@@ -1370,6 +1386,121 @@ function controls() {
   $('deafenPairWrap')?.classList.toggle('is-off', Boolean(r?.deafened || r?.serverDeafened));
   $('share').setAttribute('aria-pressed', String(Boolean(r?.screen)));
   $('share').title = !canShare ? t('shareDesktopOnlyTitle') : (r?.screen ? t('shareSwitchTitle') : t('shareStartTitle'));
+  updateStreamViewersUI(r);
+}
+
+const isDesktopViewerNoticeSupported = () => !window.iosApp?.isNativeIos && !isIosBrowser && canShare;
+
+function closeStreamViewersPop() {
+  const pop = $('streamViewersPop');
+  const btn = $('streamViewersBtn');
+  if (pop) pop.hidden = true;
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+function updateStreamViewersUI(r, { playDiffSfx = false } = {}) {
+  const bar = $('streamViewersBar');
+  const btn = $('streamViewersBtn');
+  const avWrap = $('streamViewersAvatars');
+  const label = $('streamViewersLabel');
+  const countEl = $('streamViewersPopCount');
+  const listEl = $('streamViewersList');
+  if (!bar) return;
+
+  if (!r?.joined || !r.screen || !isDesktopViewerNoticeSupported()) {
+    bar.hidden = true;
+    closeStreamViewersPop();
+    if (r?.myStreamViewers) r.myStreamViewers.clear();
+    return;
+  }
+
+  const myScreenUid = r.uid + 1;
+  const nextSet = new Set();
+  if (r.watchers instanceof Map) {
+    for (const [uid, target] of r.watchers.entries()) {
+      if (uid !== r.uid && target === myScreenUid) nextSet.add(uid);
+    }
+  }
+
+  if (playDiffSfx && r.myStreamViewers instanceof Set) {
+    let anyJoined = false;
+    let anyLeft = false;
+    for (const uid of nextSet) {
+      if (!r.myStreamViewers.has(uid)) { anyJoined = true; break; }
+    }
+    for (const uid of r.myStreamViewers) {
+      if (!nextSet.has(uid)) { anyLeft = true; break; }
+    }
+    if (anyJoined) sfx.viewerJoin();
+    else if (anyLeft) sfx.viewerLeave();
+  }
+  r.myStreamViewers = nextSet;
+
+  const viewerUids = [...nextSet];
+  const n = viewerUids.length;
+  bar.hidden = false;
+  if (btn) btn.dataset.hasViewers = String(n > 0);
+  if (label) {
+    const livePrefix = t('streamViewersLive');
+    const countTxt = n > 0 ? t('streamViewersCount', { n }) : t('streamViewersZero');
+    label.textContent = `${livePrefix} · ${countTxt}`;
+  }
+  if (countEl) countEl.textContent = String(n);
+
+  if (avWrap) {
+    const miniNodes = viewerUids.slice(0, 3).map(uid => {
+      const nick = displayName(r, uid);
+      const prof = r.profiles?.get(uid);
+      const av = resolveAvatar(prof?.avatar, prof?.bg, nick);
+      const chip = document.createElement('span');
+      chip.className = 'sv-av';
+      if (av.bg) chip.style.background = av.bg;
+      if (av.circleSrc) {
+        const img = document.createElement('img');
+        img.src = av.circleSrc;
+        img.alt = '';
+        chip.appendChild(img);
+      } else {
+        chip.textContent = av.initial;
+      }
+      return chip;
+    });
+    avWrap.replaceChildren(...miniNodes);
+  }
+
+  if (listEl) {
+    if (n === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'sv-pop-empty';
+      empty.textContent = t('streamViewersEmpty');
+      listEl.replaceChildren(empty);
+    } else {
+      const rows = viewerUids.map(uid => {
+        const nick = displayName(r, uid);
+        const prof = r.profiles?.get(uid);
+        const av = resolveAvatar(prof?.avatar, prof?.bg, nick);
+        const row = document.createElement('div');
+        row.className = 'sv-pop-row';
+        const avEl = document.createElement('span');
+        avEl.className = 'sv-pop-av';
+        if (av.bg) avEl.style.background = av.bg;
+        if (av.circleSrc) {
+          const img = document.createElement('img');
+          img.src = av.circleSrc;
+          img.alt = nick;
+          avEl.appendChild(img);
+        } else {
+          avEl.textContent = av.initial;
+        }
+        const nameEl = document.createElement('span');
+        nameEl.className = 'sv-pop-name';
+        nameEl.textContent = nick;
+        row.append(avEl, nameEl);
+        return row;
+      });
+      listEl.replaceChildren(...rows);
+    }
+  }
 }
 
 async function action(fn) {
@@ -1845,6 +1976,7 @@ function roster(r) {
   people.replaceChildren(...rows);
   renderVoiceGrid(r, members);
   spacesMod?.onRosterChanged?.();
+  updateStreamViewersUI(r);
   pushDesktopOverlay(r);
 }
 
@@ -3019,6 +3151,7 @@ async function join() {
       fetchingMembers: false,
       chatIds: new Set(),
       watchers: new Map(),
+      myStreamViewers: new Set(),
       lastReportedWatch: -1,
       chatWs: null,
       chatRetry: null,
@@ -3256,6 +3389,8 @@ async function stopScreen(r, playSound = true) {
   s.video.close(); s.audio?.close();
   try { await s.client.leave(); } finally {
     if (playSound && wasPublished && room === r) sfx.streamOff();
+    if (r.myStreamViewers) r.myStreamViewers.clear();
+    updateStreamViewersUI(r);
     updateCodecHint();
     schedule(r);
     controls();
@@ -3924,6 +4059,7 @@ async function share() {
       }).catch(() => {});
     }
     sfx.streamOn();
+    updateStreamViewersUI(r);
     if (a) {
       noteKey(isolateFallback ? 'pickerIsolateFallbackNote' : 'noteShareWithAudio');
     } else if (v?._audioFailReason && v._audioFailReason !== 'no-audio-track') {
@@ -5052,6 +5188,27 @@ if ($('inRoomEngineList')) {
 for (const [id, fn] of Object.entries({ share, stopShare: () => stopScreen(room), leave })) {
   if ($(id)) $(id).onclick = () => action(fn);
 }
+if ($('streamViewersBtn')) {
+  $('streamViewersBtn').addEventListener('click', e => {
+    e.stopPropagation();
+    const pop = $('streamViewersPop');
+    const btn = $('streamViewersBtn');
+    if (!pop || !btn) return;
+    const nextOpen = pop.hidden;
+    pop.hidden = !nextOpen;
+    btn.setAttribute('aria-expanded', String(nextOpen));
+    if (nextOpen && room) updateStreamViewersUI(room);
+  });
+  document.addEventListener('pointerdown', e => {
+    const bar = $('streamViewersBar');
+    const pop = $('streamViewersPop');
+    if (!pop || pop.hidden) return;
+    if (bar && !bar.contains(e.target)) closeStreamViewersPop();
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') closeStreamViewersPop();
+  });
+}
 function bindLongPressAction(btn, { onLongPress, onClick, delayMs = 400 }) {
   if (!btn) return;
   let lpTimer = null;
@@ -6037,6 +6194,7 @@ function connectChat(r, isReconnect = false) {
             r.watchers.set(uid, target);
           }
         }
+        updateStreamViewersUI(r, { playDiffSfx: true });
         pushDesktopOverlay(r);
       } else if (msg.type === 'rtc-peers' || msg.type === 'rtc-signal' || msg.type === 'sfu-reset') {
         // The voice client owns the track map; Agora clients ignore this.

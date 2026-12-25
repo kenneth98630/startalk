@@ -11395,6 +11395,199 @@ html[data-theme] .aab-stage-right #slSourceDrop {
   }
 }
 
+/* Desktop Stream Viewers Indicator (Discord-style pill & popover; hidden on iOS / fullscreen) */
+html[data-theme] .stream-viewers-bar {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 100%;
+  margin: 0 0 6px;
+  padding: 0 12px;
+  box-sizing: border-box;
+  z-index: 44;
+  flex: 0 0 auto;
+  pointer-events: none;
+}
+html[data-theme] .stream-viewers-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 0 12px 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--pl-border);
+  background: var(--pl-card);
+  color: var(--pl-fg-muted);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: var(--pl-shadow-sm);
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease, transform 140ms ease;
+}
+html[data-theme] .stream-viewers-pill:hover {
+  background: var(--pl-control);
+  color: var(--pl-fg);
+}
+html[data-theme] .stream-viewers-pill[data-has-viewers="true"] {
+  border-color: var(--pl-sky-ring, var(--pl-border));
+  color: var(--pl-fg);
+}
+html[data-theme] .stream-viewers-pill .sv-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--pl-pink);
+  flex: none;
+}
+html[data-theme] .stream-viewers-pill[data-has-viewers="true"] .sv-live-dot {
+  background: var(--pl-mint, #34d399);
+}
+html[data-theme] .stream-viewers-pill .sv-eye-ic {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  opacity: 0.85;
+}
+html[data-theme] .stream-viewers-pill .sv-avatars {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+html[data-theme] .stream-viewers-pill .sv-avatars:empty {
+  display: none;
+}
+html[data-theme] .stream-viewers-pill .sv-av {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1.5px solid var(--pl-card);
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 800;
+  color: var(--pl-fg);
+  background: var(--pl-control);
+  margin-left: -5px;
+  flex: none;
+}
+html[data-theme] .stream-viewers-pill .sv-av:first-child {
+  margin-left: 0;
+}
+html[data-theme] .stream-viewers-pill .sv-av img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+html[data-theme] .stream-viewers-pill .sv-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-theme] .stream-viewers-pop {
+  pointer-events: auto;
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%);
+  width: min(248px, calc(100vw - 24px));
+  padding: 10px 12px;
+  border-radius: 16px;
+  border: 1px solid var(--pl-border);
+  background: var(--pl-card);
+  color: var(--pl-fg);
+  box-shadow: var(--pl-shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.24));
+  z-index: 60;
+}
+html[data-theme] .sv-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--pl-border);
+}
+html[data-theme] .sv-pop-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--pl-fg);
+}
+html[data-theme] .sv-pop-count {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--pl-control);
+  color: var(--pl-fg-muted);
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+html[data-theme] .sv-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+html[data-theme] .sv-pop-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 4px;
+  border-radius: 10px;
+}
+html[data-theme] .sv-pop-av {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  overflow: hidden;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--pl-fg);
+  background: var(--pl-control);
+}
+html[data-theme] .sv-pop-av img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+html[data-theme] .sv-pop-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--pl-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+html[data-theme] .sv-pop-empty {
+  margin: 4px 0 2px;
+  font-size: 12px;
+  color: var(--pl-fg-muted);
+  text-align: center;
+}
+html[data-ios-app="true"] #streamViewersBar,
+html[data-theme] body[data-stage-fullscreen="true"] #streamViewersBar,
+html[data-theme] body[data-joined="false"] #streamViewersBar {
+  display: none !important;
+}
+
 /* Absolute final [hidden] ironclad guard (MUST stay at very end of style.css) */
 html[data-theme] [hidden],
 html[data-theme] body.discord-shell[data-joined="true"] [hidden],
@@ -11402,6 +11595,8 @@ html[data-theme] body.discord-shell[data-joined="true"] #topMoreWrap[hidden],
 html[data-theme] body.discord-shell[data-joined="true"] #topMorePopover[hidden],
 html[data-theme] body.discord-shell[data-joined="true"] #topSpacesPopover[hidden],
 html[data-theme] body.discord-shell[data-joined="true"] #topVibePopover[hidden],
+html[data-theme] body.discord-shell[data-joined="true"] #streamViewersBar[hidden],
+html[data-theme] body.discord-shell[data-joined="true"] #streamViewersPop[hidden],
 html[data-theme] body.discord-shell[data-joined="true"] #stageTopbar[hidden],
 html[data-theme] body.discord-shell[data-joined="true"] #stageAcPill[hidden],
 html[data-theme] body.discord-shell[data-joined="true"] #stageMultiBtn[hidden],

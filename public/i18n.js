@@ -420,6 +420,11 @@ const MESSAGES = {
     musicPlayFailed: '音频加载失败，可切下一首或重新点歌',
     musicYtNoEmbed: '此 YouTube 视频禁止外部嵌入播放，请换一个链接',
     musicYtErr: '无法加载 YouTube（需可访问 YouTube 的网络）',
+    streamViewersZero: '暂无观众',
+    streamViewersCount: '{n} 人正在观看',
+    streamViewersTitle: '正在观看你的直播',
+    streamViewersEmpty: '还没有人点开你的直播画面',
+    streamViewersLive: '直播中',
   },
 
   'zh-TW': {
@@ -830,6 +835,11 @@ const MESSAGES = {
     musicPlayFailed: '音訊載入失敗，可切下一首或重新點歌',
     musicYtNoEmbed: '此 YouTube 影片禁止外部嵌入播放，請換一個連結',
     musicYtErr: '無法載入 YouTube（需可存取 YouTube 的網路）',
+    streamViewersZero: '暫無觀眾',
+    streamViewersCount: '{n} 人正在觀看',
+    streamViewersTitle: '正在觀看你的直播',
+    streamViewersEmpty: '還沒有人點開你的直播畫面',
+    streamViewersLive: '直播中',
   },
 
   en: {
@@ -1240,6 +1250,11 @@ const MESSAGES = {
     musicPlayFailed: 'Audio playback failed — try skipping or re-adding',
     musicYtNoEmbed: 'This YouTube video disables embedding — try another link',
     musicYtErr: 'Cannot load YouTube (check network access)',
+    streamViewersZero: 'No viewers yet',
+    streamViewersCount: '{n} watching',
+    streamViewersTitle: 'Watching your stream',
+    streamViewersEmpty: 'No one is watching your stream yet',
+    streamViewersLive: 'LIVE',
   },
 };
 
