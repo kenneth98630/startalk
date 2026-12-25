@@ -1,5 +1,5 @@
 import { t, translateServerError, applyTranslations, bindLanguageSelect } from '/i18n.js?v=112';
-import { initVibeModule } from '/vibe.js?v=112';
+import { initVibeModule } from '/vibe.js?v=114';
 import { initSpacesModule } from '/spaces.js?v=111';
 import { attachAiDenoiseChain } from '/ai-denoise.js?v=111';
 import {
@@ -2658,7 +2658,10 @@ async function wrapMicAudioWithGain(engine, audioTrack) {
       const m = Boolean(muted);
       isMicMuted = m;
       try { raw.enabled = !m; } catch {}
-      try { await audioTrack.setMuted?.(m); } catch {}
+      // Do not call Agora MicrophoneAudioTrack.setMuted(true) when wrapped in WebAudio, as Agora SDK may recreate the underlying track and detach MediaStreamAudioSourceNode.
+      if (engine !== 'agora') {
+        try { await audioTrack.setMuted?.(m); } catch {}
+      }
       if (ctx && ctx.state !== 'closed') {
         try {
           if (m && ctx.state === 'running') await ctx.suspend();
@@ -2766,6 +2769,8 @@ async function teardownVoice(r) {
   r.mic = null;
   clearInterval(r.vadTimer);
   clearTimeout(r.retry);
+  clearTimeout(r.agoraRetryTimer);
+  clearTimeout(r.sfuResetRetry);
   r.vadTimer = null;
   r.retry = null;
   r.sync = Promise.resolve();
@@ -3968,6 +3973,8 @@ async function handleSessionExpired(r) {
   if (code && now - lastAutoRejoinAt > 15000) {
     autoRejoining = true;
     lastAutoRejoinAt = now;
+    const prevStartMuted = startMuted;
+    const prevStartDeaf = startDeaf;
     try {
       await leave(false);
       legacyInvite = '';
@@ -3976,9 +3983,15 @@ async function handleSessionExpired(r) {
       startMuted = !wantMic;
       startDeaf = wantDeaf;
       await join();
+      startMuted = prevStartMuted;
+      startDeaf = prevStartDeaf;
+      controls();
       if (room?.joined) noteKey('sessionAutoRejoinedNote');
       return;
     } catch {
+      startMuted = prevStartMuted;
+      startDeaf = prevStartDeaf;
+      controls();
       // Room closed, locked, or offline — fall through to clean leave alert.
     } finally {
       autoRejoining = false;

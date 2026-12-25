@@ -76,6 +76,7 @@ export function initMusicBot(ctx) {
     playing: false,
     position: 0,
     updatedAt: 0,
+    playId: 1,
     loopMode: 'list',
   };
   let clockSkewMs = 0;
@@ -84,11 +85,16 @@ export function initMusicBot(ctx) {
   let activeTrackId = '';
   let activeProvider = '';
   let biliAudio = null;
+  let biliEmbedEl = null;
+  let biliEmbedSrc = '';
+  let biliEmbedStartedPos = 0;
+  let biliEmbedStartedAt = 0;
   let biliRefreshTriedId = '';
   let ytPlayer = null;
   let ytReady = false;
   let ytPendingLoad = null;
   let ytMountEl = null;
+  let ytAutoplayWatch = null;
   let progressTimer = null;
   let duckTimer = null;
   let isDucked = false;
@@ -129,6 +135,14 @@ export function initMusicBot(ctx) {
         biliAudio.muted = v <= 0.001;
       } catch {}
     }
+    if (activeProvider === 'bilibili-embed') {
+      const trk = currentTrack();
+      if (v <= 0.001 || !state.playing) {
+        stopBiliEmbed();
+      } else if (trk && !biliEmbedEl) {
+        playBilibiliEmbed(trk, expectedPosition(), true);
+      }
+    }
     if (ytPlayer && ytReady) {
       try {
         const pct = Math.round(v * 100);
@@ -147,7 +161,21 @@ export function initMusicBot(ctx) {
     try { biliAudio.setSinkId(sink).catch(() => {}); } catch {}
   }
 
+  function stopBiliEmbed() {
+    biliEmbedSrc = '';
+    biliEmbedStartedPos = 0;
+    biliEmbedStartedAt = 0;
+    if (!biliEmbedEl) return;
+    try {
+      const ifr = biliEmbedEl.querySelector('iframe');
+      if (ifr) ifr.src = 'about:blank';
+      biliEmbedEl.remove();
+    } catch {}
+    biliEmbedEl = null;
+  }
+
   function stopBiliAudio() {
+    stopBiliEmbed();
     if (!biliAudio) return;
     try {
       biliAudio.onended = null;
@@ -161,6 +189,8 @@ export function initMusicBot(ctx) {
   }
 
   function destroyYtPlayer() {
+    clearTimeout(ytAutoplayWatch);
+    ytAutoplayWatch = null;
     ytReady = false;
     ytPendingLoad = null;
     if (ytPlayer) {
@@ -171,6 +201,21 @@ export function initMusicBot(ctx) {
       try { ytMountEl.remove(); } catch {}
       ytMountEl = null;
     }
+  }
+
+  function armYtAutoplayWatchdog(trackId) {
+    clearTimeout(ytAutoplayWatch);
+    ytAutoplayWatch = setTimeout(() => {
+      if (activeTrackId !== trackId || activeProvider !== 'youtube' || !state.playing) return;
+      if (!ytPlayer || !ytReady) return;
+      try {
+        const code = ytPlayer.getPlayerState?.();
+        if (code === -1 || code === 5 || code === 2) {
+          autoplayBlocked = true;
+          renderUI();
+        }
+      } catch {}
+    }, 2000);
   }
 
   function stopProgressTimer() {
@@ -209,6 +254,11 @@ export function initMusicBot(ctx) {
         if (Math.abs((biliAudio.currentTime || 0) - target) > 2.4) {
           try { biliAudio.currentTime = target; } catch {}
         }
+      } else if (activeProvider === 'bilibili-embed') {
+        const dur = Number(trk.duration || 0);
+        if (dur > 0 && target >= dur + 1.5 && activeTrackId === trk.id) {
+          sendWs({ type: 'music-cmd', action: 'track-ended', trackId: trk.id, playId: state.playId });
+        }
       } else if (activeProvider === 'youtube' && ytPlayer && ytReady) {
         try {
           const ytState = ytPlayer.getPlayerState?.();
@@ -221,6 +271,50 @@ export function initMusicBot(ctx) {
     }, 1000);
   }
 
+  function playBilibiliEmbed(trk, pos, shouldPlay) {
+    destroyYtPlayer();
+    if (biliAudio) {
+      try { biliAudio.pause(); biliAudio.removeAttribute('src'); biliAudio.load(); } catch {}
+      biliAudio = null;
+    }
+    activeProvider = 'bilibili-embed';
+    inlineError = '';
+    autoplayBlocked = false;
+
+    if (!shouldPlay || effectiveVolume() <= 0.001) {
+      stopBiliEmbed();
+      return;
+    }
+    const idParam = trk.bvid
+      ? `bvid=${encodeURIComponent(trk.bvid)}`
+      : (trk.aid ? `aid=${Math.floor(Number(trk.aid) || 0)}` : '');
+    if (!idParam) {
+      inlineError = tt('musicBiliStreamErr', '無法載入 B站 音訊串流');
+      renderUI();
+      return;
+    }
+    const startSec = Math.max(0, Math.floor(Number(pos) || 0));
+    const url = `https://player.bilibili.com/player.html?${idParam}&page=${trk.page || 1}&danmaku=0&autoplay=1&t=${startSec}`;
+    if (biliEmbedEl && biliEmbedSrc === url) return;
+    stopBiliEmbed();
+    biliEmbedSrc = url;
+    biliEmbedStartedPos = startSec;
+    biliEmbedStartedAt = Date.now();
+
+    const host = document.createElement('div');
+    host.id = 'musicBiliEmbedHost';
+    host.style.cssText = 'position:fixed;right:0;bottom:0;width:240px;height:135px;opacity:0.001;pointer-events:none;overflow:hidden;z-index:-1;';
+    const ifr = document.createElement('iframe');
+    ifr.src = url;
+    ifr.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+    ifr.setAttribute('allow', 'autoplay');
+    ifr.setAttribute('referrerpolicy', 'no-referrer');
+    ifr.style.cssText = 'width:240px;height:135px;border:0;';
+    host.appendChild(ifr);
+    document.body.appendChild(host);
+    biliEmbedEl = host;
+  }
+
   async function playBilibiliTrack(trk, pos, shouldPlay) {
     destroyYtPlayer();
     activeProvider = 'bilibili';
@@ -228,17 +322,22 @@ export function initMusicBot(ctx) {
     if (!r?.session) return;
 
     let src = trk.streamUrl || '';
-    if (!src && trk.url) {
+    if (!src && !trk.embedFallback && trk.url) {
       try {
         const res = await apiFn('music/resolve', { url: trk.url, refreshOnly: true }, r.session);
         if (res?.track?.streamUrl) src = res.track.streamUrl;
       } catch {}
     }
     if (!src) {
+      if (trk.bvid || trk.aid) {
+        playBilibiliEmbed(trk, pos, shouldPlay);
+        return;
+      }
       inlineError = tt('musicBiliStreamErr', '無法載入 B站 音訊串流');
       renderUI();
       return;
     }
+    stopBiliEmbed();
 
     const fullUrl = src + (src.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(r.session);
     if (!biliAudio) {
@@ -252,7 +351,7 @@ export function initMusicBot(ctx) {
     const trackId = trk.id;
     audio.onended = () => {
       if (activeTrackId === trackId && state.playing) {
-        sendWs({ type: 'music-cmd', action: 'track-ended', trackId });
+        sendWs({ type: 'music-cmd', action: 'track-ended', trackId, playId: state.playId });
       }
     };
     audio.onloadedmetadata = () => {
@@ -275,6 +374,13 @@ export function initMusicBot(ctx) {
             return;
           }
         } catch {}
+      }
+      // If direct audio failed (e.g. CDN expired or blocked), fall back seamlessly to official Bilibili embed player
+      if (trk.bvid || trk.aid) {
+        trk.streamUrl = '';
+        trk.embedFallback = true;
+        playBilibiliEmbed(trk, expectedPosition(), state.playing);
+        return;
       }
       inlineError = tt('musicPlayFailed', '音訊載入失敗，可切下一首或重新點歌');
       renderUI();
@@ -313,8 +419,12 @@ export function initMusicBot(ctx) {
 
     if (ytPlayer && ytReady) {
       try {
-        if (shouldPlay) ytPlayer.loadVideoById({ videoId: trk.videoId, startSeconds: pos });
-        else ytPlayer.cueVideoById({ videoId: trk.videoId, startSeconds: pos });
+        if (shouldPlay) {
+          ytPlayer.loadVideoById({ videoId: trk.videoId, startSeconds: pos });
+          armYtAutoplayWatchdog(trackId);
+        } else {
+          ytPlayer.cueVideoById({ videoId: trk.videoId, startSeconds: pos });
+        }
         applyEffectiveVolume();
         return;
       } catch {}
@@ -373,6 +483,7 @@ export function initMusicBot(ctx) {
               } else if (state.playing) {
                 if (targetPos > 1) ev.target.seekTo?.(targetPos, true);
                 ev.target.playVideo?.();
+                armYtAutoplayWatchdog(activeTrackId);
               } else {
                 ev.target.pauseVideo?.();
               }
@@ -382,19 +493,29 @@ export function initMusicBot(ctx) {
             if (activeProvider !== 'youtube') return;
             const stCode = ev.data;
             if (stCode === 1) { // PLAYING
+              clearTimeout(ytAutoplayWatch);
               autoplayBlocked = false;
               inlineError = '';
               applyEffectiveVolume();
               const cur = currentTrack();
               const dur = Math.round(Number(ev.target.getDuration?.() || 0));
-              if (cur && dur > 0 && !cur.duration) {
-                sendWs({ type: 'music-cmd', action: 'set-duration', trackId: cur.id, duration: dur });
+              const vdata = ev.target.getVideoData?.() || {};
+              const needDur = cur && dur > 0 && !cur.duration;
+              const needTitle = cur && vdata.title && cur.title.startsWith('YouTube (');
+              if (needDur || needTitle) {
+                sendWs({
+                  type: 'music-cmd',
+                  action: 'set-meta',
+                  trackId: cur.id,
+                  ...(needDur ? { duration: dur } : {}),
+                  ...(needTitle ? { title: vdata.title, author: vdata.author || '' } : {}),
+                });
               }
               renderUI();
             } else if (stCode === 0) { // ENDED
               const cur = currentTrack();
               if (cur && state.playing) {
-                sendWs({ type: 'music-cmd', action: 'track-ended', trackId: cur.id });
+                sendWs({ type: 'music-cmd', action: 'track-ended', trackId: cur.id, playId: state.playId });
               }
             }
           },
@@ -433,8 +554,17 @@ export function initMusicBot(ctx) {
     if (trackChanged) {
       if (trk.provider === 'bilibili') playBilibiliTrack(trk, pos, state.playing);
       else if (trk.provider === 'youtube') playYouTubeTrack(trk, pos, state.playing);
+    } else if (trk.provider === 'bilibili' && activeProvider === 'bilibili-embed') {
+      if (!state.playing) {
+        stopBiliEmbed();
+      } else {
+        const estEmbedPos = biliEmbedEl ? (biliEmbedStartedPos + Math.max(0, (Date.now() - biliEmbedStartedAt) / 1000)) : -999;
+        if (!biliEmbedEl || Math.abs(estEmbedPos - pos) > 3.5) {
+          playBilibiliEmbed(trk, pos, true);
+        }
+      }
     } else if (trk.provider === 'bilibili' && biliAudio) {
-      if (Math.abs((biliAudio.currentTime || 0) - pos) > 1.8 && biliAudio.readyState >= 1) {
+      if ((biliAudio.ended || Math.abs((biliAudio.currentTime || 0) - pos) > 1.8) && biliAudio.readyState >= 1) {
         try { biliAudio.currentTime = pos; } catch {}
       }
       if (state.playing && biliAudio.paused) {
@@ -450,10 +580,16 @@ export function initMusicBot(ctx) {
       }
     } else if (trk.provider === 'youtube' && ytPlayer && ytReady) {
       try {
+        const ytSt = ytPlayer.getPlayerState?.();
         const cur = Number(ytPlayer.getCurrentTime?.() || 0);
-        if (Math.abs(cur - pos) > 2.0) ytPlayer.seekTo?.(pos, true);
-        if (state.playing) ytPlayer.playVideo?.();
-        else ytPlayer.pauseVideo?.();
+        if (ytSt === 0 || Math.abs(cur - pos) > 2.0) ytPlayer.seekTo?.(pos, true);
+        if (state.playing) {
+          ytPlayer.playVideo?.();
+          armYtAutoplayWatchdog(trk.id);
+        } else {
+          clearTimeout(ytAutoplayWatch);
+          ytPlayer.pauseVideo?.();
+        }
       } catch {}
     }
 
@@ -733,6 +869,10 @@ export function initMusicBot(ctx) {
     if (seek && !seek.dataset.bound) {
       seek.dataset.bound = '1';
       seek.onpointerdown = () => { seekingLocal = true; };
+      const endSeekDrag = () => { seekingLocal = false; };
+      seek.onpointerup = endSeekDrag;
+      seek.onpointercancel = endSeekDrag;
+      seek.onblur = endSeekDrag;
       seek.oninput = () => {
         if ($('musicTimeCur')) $('musicTimeCur').textContent = formatTime(seek.value);
       };
@@ -821,6 +961,7 @@ export function initMusicBot(ctx) {
         playing: Boolean(msg.state.playing),
         position: Number(msg.state.position) || 0,
         updatedAt: Number(msg.state.updatedAt) || Date.now(),
+        playId: Number(msg.state.playId) || 1,
         loopMode: ['list', 'one', 'off'].includes(msg.state.loopMode) ? msg.state.loopMode : 'list',
       };
       syncPlaybackToState();
@@ -840,7 +981,7 @@ export function initMusicBot(ctx) {
   }
 
   function onLeaveRoom() {
-    state = { locked: false, queue: [], currentIndex: -1, playing: false, position: 0, updatedAt: 0, loopMode: 'list' };
+    state = { locked: false, queue: [], currentIndex: -1, playing: false, position: 0, updatedAt: 0, playId: 1, loopMode: 'list' };
     teardownEngines();
     renderUI();
   }

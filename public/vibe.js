@@ -1,5 +1,5 @@
 // StarTalk v2.1.0 — Vibe Module (RMS Breathing Voice Ring, Synced Music Bot, Ambient Auto-Ducking, Physics Sticker Throw)
-import { initMusicBot } from '/music.js?v=112';
+import { initMusicBot } from '/music.js?v=114';
 
 const AMBIENT_SCENES = [
   { id: 'rain', label: '深夜細雨' },

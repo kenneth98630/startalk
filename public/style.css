@@ -10976,14 +10976,21 @@ html[data-theme] .chat-composer-pill #chatInput {
     display: inline-flex !important;
   }
   html[data-theme] body[data-joined="true"] #topMorePopover,
-  html[data-theme] body[data-joined="true"] #topSpacesPopover,
-  html[data-theme] body[data-joined="true"] #topVibePopover {
+  html[data-theme] body[data-joined="true"] #topSpacesPopover {
     position: fixed !important;
     top: calc(58px + env(safe-area-inset-top, 0px)) !important;
     right: 12px !important;
     left: auto !important;
     inset-inline: auto 12px !important;
     width: min(260px, calc(100vw - 24px)) !important;
+  }
+  html[data-theme] body[data-joined="true"] #topVibePopover {
+    position: fixed !important;
+    top: calc(58px + env(safe-area-inset-top, 0px)) !important;
+    right: 12px !important;
+    left: auto !important;
+    inset-inline: auto 12px !important;
+    width: min(320px, calc(100vw - 24px)) !important;
   }
   html[data-theme] body[data-joined="true"] #toggleChat .dc-top-label {
     display: none !important;
