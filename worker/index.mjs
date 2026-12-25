@@ -1308,7 +1308,24 @@ export class RoomHub extends DurableObject {
       this.broadcastWatchers(session.room_code);
       return;
     }
+    if (data?.type === 'rtc-leave') {
+      ws.serializeAttachment({
+        ...meta,
+        uid: session.member * 2,
+        rtcOnline: false,
+        cfSessionId: '',
+        tracks: {},
+      });
+      const rmEng = this.sql.exec('SELECT engine FROM rooms WHERE code = ?', session.room_code).toArray()[0]?.engine || '';
+      if (rmEng !== 'agora') this.broadcastRtcPeers(session.room_code);
+      return;
+    }
     if (data?.type === 'rtc-join') {
+      const rmEng = this.sql.exec('SELECT engine FROM rooms WHERE code = ?', session.room_code).toArray()[0]?.engine || '';
+      if (rmEng === 'agora') {
+        try { ws.send(JSON.stringify({ type: 'engine-changed', engine: 'agora', snapshot: true })); } catch {}
+        return;
+      }
       const ownedCfSid = String(session.cf_session_id || '').slice(0, 128);
       const clientCfSid = typeof data.cfSessionId === 'string' ? data.cfSessionId.trim() : '';
       if (clientCfSid && !ownedCfSid) {
@@ -1330,6 +1347,8 @@ export class RoomHub extends DurableObject {
       return;
     }
     if (data?.type === 'rtc-tracks') {
+      const rmEng = this.sql.exec('SELECT engine FROM rooms WHERE code = ?', session.room_code).toArray()[0]?.engine || '';
+      if (rmEng === 'agora') return;
       const ownedCfSid = String(session.cf_session_id || '').slice(0, 128);
       const clientCfSid = typeof data.cfSessionId === 'string' ? data.cfSessionId.trim() : '';
       if (clientCfSid && !ownedCfSid) {
@@ -1350,6 +1369,8 @@ export class RoomHub extends DurableObject {
     }
     if (data?.type === 'rtc-signal') {
       if (!this.allowRate(this.rtcSignalRate, session.id, 120, 5000, now)) return;
+      const rmEng = this.sql.exec('SELECT engine FROM rooms WHERE code = ?', session.room_code).toArray()[0]?.engine || '';
+      if (rmEng === 'agora') return;
       const toUid = Number(data.toUid);
       if (!Number.isFinite(toUid) || !data.signal) return;
       const msg = JSON.stringify({
@@ -2657,12 +2678,10 @@ export class RoomHub extends DurableObject {
         this.sql.exec('UPDATE rooms SET engine = ?, seen = ? WHERE code = ?', nextEngine, now, session.room_code);
         const payload = JSON.stringify({ type: 'engine-changed', engine: nextEngine });
         for (const sock of this.ctx.getWebSockets(session.room_code)) {
-          if (nextEngine === 'agora') {
-            try {
-              const sm = sock.deserializeAttachment();
-              if (sm) sock.serializeAttachment({ ...sm, rtcOnline: false, cfSessionId: '', tracks: {} });
-            } catch {}
-          }
+          try {
+            const sm = sock.deserializeAttachment();
+            if (sm) sock.serializeAttachment({ ...sm, rtcOnline: false, cfSessionId: '', tracks: {} });
+          } catch {}
           try { sock.send(payload); } catch {}
         }
         return jsonResponse({ ok: true, engine: nextEngine });
@@ -2971,6 +2990,14 @@ export class RoomHub extends DurableObject {
           this.broadcastRcHosts(session.room_code);
           this.broadcastRcPeerLeft(session.room_code, selfUid);
         }
+      }
+      if (p === '/api/sample') {
+        const rm = this.sql.exec('SELECT engine, host_member FROM rooms WHERE code = ?', session.room_code).toArray()[0];
+        return jsonResponse({
+          ok: true,
+          engine: rm?.engine || 'agora',
+          hostMember: Number(rm?.host_member || 1),
+        });
       }
       return jsonResponse({ ok: true });
     }

@@ -10292,11 +10292,13 @@ html[data-theme="dark"] .spatial-name {
   touch-action: manipulation;
 }
 
-/* #3: Subtle Zero-Click Presence Pill on Voice Cards */
+/* #3: Subtle Zero-Click Presence Pill on Voice Cards (top-left so it never overlaps top-right Live button) */
 html[data-theme] .dc-voice-presence {
   position: absolute;
-  top: 12px;
-  right: 12px;
+  top: 10px;
+  left: 10px;
+  right: auto;
+  z-index: 2;
   padding: 4px 8px;
   border-radius: 9999px;
   font-size: 11px;
@@ -10305,7 +10307,7 @@ html[data-theme] .dc-voice-presence {
   background: var(--pl-card);
   border: 1px solid var(--pl-border);
   pointer-events: none;
-  max-width: 65%;
+  max-width: calc(100% - 118px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

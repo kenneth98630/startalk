@@ -1564,8 +1564,14 @@ function syncNamesFromMap(r, membersObj, profilesObj) {
 }
 
 async function refreshMembers(r) {
-  if (room !== r || !r.joined || r.fetchingMembers) return;
+  if (room !== r || !r.joined) return;
+  if (r.fetchingMembers) {
+    // Queue one follow-up fetch so 3-4 simultaneous joins/switches never drop member #3/#4's profile or engine sync.
+    r.needRefreshMembers = true;
+    return;
+  }
   r.fetchingMembers = true;
+  r.needRefreshMembers = false;
   try {
     const data = await api('members', {}, r.session);
     if (room === r && Number.isFinite(Number(data.hostMember)) && Number(r.hostMember || 1) !== Number(data.hostMember)) {
@@ -1591,6 +1597,10 @@ async function refreshMembers(r) {
     }
   } finally {
     r.fetchingMembers = false;
+    if (room === r && r.joined && r.needRefreshMembers) {
+      r.needRefreshMembers = false;
+      refreshMembers(r);
+    }
   }
 }
 
@@ -2910,10 +2920,13 @@ async function teardownVoice(r) {
   r.retry = null;
   r.sync = Promise.resolve();
   if (Array.isArray(r.wsQueue) && r.wsQueue.length) {
-    r.wsQueue = r.wsQueue.filter(m => !['rtc-join', 'rtc-tracks', 'rtc-signal'].includes(m?.type));
+    r.wsQueue = r.wsQueue.filter(m => !['rtc-join', 'rtc-tracks', 'rtc-signal', 'rtc-leave'].includes(m?.type));
   }
   r.speaking = new Set();
   r.knownMembers = new Set([r.uid]);
+  wants = 'none';
+  shown = null;
+  multiAudioTarget = null;
   clearMultiVideoGrid();
   r.activeRemoteScreens = new Set();
   r.lastReportedWatch = -1;
@@ -2923,6 +2936,7 @@ async function teardownVoice(r) {
   try { window.iosApp?.voiceLeave?.(); } catch {}
   nativeSpeakingHoldUntil.clear();
   try { await oldClient?.leave(); } catch {}
+  if (r.client === oldClient) r.client = null;
 }
 
 // Hot-swaps the room's transport in place. Hosts call it after POST /api/engine;
@@ -2963,7 +2977,7 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false) 
     r.voiceEpoch = (r.voiceEpoch || 0) + 1;
     await teardownVoice(r);
     if (room !== r) return false;
-    if (previousEngine !== 'agora') sendRoomWs(r, { type: 'rtc-tracks', cfSessionId: '', tracks: {} });
+    if (previousEngine !== 'agora') sendRoomWs(r, { type: 'rtc-leave' });
 
     let appId = '';
     let channel = r.channel;
@@ -3206,6 +3220,11 @@ async function join() {
     if (!startMuted && !r.mic) {
       $('preMic').click();
       await microphone().catch(noteError);
+    }
+    if (room === r && r.pendingEngine && r.pendingEngine !== r.engine && !r.switchingEngine) {
+      const queuedJoinEngine = r.pendingEngine;
+      r.pendingEngine = null;
+      applyEngineSwitch(r, queuedJoinEngine).catch(() => {});
     }
   } catch (e) { await leave(); throw e; }
   finally { $('join').textContent = t(entryMode === 'create' ? 'createBtn' : 'joinBtn'); }
@@ -4154,7 +4173,12 @@ function measure(r) {
     if (!r.sending && (!r.lastBgKeepaliveAt || now - r.lastBgKeepaliveAt >= 45000)) {
       r.lastBgKeepaliveAt = now;
       r.sending = true;
-      api('sample', {}, r.session).then(() => { r.reportFailed = false; }).catch(err => {
+      api('sample', {}, r.session).then(res => {
+        r.reportFailed = false;
+        if (room === r && r.joined && res?.engine && VALID_ENGINES.includes(res.engine) && r.engine !== res.engine && !r.switchingEngine) {
+          applyEngineSwitch(r, res.engine).catch(() => {});
+        }
+      }).catch(err => {
         if (err?.serverCode === 'SESSION_EXPIRED' && room === r) handleSessionExpired(r);
       }).finally(() => { r.sending = false; });
     }
@@ -4199,7 +4223,12 @@ function measure(r) {
   metrics(data);
   if (!r.sending) {
     r.sending = true;
-    api('sample', data, r.session).then(() => { r.reportFailed = false; }).catch(err => {
+    api('sample', data, r.session).then(res => {
+      r.reportFailed = false;
+      if (room === r && r.joined && res?.engine && VALID_ENGINES.includes(res.engine) && r.engine !== res.engine && !r.switchingEngine) {
+        applyEngineSwitch(r, res.engine).catch(() => {});
+      }
+    }).catch(err => {
       if (err?.serverCode === 'SESSION_EXPIRED' && room === r) {
         handleSessionExpired(r);
         return;
@@ -6163,7 +6192,7 @@ function connectChat(r, isReconnect = false) {
       r.lastReportedWatch = -1;
       // cf/p2p may have signalled before the socket finished opening.
       flushRoomWs(r);
-      if (r.joined) r.client?.reannounce?.();
+      if (r.joined && !r.switchingEngine) r.client?.reannounce?.();
       reportWatching(r);
       if (presencePrefOn && (selfPresence.game || selfPresence.afk)) {
         memberPresenceMap.set(r.uid, selfPresence);
@@ -6209,10 +6238,18 @@ function connectChat(r, isReconnect = false) {
         updateStreamViewersUI(r, { playDiffSfx: true });
         pushDesktopOverlay(r);
       } else if (msg.type === 'rtc-peers' || msg.type === 'rtc-signal' || msg.type === 'sfu-reset') {
-        // The voice client owns the track map; Agora clients ignore this.
-        r.client?.handleWsMessage?.(msg);
+        // Ignore stale P2P/SFU signals when on or switching to Agora; during P2P/SFU switch, r.client is null until the new client is mounted.
+        if (r.engine !== 'agora' && r.switchingEngine !== 'agora') {
+          r.client?.handleWsMessage?.(msg);
+        }
       } else if (msg.type === 'engine-changed' && typeof msg.engine === 'string') {
-        if (VALID_ENGINES.includes(msg.engine)) applyEngineSwitch(r, msg.engine).catch(() => {});
+        if (VALID_ENGINES.includes(msg.engine)) {
+          if (!r.joined) {
+            if (msg.engine !== r.engine) r.pendingEngine = msg.engine;
+          } else {
+            applyEngineSwitch(r, msg.engine).catch(() => {});
+          }
+        }
       } else if (msg.type === 'room-locked') {
         r.locked = Boolean(msg.locked);
         controls();
