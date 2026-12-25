@@ -304,8 +304,7 @@ export class RoomHub extends DurableObject {
     this.roomMode = new Map();
     this.roomSpatialCoords = new Map();
     this.roomMusic = new Map();
-    this.wbiKeyCache = { key: '', exp: 0 };
-    this.biliCookieCache = { cookie: '', exp: 0 };
+    this.roomEngineCache = new Map();
     this.handoffs = new Map();
     this.pinFails = new Map();
     this.lastCleanupAt = 0;
@@ -409,6 +408,7 @@ export class RoomHub extends DurableObject {
     this.roomMode.delete(roomCode);
     this.roomSpatialCoords.delete(roomCode);
     this.roomMusic.delete(roomCode);
+    this.roomEngineCache.delete(roomCode);
     this.inflightUploadBytes.delete(roomCode);
     for (const [k, rec] of this.handoffs.entries()) {
       if (!rec || rec.roomCode === roomCode) this.handoffs.delete(k);
@@ -854,6 +854,14 @@ export class RoomHub extends DurableObject {
     return msg;
   }
 
+  getRoomEngine(roomCode) {
+    if (!roomCode) return '';
+    if (this.roomEngineCache.has(roomCode)) return this.roomEngineCache.get(roomCode);
+    const eng = this.sql.exec('SELECT engine FROM rooms WHERE code = ?', roomCode).toArray()[0]?.engine || '';
+    if (eng) this.roomEngineCache.set(roomCode, eng);
+    return eng;
+  }
+
   getValidSession(token, now, touch = true) {
     if (!token) return null;
     const session = this.sql.exec('SELECT * FROM sessions WHERE id = ?', token).toArray()[0];
@@ -1055,188 +1063,6 @@ export class RoomHub extends DurableObject {
     }
   }
 
-  async getBiliCookie() {
-    const now = Date.now();
-    if (this.biliCookieCache.cookie && this.biliCookieCache.exp > now) return this.biliCookieCache.cookie;
-    try {
-      const resp = await fetch('https://api.bilibili.com/x/frontend/finger/spi', {
-        headers: { 'User-Agent': BILI_UA, Referer: 'https://www.bilibili.com/' },
-      });
-      if (resp.ok) {
-        const json = await resp.json();
-        const b3 = json?.data?.b_3;
-        const b4 = json?.data?.b_4;
-        if (b3) {
-          const cookie = `buvid3=${b3}${b4 ? `; buvid4=${b4}` : ''}`;
-          this.biliCookieCache = { cookie, exp: now + 6 * 60 * 60 * 1000 };
-          return cookie;
-        }
-      }
-    } catch {}
-    return '';
-  }
-
-  async getBiliWbiKey(biliCookie = '') {
-    const now = Date.now();
-    if (this.wbiKeyCache.key && this.wbiKeyCache.exp > now) return this.wbiKeyCache.key;
-    try {
-      const headers = { 'User-Agent': BILI_UA, Referer: 'https://www.bilibili.com/' };
-      if (biliCookie) headers.Cookie = biliCookie;
-      const resp = await fetch('https://api.bilibili.com/x/web-interface/nav', { headers });
-      if (!resp.ok) return '';
-      const json = await resp.json();
-      const key = computeWbiMixinKey(json?.data?.wbi_img?.img_url, json?.data?.wbi_img?.sub_url);
-      if (key) this.wbiKeyCache = { key, exp: now + 30 * 60 * 1000 };
-      return key;
-    } catch {
-      return '';
-    }
-  }
-
-  async resolveMusicTrack(rawInput) {
-    const extracted = extractUrlFromInput(rawInput);
-    if (!extracted) throw Object.assign(new Error('請輸入有效的 YouTube 或 Bilibili 連結'), { code: 'BAD_JSON', status: 400 });
-
-    const ytId = parseYouTubeId(extracted);
-    if (ytId) {
-      const watchUrl = `https://www.youtube.com/watch?v=${ytId}`;
-      let title = `YouTube (${ytId})`;
-      let author = 'YouTube';
-      let thumb = `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
-      for (const metaUrl of [
-        `https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`,
-        `https://noembed.com/embed?url=${encodeURIComponent(watchUrl)}`,
-      ]) {
-        try {
-          const oembed = await fetch(metaUrl, { headers: { 'User-Agent': BILI_UA, Accept: 'application/json' } });
-          if (oembed.ok) {
-            const info = await oembed.json();
-            if (info?.title) {
-              title = String(info.title).trim().slice(0, 120);
-              if (info?.author_name) author = String(info.author_name).trim().slice(0, 48);
-              if (info?.thumbnail_url && /^https:\/\//i.test(info.thumbnail_url)) thumb = String(info.thumbnail_url).slice(0, 260);
-              break;
-            }
-          }
-        } catch {}
-      }
-      return {
-        provider: 'youtube',
-        videoId: ytId,
-        bvid: '',
-        cid: 0,
-        page: 1,
-        title,
-        author,
-        thumb,
-        duration: 0,
-        streamUrl: '',
-        url: watchUrl,
-      };
-    }
-
-    let bili = parseBiliUrl(extracted);
-    if (bili?.shortUrl) {
-      try {
-        const redir = await fetch(bili.shortUrl, {
-          method: 'GET',
-          redirect: 'follow',
-          headers: { 'User-Agent': BILI_UA },
-        });
-        bili = parseBiliUrl(redir.url);
-      } catch {
-        bili = null;
-      }
-    }
-    if (!bili?.bvid && !bili?.aid) {
-      throw Object.assign(new Error('僅支援 YouTube 或 Bilibili（BV / av / b23.tv）影片連結'), { code: 'BAD_JSON', status: 400 });
-    }
-
-    const biliCookie = await this.getBiliCookie();
-    const biliHeaders = {
-      'User-Agent': BILI_UA,
-      Referer: 'https://www.bilibili.com/',
-      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-      ...(biliCookie ? { Cookie: biliCookie } : {}),
-    };
-    const viewQuery = bili.bvid ? `bvid=${encodeURIComponent(bili.bvid)}` : `aid=${bili.aid}`;
-    const viewResp = await fetch(`https://api.bilibili.com/x/web-interface/view?${viewQuery}`, {
-      headers: biliHeaders,
-    });
-    if (!viewResp.ok) throw Object.assign(new Error(`無法讀取 B站 影片資訊 (HTTP ${viewResp.status})`), { code: 'UPSTREAM_ERROR', status: 502 });
-    const viewJson = await viewResp.json();
-    if (viewJson?.code !== 0 || !viewJson?.data) {
-      throw Object.assign(new Error(viewJson?.message || '找不到該 B站 影片'), { code: 'NOT_FOUND', status: 404 });
-    }
-    const vd = viewJson.data;
-    const realBvid = String(vd.bvid || bili.bvid || '');
-    const pages = Array.isArray(vd.pages) ? vd.pages : [];
-    const pageObj = pages[bili.page - 1] || pages[0];
-    const cid = Number(pageObj?.cid || vd.cid || 0);
-    if (!cid || !realBvid) throw Object.assign(new Error('無法取得該 B站 影片分P資訊'), { code: 'UPSTREAM_ERROR', status: 502 });
-
-    const baseTitle = String(vd.title || realBvid).trim();
-    const partTitle = pages.length > 1 && pageObj?.part ? ` - ${String(pageObj.part).trim()}` : '';
-    const title = (baseTitle + partTitle).slice(0, 120);
-    const author = String(vd.owner?.name || 'Bilibili').trim().slice(0, 48);
-    const thumb = String(vd.pic || '').replace(/^http:\/\//i, 'https://').slice(0, 260);
-    const duration = Math.max(0, Math.round(Number(pageObj?.duration || vd.duration || 0)));
-
-    let audioSrc = '';
-    const wbiKey = await this.getBiliWbiKey(biliCookie);
-    const playParams = { bvid: realBvid, cid, qn: 64, fnval: 16, fnver: 0, fourk: 0, otype: 'json' };
-    const playUrls = [
-      ...(wbiKey ? [`https://api.bilibili.com/x/player/wbi/playurl?${signWbiQuery(playParams, wbiKey)}`] : []),
-      `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(realBvid)}&cid=${cid}&qn=64&fnval=16&otype=json`,
-      `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(realBvid)}&cid=${cid}&qn=64&fnval=1&platform=html5&high_quality=1`,
-    ];
-    for (const pUrl of playUrls) {
-      if (audioSrc) break;
-      try {
-        const pResp = await fetch(pUrl, { headers: biliHeaders });
-        if (!pResp.ok) continue;
-        const pJson = await pResp.json();
-        const audios = Array.isArray(pJson?.data?.dash?.audio) ? pJson.data.dash.audio : [];
-        if (audios.length) {
-          audios.sort((a, b) => Number(b.bandwidth || 0) - Number(a.bandwidth || 0));
-          const best = audios[0];
-          audioSrc = String(best?.baseUrl || best?.base_url || best?.backupUrl?.[0] || best?.backup_url?.[0] || '');
-        }
-        if (!audioSrc && Array.isArray(pJson?.data?.durl) && pJson.data.durl[0]?.url) {
-          audioSrc = String(pJson.data.durl[0].url);
-        }
-      } catch {}
-    }
-
-    if (!audioSrc) {
-      throw Object.assign(new Error('該 B站 影片可能為大會員／版權受限，無法取得音訊串流'), { code: 'UPSTREAM_ERROR', status: 502 });
-    }
-    try {
-      const parsedAudio = new URL(audioSrc);
-      if (parsedAudio.protocol === 'http:') parsedAudio.protocol = 'https:';
-      if (!isAllowedBiliAudioHost(parsedAudio.hostname)) {
-        throw new Error('disallowed-host');
-      }
-      audioSrc = parsedAudio.toString();
-    } catch {
-      throw Object.assign(new Error('B站 音訊位址校驗失敗'), { code: 'UPSTREAM_ERROR', status: 502 });
-    }
-
-    return {
-      provider: 'bilibili',
-      videoId: '',
-      bvid: realBvid,
-      cid,
-      page: bili.page,
-      title,
-      author,
-      thumb,
-      duration,
-      streamUrl: `/api/music/stream?src=${encodeURIComponent(audioSrc)}`,
-      url: `https://www.bilibili.com/video/${realBvid}${bili.page > 1 ? `?p=${bili.page}` : ''}`,
-    };
-  }
-
   broadcastRcHosts(roomCode, excludeWs = null) {
     const hosts = [];
     const acHosts = [];
@@ -1316,13 +1142,11 @@ export class RoomHub extends DurableObject {
         cfSessionId: '',
         tracks: {},
       });
-      const rmEng = this.sql.exec('SELECT engine FROM rooms WHERE code = ?', session.room_code).toArray()[0]?.engine || '';
-      if (rmEng !== 'agora') this.broadcastRtcPeers(session.room_code);
+      if (this.getRoomEngine(session.room_code) !== 'agora') this.broadcastRtcPeers(session.room_code);
       return;
     }
     if (data?.type === 'rtc-join') {
-      const rmEng = this.sql.exec('SELECT engine FROM rooms WHERE code = ?', session.room_code).toArray()[0]?.engine || '';
-      if (rmEng === 'agora') {
+      if (this.getRoomEngine(session.room_code) === 'agora') {
         try { ws.send(JSON.stringify({ type: 'engine-changed', engine: 'agora', snapshot: true })); } catch {}
         return;
       }
@@ -1347,8 +1171,7 @@ export class RoomHub extends DurableObject {
       return;
     }
     if (data?.type === 'rtc-tracks') {
-      const rmEng = this.sql.exec('SELECT engine FROM rooms WHERE code = ?', session.room_code).toArray()[0]?.engine || '';
-      if (rmEng === 'agora') return;
+      if (this.getRoomEngine(session.room_code) === 'agora') return;
       const ownedCfSid = String(session.cf_session_id || '').slice(0, 128);
       const clientCfSid = typeof data.cfSessionId === 'string' ? data.cfSessionId.trim() : '';
       if (clientCfSid && !ownedCfSid) {
@@ -1369,8 +1192,7 @@ export class RoomHub extends DurableObject {
     }
     if (data?.type === 'rtc-signal') {
       if (!this.allowRate(this.rtcSignalRate, session.id, 120, 5000, now)) return;
-      const rmEng = this.sql.exec('SELECT engine FROM rooms WHERE code = ?', session.room_code).toArray()[0]?.engine || '';
-      if (rmEng === 'agora') return;
+      if (this.getRoomEngine(session.room_code) === 'agora') return;
       const toUid = Number(data.toUid);
       if (!Number.isFinite(toUid) || !data.signal) return;
       const msg = JSON.stringify({
@@ -2045,49 +1867,6 @@ export class RoomHub extends DurableObject {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    // Bilibili audio-only Range proxy for Music Bot (strict CDN allowlist, zero DO RAM buffering)
-    if (request.method === 'GET' && p === '/api/music/stream') {
-      const token = url.searchParams.get('token') || request.headers.get('authorization')?.replace(/^Bearer /, '') || '';
-      const session = this.getValidSession(token, now);
-      if (!session) return new Response('Unauthorized', { status: 401, headers: corsHeaders(request) });
-      const rawSrc = url.searchParams.get('src') || '';
-      let targetUrl;
-      try {
-        targetUrl = new URL(rawSrc);
-        if (targetUrl.protocol !== 'https:' || !isAllowedBiliAudioHost(targetUrl.hostname)) {
-          return new Response('Forbidden', { status: 403, headers: corsHeaders(request) });
-        }
-      } catch {
-        return new Response('Bad Request', { status: 400, headers: corsHeaders(request) });
-      }
-      const reqHeaders = new Headers({
-        'User-Agent': BILI_UA,
-        Referer: 'https://www.bilibili.com/',
-        Origin: 'https://www.bilibili.com',
-      });
-      const range = request.headers.get('range');
-      if (range) reqHeaders.set('Range', range);
-      try {
-        const upstream = await fetch(targetUrl.toString(), { method: 'GET', headers: reqHeaders });
-        if (!upstream.ok && upstream.status !== 206) {
-          return new Response('Upstream error', { status: upstream.status === 403 ? 403 : 502, headers: corsHeaders(request) });
-        }
-        const outHeaders = new Headers(corsHeaders(request));
-        const ct = (upstream.headers.get('content-type') || 'audio/mp4').toLowerCase();
-        const isDashAudio = targetUrl.pathname.includes('.m4s') || ct.includes('octet-stream') || ct.includes('video/mp4');
-        outHeaders.set('Content-Type', isDashAudio ? 'audio/mp4' : ct);
-        outHeaders.set('Accept-Ranges', 'bytes');
-        outHeaders.set('Cache-Control', 'private, max-age=1800');
-        for (const h of ['content-length', 'content-range']) {
-          const v = upstream.headers.get(h);
-          if (v) outHeaders.set(h, v);
-        }
-        return new Response(upstream.body, { status: upstream.status, headers: outHeaders });
-      } catch {
-        return new Response('Stream proxy error', { status: 502, headers: corsHeaders(request) });
-      }
-    }
-
     // File download endpoint (streamed chunk-by-chunk with HTTP Range 206 support for iOS/Safari <video>/<audio> clips)
     if (request.method === 'GET' && p.startsWith('/api/file/')) {
       const fileId = p.slice('/api/file/'.length);
@@ -2414,6 +2193,7 @@ export class RoomHub extends DurableObject {
       const clientId = sanitizeClientId(data.clientId);
       const member = 1;
       this.sql.exec('INSERT INTO rooms (code, channel, next_member, engine, seen) VALUES (?, ?, ?, ?, ?)', code, channel, 2, engine, now);
+      this.roomEngineCache.set(code, engine);
       const sessionId = randomBytes(24).toString('base64url');
       this.sql.exec(
         'INSERT INTO sessions (id, room_code, channel, member, nickname, avatar, avatar_bg, seen, client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -2597,7 +2377,7 @@ export class RoomHub extends DurableObject {
       return jsonResponse({ ok: true, active: false });
     }
 
-    if (['/api/ticket', '/api/members', '/api/sample', '/api/leave', '/api/close', '/api/engine', '/api/lock', '/api/kick', '/api/moderate', '/api/handoff/create', '/api/music/auth', '/api/music/resolve', '/api/chat/send', '/api/chat/history', '/api/rtc/ice', '/api/rtc/cf'].includes(p)) {
+    if (['/api/ticket', '/api/members', '/api/sample', '/api/leave', '/api/close', '/api/engine', '/api/lock', '/api/kick', '/api/moderate', '/api/handoff/create', '/api/music/auth', '/api/chat/send', '/api/chat/history', '/api/rtc/ice', '/api/rtc/cf'].includes(p)) {
       const token = request.headers.get('authorization')?.replace(/^Bearer /, '') || '';
       const session = this.getValidSession(token, now);
       if (!session) {
@@ -2615,26 +2395,6 @@ export class RoomHub extends DurableObject {
           }
         }
         return jsonResponse({ ok: true }, 200, request);
-      }
-
-      if (p === '/api/music/resolve') {
-        if (!this.allowRate(this.musicRate, session.id, 15, 60000, now)) {
-          return jsonResponse({ error: '點歌太頻繁，請稍候再試', code: 'RATE_LIMITED' }, 429, request);
-        }
-        const st = this.roomMusic.get(session.room_code);
-        if (st?.locked && !this.isRoomHost(session) && !data.refreshOnly) {
-          return jsonResponse({ error: '房主已鎖定點歌台，目前僅房主可點歌', code: 'FORBIDDEN' }, 403, request);
-        }
-        try {
-          const track = await this.resolveMusicTrack(data.url);
-          return jsonResponse({ ok: true, track }, 200, request);
-        } catch (err) {
-          return jsonResponse(
-            { error: err?.message || '解析連結失敗', code: err?.code || 'UPSTREAM_ERROR' },
-            err?.status || 502,
-            request
-          );
-        }
       }
 
       if (p === '/api/handoff/create') {
@@ -2676,6 +2436,7 @@ export class RoomHub extends DurableObject {
           this.sql.exec("UPDATE sessions SET cf_session_id = '' WHERE room_code = ?", session.room_code);
         }
         this.sql.exec('UPDATE rooms SET engine = ?, seen = ? WHERE code = ?', nextEngine, now, session.room_code);
+        this.roomEngineCache.set(session.room_code, nextEngine);
         const payload = JSON.stringify({ type: 'engine-changed', engine: nextEngine });
         for (const sock of this.ctx.getWebSockets(session.room_code)) {
           try {
@@ -3481,8 +3242,15 @@ export default {
     headers.set('X-Frame-Options', 'DENY');
     if (url.pathname === '/' || url.pathname.endsWith('.html')) {
       headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+    } else if (
+      (url.pathname.endsWith('.js') || url.pathname.endsWith('.css') || url.pathname.endsWith('.wav') || url.pathname.endsWith('.wasm')) &&
+      (url.searchParams.has('v') || url.search.includes('?v'))
+    ) {
+      headers.set('Cache-Control', 'public, max-age=31536000, immutable');
     } else if (url.pathname.endsWith('.js') || url.pathname.endsWith('.css')) {
       headers.set('Cache-Control', 'no-cache');
+    } else if (/\.(svg|png|jpe?g|webp|wav|wasm)$/i.test(url.pathname)) {
+      headers.set('Cache-Control', 'public, max-age=604800');
     }
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
   },
