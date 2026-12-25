@@ -43,6 +43,7 @@ const staticFiles = new Map([
   ['/webrtc-rtc.js', ['public/webrtc-rtc.js', 'application/javascript']],
   ['/spaces.js', ['public/spaces.js', 'application/javascript']],
   ['/vibe.js', ['public/vibe.js', 'application/javascript']],
+  ['/music.js', ['public/music.js', 'application/javascript']],
   ['/ai-denoise.js', ['public/ai-denoise.js', 'application/javascript']],
   ['/i18n.js', ['public/i18n.js', 'application/javascript']],
   ['/style.css', ['public/style.css', 'text/css']],

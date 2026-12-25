@@ -17,7 +17,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <title>星语 · StarTalk</title>
-  <link rel="stylesheet" href="/style.css?v=108">
+  <link rel="stylesheet" href="/style.css?v=112">
 <link rel="stylesheet" href="/beta.css?v=108"></head>
 <body class="discord-shell" data-joined="false" data-has-stream="false">
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -67,6 +67,11 @@
     <symbol id="i-megaphone" viewBox="0 0 24 24"><path d="M3 11v2a1 1 0 0 0 1 1h2l4 4v-9l-4 1H4a1 1 0 0 0-1 1Z"/><path d="M10 10l9-4v12l-9-4"/><path d="M19 9a3 3 0 0 1 0 6"/></symbol>
     <symbol id="i-dots" viewBox="0 0 24 24"><path stroke-width="3.6" d="M4 12h.01M12 12h.01M20 12h.01"/></symbol>
     <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-skip-prev" viewBox="0 0 24 24"><polygon points="19 20 9 12 19 4 19 20" fill="currentColor" stroke="none"/><line x1="5" y1="5" x2="5" y2="19"/></symbol>
+    <symbol id="i-skip-next" viewBox="0 0 24 24"><polygon points="5 4 15 12 5 20 5 4" fill="currentColor" stroke="none"/><line x1="19" y1="5" x2="19" y2="19"/></symbol>
+    <symbol id="i-repeat" viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></symbol>
   </svg>
 
   <!-- Single Clean Top Bar (No Duplicate Tabs) -->
@@ -75,7 +80,7 @@
       <div class="app-location">
         <img class="brand-logo" src="/gem.svg" alt="" width="20" height="20">
         <span class="wordmark" data-i18n="brand">星语</span>
-        <span class="brand-version" id="brandVersion">v2.0.5</span>
+        <span class="brand-version" id="brandVersion">v2.1.0</span>
         <span class="connection" id="state" data-status="idle" role="status">尚未进房</span>
       </div>
       <div class="app-bar-meta">
@@ -172,14 +177,87 @@
         </div>
 
         <div class="top-pop-wrap" id="topVibeWrap" hidden>
-          <button class="button quiet dc-top-toggle top-pop-trigger" id="topVibeBtn" type="button" aria-expanded="false" data-i18n-title="topVibeTitle" title="深夜環境音">
+          <button class="button quiet dc-top-toggle top-pop-trigger" id="topVibeBtn" type="button" aria-expanded="false" data-i18n-title="topVibeTitle" title="音樂點歌台與環境音">
             <svg class="icon" aria-hidden="true"><use href="#i-music"/></svg>
             <span class="dc-top-label" data-i18n="topVibeLabel">氛圍</span>
             <span class="vibe-active-dot" id="vibeActiveDot" hidden aria-hidden="true"></span>
           </button>
           <div class="top-popover top-vibe-pop" id="topVibePopover" hidden>
-            <div class="top-pop-header" data-i18n="topVibeHeader">深夜同步環境音</div>
-            <div class="top-vibe-pane" id="vibeTabAmbient">
+            <div class="vibe-tabs" id="vibeTabs" role="tablist">
+              <button class="vibe-tab-btn" id="vibeTabBtnMusic" type="button" role="tab" data-vtab="music" aria-selected="true" data-i18n="musicTabLabel">點歌台</button>
+              <button class="vibe-tab-btn" id="vibeTabBtnAmbient" type="button" role="tab" data-vtab="ambient" aria-selected="false" data-i18n="ambientTabLabel">環境音</button>
+            </div>
+
+            <div class="top-vibe-pane" id="vibeTabMusic">
+              <form class="music-add-form" id="musicAddForm">
+                <input id="musicUrlInput" class="music-url-input" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="musicInputPlaceholder" placeholder="貼上 YouTube 或 B站 連結…">
+                <button class="button primary music-add-btn" id="musicAddBtn" type="submit" data-i18n-title="musicAddTitle" title="加入歌單">+</button>
+              </form>
+
+              <p class="music-inline-note is-lock" id="musicLockNotice" hidden data-i18n="musicLockedNotice">房主已鎖定點歌台，僅房主可操作</p>
+              <button class="button primary music-unlock-btn" id="musicUnlockAudioBtn" type="button" hidden data-i18n="musicUnlockAudioBtn">▶ 點此啟動音樂播放</button>
+              <p class="music-inline-note is-err" id="musicErrorText" hidden></p>
+
+              <div class="music-empty" id="musicEmptyState" data-i18n="musicEmptyHint">貼上 YouTube / B站連結，全房同步聽歌 ✦</div>
+
+              <div class="music-now-card" id="musicNowCard" hidden>
+                <div class="music-now-meta">
+                  <img class="music-thumb" id="musicThumb" alt="" referrerpolicy="no-referrer" hidden>
+                  <div class="music-now-copy">
+                    <div class="music-now-title" id="musicNowTitle"></div>
+                    <div class="music-now-sub" id="musicNowSub"></div>
+                  </div>
+                </div>
+                <div class="music-progress-row">
+                  <span class="music-time" id="musicTimeCur">0:00</span>
+                  <input class="vibe-range music-seek" id="musicSeekRange" type="range" min="0" max="100" value="0" aria-label="播放進度">
+                  <span class="music-time" id="musicTimeDur">0:00</span>
+                </div>
+                <div class="music-transport">
+                  <button class="button quiet icon-button music-ctl-btn" id="musicPrevBtn" type="button" data-i18n-title="musicPrev" title="上一首">
+                    <svg class="icon" aria-hidden="true"><use href="#i-skip-prev"/></svg>
+                  </button>
+                  <button class="button primary icon-button music-play-btn" id="musicPlayBtn" type="button" aria-pressed="false" data-i18n-title="musicPlay" title="播放">
+                    <svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>
+                  </button>
+                  <button class="button quiet icon-button music-ctl-btn" id="musicNextBtn" type="button" data-i18n-title="musicNext" title="下一首">
+                    <svg class="icon" aria-hidden="true"><use href="#i-skip-next"/></svg>
+                  </button>
+                  <button class="button quiet icon-button music-ctl-btn music-loop-btn" id="musicLoopBtn" type="button" aria-pressed="true" data-mode="list" data-i18n-title="musicLoopList" title="列表循環">
+                    <svg class="icon" aria-hidden="true"><use href="#i-repeat"/></svg>
+                    <span class="music-loop-tag" aria-hidden="true"></span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="music-local-box">
+                <div class="vibe-ctrl-row">
+                  <button class="button quiet icon-button music-mute-btn" id="musicMuteBtn" type="button" aria-pressed="false" data-i18n-title="musicMuteLocal" title="本機靜音音樂">
+                    <svg class="icon" aria-hidden="true"><use href="#i-volume"/></svg>
+                  </button>
+                  <input class="vibe-range" id="musicVolRange" type="range" min="0" max="100" value="35" aria-label="音樂音量">
+                  <span class="vibe-ctrl-val" id="musicVolVal">35%</span>
+                </div>
+                <div class="music-opts-row">
+                  <label class="music-duck-label" for="musicDuckToggle">
+                    <input id="musicDuckToggle" type="checkbox" checked>
+                    <span data-i18n="musicAutoDuck">說話自動閃避</span>
+                  </label>
+                  <button class="button quiet music-lock-btn" id="musicLockBtn" type="button" hidden aria-pressed="false">
+                    <svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>
+                    <span>全房可控</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="music-queue-head" id="musicQueueHead" hidden>
+                <span class="music-queue-label"><span data-i18n="musicQueueTitle">播放歌單</span> (<span id="musicQueueCount">0</span>)</span>
+                <button class="button quiet music-clear-btn" id="musicClearBtn" type="button" data-i18n="musicClearBtn">清空</button>
+              </div>
+              <div class="music-queue-list" id="musicQueueList" hidden></div>
+            </div>
+
+            <div class="top-vibe-pane" id="vibeTabAmbient" hidden>
               <div class="vibe-amb-grid" id="vibeAmbientList"></div>
               <div class="vibe-ctrl-row">
                 <span class="vibe-ctrl-label" data-i18n="vibeAmbVol">環境音量</span>
@@ -668,7 +746,7 @@
           <button class="settings-nav-btn" type="button" role="tab" data-stab="video" aria-selected="false" data-i18n="settingsVideoGroup">显卡加速与直播编码</button>
           <button class="settings-nav-btn" type="button" role="tab" data-stab="prefs" aria-selected="false" data-i18n="settingsPrefGroup">房间偏好</button>
         </nav>
-        <div class="settings-version" id="appVersionBadge">Web v2.0.5</div>
+        <div class="settings-version" id="appVersionBadge">Web v2.1.0</div>
       </aside>
 
       <div class="settings-main">
@@ -1463,6 +1541,6 @@
       window.addEventListener('pagehide', stopSoundLabMic);
     })();
   </script>
-  <script type="module" src="/room.js?v=111"></script>
+  <script type="module" src="/room.js?v=112"></script>
 </body>
 </html>

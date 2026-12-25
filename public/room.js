@@ -1,5 +1,5 @@
-import { t, translateServerError, applyTranslations, bindLanguageSelect } from '/i18n.js?v=111';
-import { initVibeModule } from '/vibe.js?v=111';
+import { t, translateServerError, applyTranslations, bindLanguageSelect } from '/i18n.js?v=112';
+import { initVibeModule } from '/vibe.js?v=112';
 import { initSpacesModule } from '/spaces.js?v=111';
 import { attachAiDenoiseChain } from '/ai-denoise.js?v=111';
 import {
@@ -4148,6 +4148,7 @@ async function applySpeakerDevice(deviceId) {
   if (micTestState?.audioEl && typeof micTestState.audioEl.setSinkId === 'function') {
     await micTestState.audioEl.setSinkId(sink).catch(() => {});
   }
+  vibeMod?.onSpeakerChanged?.();
   if (room?.joined) {
     const target = room.engine === 'agora' ? (deviceId || 'default') : sink;
     for (const u of room.client.remoteUsers) {
@@ -4415,6 +4416,7 @@ function refreshLanguageUI() {
   applyStageTransform();
   metrics(lastMetricsData);
   renderNotice();
+  vibeMod?.onLangRefresh?.();
   if (typeof window.__onLangRefresh === 'function') window.__onLangRefresh();
 }
 
@@ -6432,8 +6434,11 @@ const vibeMod = initVibeModule({
     } catch {}
   },
   isHost: () => Boolean(room?.joined && isRoomHost(room)),
+  apiFn: api,
   getAudioContext: () => getAudioContext(),
   getMasterGain: () => Math.max(0, Math.min(100, Number(prefs.outputGain ?? 100))) / 100,
+  getSpeakerId: () => prefs.speakerId || '',
+  t,
   getStickerList: () => AGY_STICKERS.map(([id, label]) => ({ id, label, src: resolveStickerSrc(id, true) })),
   noteText: (txt) => {
     const el = $('note');
@@ -7972,8 +7977,8 @@ if ($('stageDanmakuBtn')) {
 }
 
 // ---- Desktop Client Version Check, Auto-Updater & Version Badges ----
-const APP_VERSION = '2.0.5';
-const LATEST_DESKTOP_VERSION = APP_VERSION;
+const APP_VERSION = '2.1.0';
+const LATEST_DESKTOP_VERSION = '2.0.5';
 const WEB_APP_VERSION = APP_VERSION;
 if ($('brandVersion')) $('brandVersion').textContent = `v${APP_VERSION}`;
 (function renderVersionBadges() {

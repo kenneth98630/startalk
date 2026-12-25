@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { randomBytes, randomInt } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import tokens from 'agora-token';
 
 const LIFETIME = 3600;
@@ -118,6 +118,94 @@ function jsonResponse(data, status = 200, request = null) {
 const INLINE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const INLINE_MEDIA_TYPES = new Set(['video/mp4', 'video/webm', 'audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/mp4', 'audio/webm']);
 
+const BILI_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const WBI_MIXIN_TAB = [
+  46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+  27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+  37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+  22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+];
+
+function computeWbiMixinKey(imgUrl, subUrl) {
+  const imgName = String(imgUrl || '').split('/').pop()?.split('.')[0] || '';
+  const subName = String(subUrl || '').split('/').pop()?.split('.')[0] || '';
+  const raw = imgName + subName;
+  if (raw.length < 32) return '';
+  return WBI_MIXIN_TAB.map(i => raw[i] || '').join('').slice(0, 32);
+}
+
+function signWbiQuery(params, mixinKey) {
+  const wts = Math.floor(Date.now() / 1000);
+  const full = { ...params, wts };
+  const qs = Object.keys(full)
+    .sort()
+    .map(k => {
+      const v = String(full[k]).replace(/[!'()*]/g, '');
+      return `${encodeURIComponent(k)}=${encodeURIComponent(v)}`;
+    })
+    .join('&');
+  const wRid = createHash('md5').update(qs + mixinKey).digest('hex');
+  return `${qs}&w_rid=${wRid}`;
+}
+
+function extractUrlFromInput(raw) {
+  const txt = String(raw || '').trim();
+  if (!txt) return '';
+  const m = txt.match(/https?:\/\/[^\s<>"{}|\\^`[\]]+/i);
+  if (m) return m[0];
+  const bv = txt.match(/\b(BV[0-9A-Za-z]{10})\b/);
+  if (bv) return `https://www.bilibili.com/video/${bv[1]}`;
+  return txt;
+}
+
+function parseYouTubeId(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    if (host === 'youtu.be') {
+      const id = u.pathname.slice(1).split('/')[0];
+      return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : '';
+    }
+    if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com' || host === 'youtube-nocookie.com') {
+      const v = u.searchParams.get('v');
+      if (v && /^[A-Za-z0-9_-]{11}$/.test(v)) return v;
+      const segs = u.pathname.split('/').filter(Boolean);
+      if (['shorts', 'embed', 'live', 'v'].includes(segs[0]) && /^[A-Za-z0-9_-]{11}$/.test(segs[1] || '')) {
+        return segs[1];
+      }
+    }
+  } catch {}
+  return '';
+}
+
+function parseBiliUrl(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    const host = u.hostname.toLowerCase();
+    if (host === 'b23.tv' || host === 'bili2233.cn') {
+      return { shortUrl: u.toString(), bvid: '', page: 1 };
+    }
+    if (host === 'bilibili.com' || host.endsWith('.bilibili.com')) {
+      const m = u.pathname.match(/\/video\/(BV[0-9A-Za-z]{10})/i);
+      if (m) {
+        const p = Math.max(1, Math.min(200, Math.floor(Number(u.searchParams.get('p') || 1)) || 1));
+        return { shortUrl: '', bvid: m[1], page: p };
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function isAllowedBiliAudioHost(hostname) {
+  const h = String(hostname || '').toLowerCase();
+  return (
+    h.endsWith('.bilivideo.com') ||
+    h.endsWith('.bilivideo.cn') ||
+    h.endsWith('.hdslb.com') ||
+    h.endsWith('.akamaized.net')
+  );
+}
+
 export class RoomHub extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -205,10 +293,13 @@ export class RoomHub extends DurableObject {
     this.rtcSignalRate = new Map();
     this.roomModeRate = new Map();
     this.presenceRate = new Map();
+    this.musicRate = new Map();
     this.inflightUploadBytes = new Map();
     this.roomAmbient = new Map();
     this.roomMode = new Map();
     this.roomSpatialCoords = new Map();
+    this.roomMusic = new Map();
+    this.wbiKeyCache = { key: '', exp: 0 };
     this.handoffs = new Map();
     this.pinFails = new Map();
     this.lastCleanupAt = 0;
@@ -311,6 +402,7 @@ export class RoomHub extends DurableObject {
     this.roomAmbient.delete(roomCode);
     this.roomMode.delete(roomCode);
     this.roomSpatialCoords.delete(roomCode);
+    this.roomMusic.delete(roomCode);
     this.inflightUploadBytes.delete(roomCode);
     for (const [k, rec] of this.handoffs.entries()) {
       if (!rec || rec.roomCode === roomCode) this.handoffs.delete(k);
@@ -848,6 +940,201 @@ export class RoomHub extends DurableObject {
     }
   }
 
+  getOrCreateMusicState(roomCode) {
+    let st = this.roomMusic.get(roomCode);
+    if (!st) {
+      st = {
+        locked: false,
+        queue: [],
+        currentIndex: -1,
+        playing: false,
+        position: 0,
+        updatedAt: Date.now(),
+        loopMode: 'list', // 'off' | 'one' | 'list'
+      };
+      this.roomMusic.set(roomCode, st);
+    }
+    return st;
+  }
+
+  musicCurrentPosition(st, now) {
+    if (!st || st.currentIndex < 0 || !st.queue[st.currentIndex]) return 0;
+    const elapsed = st.playing ? Math.max(0, (now - (st.updatedAt || now)) / 1000) : 0;
+    const raw = Math.max(0, (Number(st.position) || 0) + elapsed);
+    const dur = Number(st.queue[st.currentIndex].duration || 0);
+    return dur > 0 ? Math.min(dur, raw) : raw;
+  }
+
+  broadcastMusicState(roomCode) {
+    const st = this.roomMusic.get(roomCode);
+    if (!st) return;
+    const payload = JSON.stringify({
+      type: 'music-state',
+      state: st,
+      serverNow: Date.now(),
+    });
+    for (const sock of this.ctx.getWebSockets(roomCode)) {
+      if (sock.readyState !== 1) continue;
+      try { sock.send(payload); } catch {}
+    }
+  }
+
+  async getBiliWbiKey() {
+    const now = Date.now();
+    if (this.wbiKeyCache.key && this.wbiKeyCache.exp > now) return this.wbiKeyCache.key;
+    try {
+      const resp = await fetch('https://api.bilibili.com/x/web-interface/nav', {
+        headers: { 'User-Agent': BILI_UA, Referer: 'https://www.bilibili.com/' },
+      });
+      if (!resp.ok) return '';
+      const json = await resp.json();
+      const key = computeWbiMixinKey(json?.data?.wbi_img?.img_url, json?.data?.wbi_img?.sub_url);
+      if (key) this.wbiKeyCache = { key, exp: now + 30 * 60 * 1000 };
+      return key;
+    } catch {
+      return '';
+    }
+  }
+
+  async resolveMusicTrack(rawInput) {
+    const extracted = extractUrlFromInput(rawInput);
+    if (!extracted) throw Object.assign(new Error('請輸入有效的 YouTube 或 Bilibili 連結'), { code: 'BAD_JSON', status: 400 });
+
+    const ytId = parseYouTubeId(extracted);
+    if (ytId) {
+      const watchUrl = `https://www.youtube.com/watch?v=${ytId}`;
+      let title = `YouTube (${ytId})`;
+      let author = 'YouTube';
+      let thumb = `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+      try {
+        const oembed = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`);
+        if (oembed.ok) {
+          const info = await oembed.json();
+          if (info?.title) title = String(info.title).trim().slice(0, 120);
+          if (info?.author_name) author = String(info.author_name).trim().slice(0, 48);
+          if (info?.thumbnail_url) thumb = String(info.thumbnail_url).slice(0, 260);
+        }
+      } catch {}
+      return {
+        provider: 'youtube',
+        videoId: ytId,
+        bvid: '',
+        cid: 0,
+        page: 1,
+        title,
+        author,
+        thumb,
+        duration: 0,
+        streamUrl: '',
+        url: watchUrl,
+      };
+    }
+
+    let bili = parseBiliUrl(extracted);
+    if (bili?.shortUrl) {
+      try {
+        const redir = await fetch(bili.shortUrl, {
+          method: 'GET',
+          redirect: 'follow',
+          headers: { 'User-Agent': BILI_UA },
+        });
+        bili = parseBiliUrl(redir.url);
+      } catch {
+        bili = null;
+      }
+    }
+    if (!bili?.bvid) {
+      throw Object.assign(new Error('僅支援 YouTube 或 Bilibili（BV / b23.tv）影片連結'), { code: 'BAD_JSON', status: 400 });
+    }
+
+    const viewResp = await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bili.bvid)}`, {
+      headers: { 'User-Agent': BILI_UA, Referer: 'https://www.bilibili.com/' },
+    });
+    if (!viewResp.ok) throw Object.assign(new Error('無法讀取 B站 影片資訊'), { code: 'UPSTREAM_ERROR', status: 502 });
+    const viewJson = await viewResp.json();
+    if (viewJson?.code !== 0 || !viewJson?.data) {
+      throw Object.assign(new Error(viewJson?.message || '找不到該 B站 影片'), { code: 'NOT_FOUND', status: 404 });
+    }
+    const vd = viewJson.data;
+    const pages = Array.isArray(vd.pages) ? vd.pages : [];
+    const pageObj = pages[bili.page - 1] || pages[0];
+    const cid = Number(pageObj?.cid || vd.cid || 0);
+    if (!cid) throw Object.assign(new Error('無法取得該 B站 影片分P資訊'), { code: 'UPSTREAM_ERROR', status: 502 });
+
+    const baseTitle = String(vd.title || bili.bvid).trim();
+    const partTitle = pages.length > 1 && pageObj?.part ? ` - ${String(pageObj.part).trim()}` : '';
+    const title = (baseTitle + partTitle).slice(0, 120);
+    const author = String(vd.owner?.name || 'Bilibili').trim().slice(0, 48);
+    const thumb = String(vd.pic || '').replace(/^http:\/\//i, 'https://').slice(0, 260);
+    const duration = Math.max(0, Math.round(Number(pageObj?.duration || vd.duration || 0)));
+
+    let audioSrc = '';
+    const wbiKey = await this.getBiliWbiKey();
+    const playParams = { bvid: bili.bvid, cid, qn: 64, fnval: 16, fnver: 0, fourk: 0, otype: 'json' };
+    const playUrl = wbiKey
+      ? `https://api.bilibili.com/x/player/wbi/playurl?${signWbiQuery(playParams, wbiKey)}`
+      : `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(bili.bvid)}&cid=${cid}&qn=64&fnval=16&otype=json`;
+    try {
+      const pResp = await fetch(playUrl, {
+        headers: { 'User-Agent': BILI_UA, Referer: 'https://www.bilibili.com/' },
+      });
+      if (pResp.ok) {
+        const pJson = await pResp.json();
+        const audios = Array.isArray(pJson?.data?.dash?.audio) ? pJson.data.dash.audio : [];
+        if (audios.length) {
+          audios.sort((a, b) => Number(b.bandwidth || 0) - Number(a.bandwidth || 0));
+          const best = audios[0];
+          audioSrc = String(best?.baseUrl || best?.base_url || best?.backupUrl?.[0] || best?.backup_url?.[0] || '');
+        }
+        if (!audioSrc && Array.isArray(pJson?.data?.durl) && pJson.data.durl[0]?.url) {
+          audioSrc = String(pJson.data.durl[0].url);
+        }
+      }
+    } catch {}
+
+    // Fallback to html5 mp4 direct stream if DASH audio was empty
+    if (!audioSrc) {
+      try {
+        const fResp = await fetch(
+          `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(bili.bvid)}&cid=${cid}&qn=64&fnval=1&platform=html5&high_quality=1`,
+          { headers: { 'User-Agent': BILI_UA, Referer: 'https://www.bilibili.com/' } }
+        );
+        if (fResp.ok) {
+          const fJson = await fResp.json();
+          if (fJson?.data?.durl?.[0]?.url) audioSrc = String(fJson.data.durl[0].url);
+        }
+      } catch {}
+    }
+
+    if (!audioSrc) {
+      throw Object.assign(new Error('該 B站 影片可能為大會員／版權受限，無法取得音訊串流'), { code: 'UPSTREAM_ERROR', status: 502 });
+    }
+    try {
+      const parsedAudio = new URL(audioSrc);
+      if (parsedAudio.protocol === 'http:') parsedAudio.protocol = 'https:';
+      if (!isAllowedBiliAudioHost(parsedAudio.hostname)) {
+        throw new Error('disallowed-host');
+      }
+      audioSrc = parsedAudio.toString();
+    } catch {
+      throw Object.assign(new Error('B站 音訊位址校驗失敗'), { code: 'UPSTREAM_ERROR', status: 502 });
+    }
+
+    return {
+      provider: 'bilibili',
+      videoId: '',
+      bvid: bili.bvid,
+      cid,
+      page: bili.page,
+      title,
+      author,
+      thumb,
+      duration,
+      streamUrl: `/api/music/stream?src=${encodeURIComponent(audioSrc)}`,
+      url: `https://www.bilibili.com/video/${bili.bvid}${bili.page > 1 ? `?p=${bili.page}` : ''}`,
+    };
+  }
+
   broadcastRcHosts(roomCode, excludeWs = null) {
     const hosts = [];
     const acHosts = [];
@@ -1183,6 +1470,187 @@ export class RoomHub extends DurableObject {
       }
       return;
     }
+    if (data?.type === 'music-cmd') {
+      if (!this.allowRate(this.musicRate, session.id, 30, 10000, now)) return;
+      const action = String(data.action || '');
+      const st = this.getOrCreateMusicState(session.room_code);
+      const isHost = this.isRoomHost(session);
+
+      if (action === 'set-lock') {
+        if (!isHost) return;
+        st.locked = Boolean(data.locked);
+        this.broadcastMusicState(session.room_code);
+        return;
+      }
+      if (action === 'set-duration') {
+        const tid = String(data.trackId || '');
+        const dur = Math.max(0, Math.min(43200, Math.round(Number(data.duration) || 0)));
+        const tr = st.queue.find(x => x.id === tid);
+        if (tr && dur > 0 && tr.duration !== dur) {
+          tr.duration = dur;
+          this.broadcastMusicState(session.room_code);
+        }
+        return;
+      }
+      if (action === 'track-ended') {
+        const cur = st.queue[st.currentIndex];
+        if (!cur || !st.playing || cur.id !== String(data.trackId || '')) return;
+        if (st.loopMode === 'one') {
+          st.position = 0;
+          st.updatedAt = now;
+          st.playing = true;
+        } else if (st.currentIndex + 1 < st.queue.length) {
+          st.currentIndex += 1;
+          st.position = 0;
+          st.updatedAt = now;
+          st.playing = true;
+        } else if (st.loopMode === 'list' && st.queue.length > 0) {
+          st.currentIndex = 0;
+          st.position = 0;
+          st.updatedAt = now;
+          st.playing = true;
+        } else {
+          st.playing = false;
+          st.position = Number(cur.duration || 0);
+          st.updatedAt = now;
+        }
+        this.broadcastMusicState(session.room_code);
+        return;
+      }
+
+      // All user-initiated queue/playback commands respect host lock toggle.
+      if (st.locked && !isHost) {
+        try { ws.send(JSON.stringify({ type: 'music-denied' })); } catch {}
+        return;
+      }
+
+      if (action === 'add' && data.track && typeof data.track === 'object') {
+        if (st.queue.length >= 30) {
+          try { ws.send(JSON.stringify({ type: 'music-error', error: '歌單已滿（最多 30 首）' })); } catch {}
+          return;
+        }
+        const rawTr = data.track;
+        const provider = rawTr.provider === 'youtube' ? 'youtube' : (rawTr.provider === 'bilibili' ? 'bilibili' : '');
+        if (!provider) return;
+        const cleanTrack = {
+          id: randomBytes(8).toString('base64url'),
+          provider,
+          videoId: provider === 'youtube' && /^[A-Za-z0-9_-]{11}$/.test(String(rawTr.videoId || '')) ? String(rawTr.videoId) : '',
+          bvid: provider === 'bilibili' && /^BV[0-9A-Za-z]{10}$/i.test(String(rawTr.bvid || '')) ? String(rawTr.bvid) : '',
+          cid: Math.max(0, Math.floor(Number(rawTr.cid) || 0)),
+          page: Math.max(1, Math.min(200, Math.floor(Number(rawTr.page) || 1))),
+          title: String(rawTr.title || 'Untitled').trim().slice(0, 120),
+          author: String(rawTr.author || '').trim().slice(0, 48),
+          thumb: typeof rawTr.thumb === 'string' && /^https:\/\//i.test(rawTr.thumb) ? rawTr.thumb.slice(0, 260) : '',
+          duration: Math.max(0, Math.min(43200, Math.round(Number(rawTr.duration) || 0))),
+          streamUrl: provider === 'bilibili' && typeof rawTr.streamUrl === 'string' && rawTr.streamUrl.startsWith('/api/music/stream?src=')
+            ? rawTr.streamUrl.slice(0, 1800)
+            : '',
+          url: typeof rawTr.url === 'string' && /^https:\/\//i.test(rawTr.url) ? rawTr.url.slice(0, 260) : '',
+          addedBy: String(session.nickname || '').slice(0, 24),
+          addedByUid: session.member * 2,
+        };
+        if (provider === 'youtube' && !cleanTrack.videoId) return;
+        if (provider === 'bilibili' && !cleanTrack.bvid) return;
+        st.queue.push(cleanTrack);
+        if (st.currentIndex < 0 || !st.queue[st.currentIndex]) {
+          st.currentIndex = st.queue.length - 1;
+          st.position = 0;
+          st.updatedAt = now;
+          st.playing = true;
+        }
+        this.broadcastMusicState(session.room_code);
+        return;
+      }
+      if (action === 'play') {
+        if (!st.queue.length) return;
+        if (st.currentIndex < 0 || st.currentIndex >= st.queue.length) {
+          st.currentIndex = 0;
+          st.position = 0;
+        } else {
+          st.position = this.musicCurrentPosition(st, now);
+          const dur = Number(st.queue[st.currentIndex]?.duration || 0);
+          if (dur > 0 && st.position >= dur - 0.5) st.position = 0;
+        }
+        st.playing = true;
+        st.updatedAt = now;
+        this.broadcastMusicState(session.room_code);
+        return;
+      }
+      if (action === 'pause') {
+        if (!st.queue.length || st.currentIndex < 0) return;
+        st.position = this.musicCurrentPosition(st, now);
+        st.playing = false;
+        st.updatedAt = now;
+        this.broadcastMusicState(session.room_code);
+        return;
+      }
+      if (action === 'seek') {
+        const cur = st.queue[st.currentIndex];
+        if (!cur) return;
+        const pos = Math.max(0, Number(data.position) || 0);
+        st.position = cur.duration > 0 ? Math.min(cur.duration, pos) : pos;
+        st.updatedAt = now;
+        this.broadcastMusicState(session.room_code);
+        return;
+      }
+      if (action === 'next' || action === 'prev') {
+        if (!st.queue.length) return;
+        const delta = action === 'next' ? 1 : -1;
+        st.currentIndex = (st.currentIndex + delta + st.queue.length) % st.queue.length;
+        st.position = 0;
+        st.playing = true;
+        st.updatedAt = now;
+        this.broadcastMusicState(session.room_code);
+        return;
+      }
+      if (action === 'jump') {
+        const idx = Math.floor(Number(data.index));
+        if (!Number.isFinite(idx) || idx < 0 || idx >= st.queue.length) return;
+        st.currentIndex = idx;
+        st.position = 0;
+        st.playing = true;
+        st.updatedAt = now;
+        this.broadcastMusicState(session.room_code);
+        return;
+      }
+      if (action === 'remove') {
+        const idx = Math.floor(Number(data.index));
+        if (!Number.isFinite(idx) || idx < 0 || idx >= st.queue.length) return;
+        st.queue.splice(idx, 1);
+        if (!st.queue.length) {
+          st.currentIndex = -1;
+          st.playing = false;
+          st.position = 0;
+          st.updatedAt = now;
+        } else if (idx < st.currentIndex) {
+          st.currentIndex -= 1;
+        } else if (idx === st.currentIndex) {
+          if (st.currentIndex >= st.queue.length) st.currentIndex = 0;
+          st.position = 0;
+          st.updatedAt = now;
+        }
+        this.broadcastMusicState(session.room_code);
+        return;
+      }
+      if (action === 'clear') {
+        st.queue = [];
+        st.currentIndex = -1;
+        st.playing = false;
+        st.position = 0;
+        st.updatedAt = now;
+        this.broadcastMusicState(session.room_code);
+        return;
+      }
+      if (action === 'loop') {
+        const modes = ['list', 'one', 'off'];
+        const nextMode = modes.includes(data.mode) ? data.mode : modes[(modes.indexOf(st.loopMode) + 1) % modes.length];
+        st.loopMode = nextMode;
+        this.broadcastMusicState(session.room_code);
+        return;
+      }
+      return;
+    }
     if (data?.type === 'vibe-sticker-throw') {
       if (!this.allowRate(this.vibeThrowRate, session.id, 6, 3000, now)) return;
       const stickerId = typeof data.stickerId === 'string' ? data.stickerId.slice(0, 48) : '';
@@ -1421,10 +1889,56 @@ export class RoomHub extends DurableObject {
         if (ephemeral.amb) {
           server.send(JSON.stringify({ type: 'vibe-ambient', scene: ephemeral.amb }));
         }
+        const activeMusic = this.roomMusic.get(session.room_code);
+        if (activeMusic && (activeMusic.queue.length > 0 || activeMusic.locked)) {
+          server.send(JSON.stringify({ type: 'music-state', state: activeMusic, serverNow: now }));
+        }
       } catch {}
       this.broadcastWatchers(session.room_code);
       this.broadcastRcHosts(session.room_code);
       return new Response(null, { status: 101, webSocket: client });
+    }
+
+    // Bilibili audio-only Range proxy for Music Bot (strict CDN allowlist, zero DO RAM buffering)
+    if (request.method === 'GET' && p === '/api/music/stream') {
+      const token = url.searchParams.get('token') || request.headers.get('authorization')?.replace(/^Bearer /, '') || '';
+      const session = this.getValidSession(token, now);
+      if (!session) return new Response('Unauthorized', { status: 401, headers: corsHeaders(request) });
+      const rawSrc = url.searchParams.get('src') || '';
+      let targetUrl;
+      try {
+        targetUrl = new URL(rawSrc);
+        if (targetUrl.protocol !== 'https:' || !isAllowedBiliAudioHost(targetUrl.hostname)) {
+          return new Response('Forbidden', { status: 403, headers: corsHeaders(request) });
+        }
+      } catch {
+        return new Response('Bad Request', { status: 400, headers: corsHeaders(request) });
+      }
+      const reqHeaders = new Headers({
+        'User-Agent': BILI_UA,
+        Referer: 'https://www.bilibili.com/',
+        Origin: 'https://www.bilibili.com',
+      });
+      const range = request.headers.get('range');
+      if (range) reqHeaders.set('Range', range);
+      try {
+        const upstream = await fetch(targetUrl.toString(), { method: 'GET', headers: reqHeaders });
+        if (!upstream.ok && upstream.status !== 206) {
+          return new Response('Upstream error', { status: upstream.status === 403 ? 403 : 502, headers: corsHeaders(request) });
+        }
+        const outHeaders = new Headers(corsHeaders(request));
+        const ct = upstream.headers.get('content-type') || 'audio/mp4';
+        outHeaders.set('Content-Type', ct.includes('octet-stream') ? 'audio/mp4' : ct);
+        outHeaders.set('Accept-Ranges', 'bytes');
+        outHeaders.set('Cache-Control', 'private, max-age=1800');
+        for (const h of ['content-length', 'content-range']) {
+          const v = upstream.headers.get(h);
+          if (v) outHeaders.set(h, v);
+        }
+        return new Response(upstream.body, { status: upstream.status, headers: outHeaders });
+      } catch {
+        return new Response('Stream proxy error', { status: 502, headers: corsHeaders(request) });
+      }
     }
 
     // File download endpoint (streamed chunk-by-chunk with HTTP Range 206 support for iOS/Safari <video>/<audio> clips)
@@ -1936,11 +2450,31 @@ export class RoomHub extends DurableObject {
       return jsonResponse({ ok: true, active: false });
     }
 
-    if (['/api/ticket', '/api/members', '/api/sample', '/api/leave', '/api/close', '/api/engine', '/api/lock', '/api/kick', '/api/moderate', '/api/handoff/create', '/api/chat/send', '/api/chat/history', '/api/rtc/ice', '/api/rtc/cf'].includes(p)) {
+    if (['/api/ticket', '/api/members', '/api/sample', '/api/leave', '/api/close', '/api/engine', '/api/lock', '/api/kick', '/api/moderate', '/api/handoff/create', '/api/music/resolve', '/api/chat/send', '/api/chat/history', '/api/rtc/ice', '/api/rtc/cf'].includes(p)) {
       const token = request.headers.get('authorization')?.replace(/^Bearer /, '') || '';
       const session = this.getValidSession(token, now);
       if (!session) {
         return jsonResponse({ error: '连接已过期，请重新进房', code: 'SESSION_EXPIRED' }, 401);
+      }
+
+      if (p === '/api/music/resolve') {
+        if (!this.allowRate(this.musicRate, session.id, 15, 60000, now)) {
+          return jsonResponse({ error: '點歌太頻繁，請稍候再試', code: 'RATE_LIMITED' }, 429, request);
+        }
+        const st = this.roomMusic.get(session.room_code);
+        if (st?.locked && !this.isRoomHost(session) && !data.refreshOnly) {
+          return jsonResponse({ error: '房主已鎖定點歌台，目前僅房主可點歌', code: 'FORBIDDEN' }, 403, request);
+        }
+        try {
+          const track = await this.resolveMusicTrack(data.url);
+          return jsonResponse({ ok: true, track }, 200, request);
+        } catch (err) {
+          return jsonResponse(
+            { error: err?.message || '解析連結失敗', code: err?.code || 'UPSTREAM_ERROR' },
+            err?.status || 502,
+            request
+          );
+        }
       }
 
       if (p === '/api/handoff/create') {

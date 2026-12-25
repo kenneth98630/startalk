@@ -1,4 +1,5 @@
-// StarTalk v2.0.3 — Vibe Module (RMS Breathing Voice Ring, Ambient Auto-Ducking, Chat-Integrated Physics Sticker Throw)
+// StarTalk v2.1.0 — Vibe Module (RMS Breathing Voice Ring, Synced Music Bot, Ambient Auto-Ducking, Physics Sticker Throw)
+import { initMusicBot } from '/music.js?v=112';
 
 const AMBIENT_SCENES = [
   { id: 'rain', label: '深夜細雨' },
@@ -9,8 +10,28 @@ const AMBIENT_SCENES = [
 const AMBIENT_VOL_KEY = 'startalk_vibe_ambient_vol';
 
 export function initVibeModule(ctx) {
-  const { getRoom, sendWs, isHost, getAudioContext, getStickerList } = ctx;
+  const { getRoom, sendWs, isHost, getAudioContext, getStickerList, apiFn, getMasterGain, getSpeakerId, t } = ctx;
   const $ = id => document.getElementById(id);
+
+  let activeVibeTab = 'music'; // 'music' | 'ambient'
+  let ambientScene = 'off';
+
+  const syncActiveDot = () => {
+    const active = ambientScene !== 'off' || Boolean(musicBot?.isActive?.());
+    if ($('vibeActiveDot')) $('vibeActiveDot').hidden = !active;
+    if ($('moreVibeDot')) $('moreVibeDot').hidden = !active;
+  };
+
+  const musicBot = initMusicBot({
+    getRoom,
+    sendWs,
+    isHost,
+    apiFn,
+    getMasterGain,
+    getSpeakerId,
+    t,
+    onActiveChange: syncActiveDot,
+  });
 
   // Clean up any legacy soundboard keys in localStorage
   try {
@@ -26,7 +47,9 @@ export function initVibeModule(ctx) {
   function onAudioLevels(levelsMap, anySpeaking) {
     const r = getRoom();
     if (!r?.joined) return;
-    updateAmbientDucking(Boolean(anySpeaking));
+    const speakingNow = Boolean(anySpeaking);
+    updateAmbientDucking(speakingNow);
+    musicBot?.onSpeakingChanged?.(speakingNow);
     if (document.hidden) return;
 
     const cards = document.querySelectorAll('#voiceGrid .dc-voice-card[data-uid]');
@@ -47,7 +70,6 @@ export function initVibeModule(ctx) {
   // =========================================================================
   // #6: Room-Synced Ambient Audio with Speech Auto-Ducking (Zero Idle Cost)
   // =========================================================================
-  let ambientScene = 'off';
   let ambientVol = 0.45;
   try {
     const raw = localStorage.getItem(AMBIENT_VOL_KEY);
@@ -169,7 +191,8 @@ export function initVibeModule(ctx) {
       $('vibeAmbientOffBtn').disabled = !hostOk;
     }
     if ($('vibeAmbientHint')) $('vibeAmbientHint').hidden = hostOk;
-    if ($('vibeActiveDot')) $('vibeActiveDot').hidden = ambientScene === 'off';
+    syncActiveDot();
+    musicBot?.onHostChanged?.();
   }
 
   // =========================================================================
@@ -325,9 +348,28 @@ export function initVibeModule(ctx) {
   }
 
   // =========================================================================
-  // Topbar Vibe Popover UI (#topVibeBtn + #topVibePopover — Ambient Audio)
+  // Topbar Vibe Popover UI (#topVibeBtn + #topVibePopover — Music Bot & Ambient)
   // =========================================================================
+  function switchVibeTab(tab) {
+    activeVibeTab = tab === 'ambient' ? 'ambient' : 'music';
+    for (const b of document.querySelectorAll('#vibeTabs .vibe-tab-btn[data-vtab]')) {
+      b.setAttribute('aria-selected', String(b.dataset.vtab === activeVibeTab));
+    }
+    if ($('vibeTabMusic')) $('vibeTabMusic').hidden = activeVibeTab !== 'music';
+    if ($('vibeTabAmbient')) $('vibeTabAmbient').hidden = activeVibeTab !== 'ambient';
+    if (activeVibeTab === 'music') musicBot?.renderUI?.();
+  }
+
   function bindVibePopoverUI() {
+    for (const b of document.querySelectorAll('#vibeTabs .vibe-tab-btn[data-vtab]')) {
+      if (!b.dataset.bound) {
+        b.dataset.bound = '1';
+        b.onclick = () => switchVibeTab(b.dataset.vtab);
+      }
+    }
+    switchVibeTab(activeVibeTab);
+    musicBot?.bindUI?.();
+
     const ambList = $('vibeAmbientList');
     if (ambList && !ambList.dataset.built) {
       ambList.dataset.built = '1';
@@ -394,6 +436,7 @@ export function initVibeModule(ctx) {
   // =========================================================================
   function handleWsMessage(msg) {
     if (!msg?.type) return false;
+    if (musicBot?.handleWsMessage?.(msg)) return true;
     if (msg.type === 'vibe-ambient') {
       startAmbientAudio(typeof msg.scene === 'string' ? msg.scene : 'off');
       return true;
@@ -422,6 +465,7 @@ export function initVibeModule(ctx) {
   function onLeaveRoom() {
     stopAmbientAudio(true);
     ambientScene = 'off';
+    musicBot?.onLeaveRoom?.();
     stopPhysicsLoop();
     smoothEnergy.clear();
     syncAmbientUI();
@@ -430,6 +474,7 @@ export function initVibeModule(ctx) {
   }
 
   function onDeafenChanged() {
+    musicBot?.onVolumeOrDeafenChanged?.();
     if (ambientScene === 'off') return;
     const r = getRoom();
     const deaf = Boolean(!r?.joined || r.deafened || r.serverDeafened);
@@ -455,6 +500,8 @@ export function initVibeModule(ctx) {
     onJoinRoom,
     onLeaveRoom,
     onDeafenChanged,
+    onSpeakerChanged: () => musicBot?.onSpeakerChanged?.(),
+    onLangRefresh: () => musicBot?.renderUI?.(),
     syncAmbientUI,
     isThrowMode: () => throwModeActive,
     setThrowMode: (v) => { throwModeActive = Boolean(v); },

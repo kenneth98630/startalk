@@ -1,0 +1,859 @@
+// StarTalk Music Bot Module — Room-Synced YouTube & Bilibili Queue Player
+// Zero Idle Cost: lazy-initializes <audio> / YouTube IFrame API only when music plays, tears down cleanly on clear/leave.
+
+const MUSIC_VOL_KEY = 'startalk_music_vol';
+const MUSIC_MUTE_KEY = 'startalk_music_muted';
+const MUSIC_DUCK_KEY = 'startalk_music_duck';
+
+let ytApiPromise = null;
+function loadYouTubeIframeApi() {
+  if (window.YT?.Player) return Promise.resolve(window.YT);
+  if (!ytApiPromise) {
+    ytApiPromise = new Promise((resolve, reject) => {
+      const prev = window.onYouTubeIframeAPIReady;
+      const timer = setTimeout(() => {
+        ytApiPromise = null;
+        reject(new Error('yt-api-timeout'));
+      }, 12000);
+      window.onYouTubeIframeAPIReady = () => {
+        clearTimeout(timer);
+        if (typeof prev === 'function') {
+          try { prev(); } catch {}
+        }
+        resolve(window.YT);
+      };
+      const tag = document.createElement('script');
+      tag.src = 'https://www.youtube.com/iframe_api';
+      tag.async = true;
+      tag.onerror = () => {
+        clearTimeout(timer);
+        ytApiPromise = null;
+        reject(new Error('yt-api-failed'));
+      };
+      document.head.appendChild(tag);
+    });
+  }
+  return ytApiPromise;
+}
+
+function formatTime(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
+
+export function initMusicBot(ctx) {
+  const { getRoom, sendWs, isHost, apiFn, getMasterGain, getSpeakerId, onActiveChange, t: tr } = ctx;
+  const $ = id => document.getElementById(id);
+  const tt = (key, fallback, vars) => {
+    try {
+      const val = tr?.(key, vars);
+      if (val && val !== key) return val;
+    } catch {}
+    return fallback;
+  };
+
+  // Persistent local preferences (independent per member)
+  let musicVol = 0.35;
+  let musicMuted = false;
+  let musicDuckEnabled = true;
+  try {
+    const rv = localStorage.getItem(MUSIC_VOL_KEY);
+    if (rv !== null && Number.isFinite(Number(rv))) musicVol = Math.max(0, Math.min(1, Number(rv)));
+    musicMuted = localStorage.getItem(MUSIC_MUTE_KEY) === '1';
+    const rd = localStorage.getItem(MUSIC_DUCK_KEY);
+    if (rd !== null) musicDuckEnabled = rd !== '0';
+  } catch {}
+
+  // Room-synced state mirror
+  let state = {
+    locked: false,
+    queue: [],
+    currentIndex: -1,
+    playing: false,
+    position: 0,
+    updatedAt: 0,
+    loopMode: 'list',
+  };
+  let clockSkewMs = 0;
+
+  // Playback engine instances (lazy created, zero idle cost)
+  let activeTrackId = '';
+  let activeProvider = '';
+  let biliAudio = null;
+  let biliRefreshTriedId = '';
+  let ytPlayer = null;
+  let ytReady = false;
+  let ytPendingLoad = null;
+  let ytMountEl = null;
+  let progressTimer = null;
+  let duckTimer = null;
+  let isDucked = false;
+  let autoplayBlocked = false;
+  let inlineError = '';
+  let resolving = false;
+  let seekingLocal = false;
+
+  function currentTrack() {
+    if (state.currentIndex < 0 || state.currentIndex >= state.queue.length) return null;
+    return state.queue[state.currentIndex] || null;
+  }
+
+  function expectedPosition() {
+    const trk = currentTrack();
+    if (!trk) return 0;
+    const elapsed = state.playing
+      ? Math.max(0, ((Date.now() + clockSkewMs) - (state.updatedAt || Date.now())) / 1000)
+      : 0;
+    const raw = Math.max(0, (Number(state.position) || 0) + elapsed);
+    const dur = Number(trk.duration || 0);
+    return dur > 0 ? Math.min(dur, raw) : raw;
+  }
+
+  function effectiveVolume() {
+    const r = getRoom();
+    if (!r?.joined || r.deafened || r.serverDeafened || musicMuted) return 0;
+    const master = typeof getMasterGain === 'function' ? Math.max(0, Math.min(1, Number(getMasterGain()))) : 1;
+    const duckMult = (musicDuckEnabled && isDucked) ? 0.42 : 1;
+    return Math.max(0, Math.min(1, musicVol * master * duckMult));
+  }
+
+  function applyEffectiveVolume() {
+    const v = effectiveVolume();
+    if (biliAudio) {
+      try {
+        biliAudio.volume = v;
+        biliAudio.muted = v <= 0.001;
+      } catch {}
+    }
+    if (ytPlayer && ytReady) {
+      try {
+        const pct = Math.round(v * 100);
+        if (pct <= 0) ytPlayer.mute?.();
+        else {
+          ytPlayer.unMute?.();
+          ytPlayer.setVolume?.(pct);
+        }
+      } catch {}
+    }
+  }
+
+  function applySpeakerSink() {
+    if (!biliAudio || typeof biliAudio.setSinkId !== 'function') return;
+    const sink = getSpeakerId?.() || '';
+    try { biliAudio.setSinkId(sink).catch(() => {}); } catch {}
+  }
+
+  function stopBiliAudio() {
+    if (!biliAudio) return;
+    try {
+      biliAudio.onended = null;
+      biliAudio.onerror = null;
+      biliAudio.onloadedmetadata = null;
+      biliAudio.pause();
+      biliAudio.removeAttribute('src');
+      biliAudio.load();
+    } catch {}
+    biliAudio = null;
+  }
+
+  function destroyYtPlayer() {
+    ytReady = false;
+    ytPendingLoad = null;
+    if (ytPlayer) {
+      try { ytPlayer.destroy?.(); } catch {}
+      ytPlayer = null;
+    }
+    if (ytMountEl) {
+      try { ytMountEl.remove(); } catch {}
+      ytMountEl = null;
+    }
+  }
+
+  function stopProgressTimer() {
+    if (progressTimer) {
+      clearInterval(progressTimer);
+      progressTimer = null;
+    }
+  }
+
+  function teardownEngines() {
+    stopProgressTimer();
+    if (duckTimer) { clearTimeout(duckTimer); duckTimer = null; }
+    isDucked = false;
+    activeTrackId = '';
+    activeProvider = '';
+    autoplayBlocked = false;
+    inlineError = '';
+    stopBiliAudio();
+    destroyYtPlayer();
+    onActiveChange?.();
+  }
+
+  function ensureProgressTimer() {
+    if (progressTimer) return;
+    progressTimer = setInterval(() => {
+      const trk = currentTrack();
+      if (!trk) {
+        stopProgressTimer();
+        return;
+      }
+      updateProgressUI();
+      if (!state.playing) return;
+      // Gentle drift correction (>2.4s) so playback never stutters
+      const target = expectedPosition();
+      if (activeProvider === 'bilibili' && biliAudio && !biliAudio.paused && biliAudio.readyState >= 2) {
+        if (Math.abs((biliAudio.currentTime || 0) - target) > 2.4) {
+          try { biliAudio.currentTime = target; } catch {}
+        }
+      } else if (activeProvider === 'youtube' && ytPlayer && ytReady) {
+        try {
+          const ytState = ytPlayer.getPlayerState?.();
+          if (ytState === 1) {
+            const cur = Number(ytPlayer.getCurrentTime?.() || 0);
+            if (Math.abs(cur - target) > 2.6) ytPlayer.seekTo?.(target, true);
+          }
+        } catch {}
+      }
+    }, 1000);
+  }
+
+  async function playBilibiliTrack(trk, pos, shouldPlay) {
+    destroyYtPlayer();
+    activeProvider = 'bilibili';
+    const r = getRoom();
+    if (!r?.session) return;
+
+    let src = trk.streamUrl || '';
+    if (!src && trk.url) {
+      try {
+        const res = await apiFn('music/resolve', { url: trk.url, refreshOnly: true }, r.session);
+        if (res?.track?.streamUrl) src = res.track.streamUrl;
+      } catch {}
+    }
+    if (!src) {
+      inlineError = tt('musicBiliStreamErr', '無法載入 B站 音訊串流');
+      renderUI();
+      return;
+    }
+
+    const fullUrl = src + (src.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(r.session);
+    if (!biliAudio) {
+      biliAudio = document.createElement('audio');
+      biliAudio.preload = 'auto';
+      biliAudio.playsInline = true;
+      biliAudio.setAttribute('playsinline', '');
+      applySpeakerSink();
+    }
+    const audio = biliAudio;
+    const trackId = trk.id;
+    audio.onended = () => {
+      if (activeTrackId === trackId && state.playing) {
+        sendWs({ type: 'music-cmd', action: 'track-ended', trackId });
+      }
+    };
+    audio.onloadedmetadata = () => {
+      if (activeTrackId !== trackId) return;
+      const dur = Math.round(Number(audio.duration) || 0);
+      if (dur > 0 && !trk.duration) {
+        sendWs({ type: 'music-cmd', action: 'set-duration', trackId, duration: dur });
+      }
+    };
+    audio.onerror = async () => {
+      if (activeTrackId !== trackId) return;
+      // Retry once with fresh signed Bilibili CDN URL in case cached URL expired
+      if (biliRefreshTriedId !== trackId && trk.url && getRoom()?.session) {
+        biliRefreshTriedId = trackId;
+        try {
+          const res = await apiFn('music/resolve', { url: trk.url, refreshOnly: true }, getRoom().session);
+          if (activeTrackId === trackId && res?.track?.streamUrl) {
+            trk.streamUrl = res.track.streamUrl;
+            playBilibiliTrack(trk, expectedPosition(), state.playing);
+            return;
+          }
+        } catch {}
+      }
+      inlineError = tt('musicPlayFailed', '音訊載入失敗，可切下一首或重新點歌');
+      renderUI();
+    };
+
+    inlineError = '';
+    autoplayBlocked = false;
+    audio.src = fullUrl;
+    applyEffectiveVolume();
+    if (pos > 0.5) {
+      const applySeek = () => {
+        try { audio.currentTime = expectedPosition(); } catch {}
+      };
+      audio.addEventListener('loadedmetadata', applySeek, { once: true });
+    }
+    if (shouldPlay) {
+      audio.play().then(() => {
+        autoplayBlocked = false;
+        renderUI();
+      }).catch(() => {
+        autoplayBlocked = true;
+        renderUI();
+      });
+    } else {
+      audio.pause();
+    }
+  }
+
+  async function playYouTubeTrack(trk, pos, shouldPlay) {
+    stopBiliAudio();
+    activeProvider = 'youtube';
+    inlineError = '';
+    autoplayBlocked = false;
+    const trackId = trk.id;
+    ytPendingLoad = { videoId: trk.videoId, startSeconds: Math.floor(pos), shouldPlay, trackId };
+
+    if (ytPlayer && ytReady) {
+      try {
+        if (shouldPlay) ytPlayer.loadVideoById({ videoId: trk.videoId, startSeconds: pos });
+        else ytPlayer.cueVideoById({ videoId: trk.videoId, startSeconds: pos });
+        applyEffectiveVolume();
+        return;
+      } catch {}
+    }
+
+    try {
+      const YT = await loadYouTubeIframeApi();
+      if (activeTrackId !== trackId || activeProvider !== 'youtube') return;
+      if (!ytMountEl) {
+        ytMountEl = document.createElement('div');
+        ytMountEl.id = 'musicYtHost';
+        ytMountEl.style.cssText = 'position:fixed;left:-9999px;top:0;width:220px;height:140px;opacity:0.001;pointer-events:none;overflow:hidden;';
+        const inner = document.createElement('div');
+        inner.id = 'musicYtPlayerMount';
+        ytMountEl.appendChild(inner);
+        document.body.appendChild(ytMountEl);
+      }
+      if (ytPlayer) {
+        try { ytPlayer.destroy?.(); } catch {}
+        ytPlayer = null;
+      }
+      ytReady = false;
+      ytPlayer = new YT.Player('musicYtPlayerMount', {
+        width: '220',
+        height: '140',
+        videoId: trk.videoId,
+        playerVars: {
+          autoplay: shouldPlay ? 1 : 0,
+          controls: 0,
+          disablekb: 1,
+          fs: 0,
+          modestbranding: 1,
+          playsinline: 1,
+          rel: 0,
+          start: Math.floor(pos),
+          origin: location.origin,
+        },
+        events: {
+          onReady: ev => {
+            if (activeProvider !== 'youtube') return;
+            ytReady = true;
+            try {
+              const iframe = ev.target.getIframe?.();
+              if (iframe) {
+                iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+                iframe.setAttribute('allow', 'autoplay; encrypted-media');
+              }
+            } catch {}
+            applyEffectiveVolume();
+            const pending = ytPendingLoad;
+            if (pending && pending.trackId === activeTrackId) {
+              const targetPos = expectedPosition();
+              if (pending.videoId !== trk.videoId) {
+                if (state.playing) ev.target.loadVideoById({ videoId: pending.videoId, startSeconds: targetPos });
+                else ev.target.cueVideoById({ videoId: pending.videoId, startSeconds: targetPos });
+              } else if (state.playing) {
+                if (targetPos > 1) ev.target.seekTo?.(targetPos, true);
+                ev.target.playVideo?.();
+              } else {
+                ev.target.pauseVideo?.();
+              }
+            }
+          },
+          onStateChange: ev => {
+            if (activeProvider !== 'youtube') return;
+            const stCode = ev.data;
+            if (stCode === 1) { // PLAYING
+              autoplayBlocked = false;
+              inlineError = '';
+              applyEffectiveVolume();
+              const cur = currentTrack();
+              const dur = Math.round(Number(ev.target.getDuration?.() || 0));
+              if (cur && dur > 0 && !cur.duration) {
+                sendWs({ type: 'music-cmd', action: 'set-duration', trackId: cur.id, duration: dur });
+              }
+              renderUI();
+            } else if (stCode === 0) { // ENDED
+              const cur = currentTrack();
+              if (cur && state.playing) {
+                sendWs({ type: 'music-cmd', action: 'track-ended', trackId: cur.id });
+              }
+            }
+          },
+          onError: ev => {
+            if (activeProvider !== 'youtube') return;
+            const code = Number(ev?.data || 0);
+            inlineError = (code === 101 || code === 150)
+              ? tt('musicYtNoEmbed', '此 YouTube 影片禁止外部嵌入播放，請換一個連結')
+              : tt('musicYtErr', '無法載入 YouTube（需可存取 YouTube 的網路）');
+            renderUI();
+          },
+        },
+      });
+    } catch {
+      if (activeTrackId === trackId) {
+        inlineError = tt('musicYtErr', '無法載入 YouTube（需可存取 YouTube 的網路）');
+        renderUI();
+      }
+    }
+  }
+
+  function syncPlaybackToState() {
+    const r = getRoom();
+    const trk = currentTrack();
+    if (!r?.joined || !trk) {
+      teardownEngines();
+      renderUI();
+      return;
+    }
+
+    ensureProgressTimer();
+    const pos = expectedPosition();
+    const trackChanged = activeTrackId !== trk.id;
+    activeTrackId = trk.id;
+
+    if (trackChanged) {
+      if (trk.provider === 'bilibili') playBilibiliTrack(trk, pos, state.playing);
+      else if (trk.provider === 'youtube') playYouTubeTrack(trk, pos, state.playing);
+    } else if (trk.provider === 'bilibili' && biliAudio) {
+      if (Math.abs((biliAudio.currentTime || 0) - pos) > 1.8 && biliAudio.readyState >= 1) {
+        try { biliAudio.currentTime = pos; } catch {}
+      }
+      if (state.playing && biliAudio.paused) {
+        biliAudio.play().then(() => {
+          autoplayBlocked = false;
+          renderUI();
+        }).catch(() => {
+          autoplayBlocked = true;
+          renderUI();
+        });
+      } else if (!state.playing && !biliAudio.paused) {
+        biliAudio.pause();
+      }
+    } else if (trk.provider === 'youtube' && ytPlayer && ytReady) {
+      try {
+        const cur = Number(ytPlayer.getCurrentTime?.() || 0);
+        if (Math.abs(cur - pos) > 2.0) ytPlayer.seekTo?.(pos, true);
+        if (state.playing) ytPlayer.playVideo?.();
+        else ytPlayer.pauseVideo?.();
+      } catch {}
+    }
+
+    applyEffectiveVolume();
+    onActiveChange?.();
+    renderUI();
+  }
+
+  function canControl() {
+    return !state.locked || Boolean(isHost?.());
+  }
+
+  function updateProgressUI() {
+    const trk = currentTrack();
+    const seek = $('musicSeekRange');
+    const curEl = $('musicTimeCur');
+    const durEl = $('musicTimeDur');
+    if (!trk) {
+      if (seek) { seek.value = '0'; seek.max = '100'; seek.disabled = true; }
+      if (curEl) curEl.textContent = '0:00';
+      if (durEl) durEl.textContent = '0:00';
+      return;
+    }
+    const dur = Math.max(0, Number(trk.duration || 0));
+    let pos = expectedPosition();
+    if (activeProvider === 'bilibili' && biliAudio && biliAudio.readyState >= 1) {
+      pos = Number(biliAudio.currentTime || pos);
+    } else if (activeProvider === 'youtube' && ytPlayer && ytReady) {
+      try {
+        const ytPos = Number(ytPlayer.getCurrentTime?.());
+        if (Number.isFinite(ytPos) && ytPos >= 0) pos = ytPos;
+      } catch {}
+    }
+    if (curEl) curEl.textContent = formatTime(pos);
+    if (durEl) durEl.textContent = dur > 0 ? formatTime(dur) : '--:--';
+    if (seek && !seekingLocal) {
+      seek.max = String(dur > 0 ? dur : 100);
+      seek.value = String(dur > 0 ? Math.min(dur, Math.floor(pos)) : 0);
+      seek.disabled = !canControl() || dur <= 0;
+    }
+  }
+
+  function renderUI() {
+    const hostOk = Boolean(isHost?.());
+    const ctrlOk = canControl();
+    const trk = currentTrack();
+
+    // Input & lock UI
+    const input = $('musicUrlInput');
+    const addBtn = $('musicAddBtn');
+    if (input) input.disabled = !ctrlOk || resolving;
+    if (addBtn) {
+      addBtn.disabled = !ctrlOk || resolving;
+      addBtn.textContent = resolving ? '…' : '+';
+    }
+    const lockBtn = $('musicLockBtn');
+    if (lockBtn) {
+      lockBtn.hidden = !hostOk;
+      lockBtn.setAttribute('aria-pressed', String(Boolean(state.locked)));
+      lockBtn.title = state.locked
+        ? tt('musicUnlockHint', '目前已鎖定（僅房主可控），點擊開放全房點歌')
+        : tt('musicLockHint', '點擊鎖定點歌台（禁止其他成員操作）');
+      const lockLbl = lockBtn.querySelector('span');
+      if (lockLbl) lockLbl.textContent = state.locked ? tt('musicLockedShort', '僅房主') : tt('musicOpenShort', '全房可控');
+    }
+    const lockNotice = $('musicLockNotice');
+    if (lockNotice) lockNotice.hidden = !(state.locked && !hostOk);
+
+    // Inline status / unlock / error banner
+    const unlockBtn = $('musicUnlockAudioBtn');
+    if (unlockBtn) unlockBtn.hidden = !autoplayBlocked;
+    const errEl = $('musicErrorText');
+    if (errEl) {
+      errEl.hidden = !inlineError;
+      errEl.textContent = inlineError;
+    }
+
+    // Now Playing Card
+    const emptyEl = $('musicEmptyState');
+    const nowCard = $('musicNowCard');
+    if (emptyEl) emptyEl.hidden = Boolean(trk);
+    if (nowCard) nowCard.hidden = !trk;
+    if (trk) {
+      const thumbEl = $('musicThumb');
+      if (thumbEl) {
+        if (trk.thumb) {
+          thumbEl.src = trk.thumb;
+          thumbEl.hidden = false;
+        } else {
+          thumbEl.hidden = true;
+        }
+      }
+      if ($('musicNowTitle')) {
+        $('musicNowTitle').textContent = trk.title;
+        $('musicNowTitle').title = trk.title;
+      }
+      if ($('musicNowSub')) {
+        const srcBadge = trk.provider === 'youtube' ? 'YouTube' : 'Bilibili';
+        const by = trk.addedBy ? ` · ${trk.addedBy}` : '';
+        $('musicNowSub').textContent = `${srcBadge}${trk.author ? ' · ' + trk.author : ''}${by}`;
+      }
+      if ($('musicPlayBtn')) {
+        $('musicPlayBtn').disabled = !ctrlOk;
+        $('musicPlayBtn').setAttribute('aria-pressed', String(Boolean(state.playing)));
+        $('musicPlayBtn').title = state.playing ? tt('musicPause', '暫停') : tt('musicPlay', '播放');
+        const useEl = $('musicPlayBtn').querySelector('use');
+        if (useEl) useEl.setAttribute('href', state.playing ? '#i-pause' : '#i-play');
+      }
+      if ($('musicPrevBtn')) $('musicPrevBtn').disabled = !ctrlOk || state.queue.length < 2;
+      if ($('musicNextBtn')) $('musicNextBtn').disabled = !ctrlOk || state.queue.length < 2;
+      if ($('musicLoopBtn')) {
+        $('musicLoopBtn').disabled = !ctrlOk;
+        $('musicLoopBtn').dataset.mode = state.loopMode;
+        $('musicLoopBtn').setAttribute('aria-pressed', String(state.loopMode !== 'off'));
+        const loopMap = {
+          list: tt('musicLoopList', '列表循環'),
+          one: tt('musicLoopOne', '單曲循環'),
+          off: tt('musicLoopOff', '順序播放'),
+        };
+        $('musicLoopBtn').title = loopMap[state.loopMode] || loopMap.list;
+        const lbl = $('musicLoopBtn').querySelector('.music-loop-tag');
+        if (lbl) lbl.textContent = state.loopMode === 'one' ? '1' : '';
+      }
+    }
+    updateProgressUI();
+
+    // Local volume / mute / duck controls (always enabled for every member)
+    const volRange = $('musicVolRange');
+    if (volRange) volRange.value = String(Math.round(musicVol * 100));
+    if ($('musicVolVal')) $('musicVolVal').textContent = `${Math.round(musicVol * 100)}%`;
+    const muteBtn = $('musicMuteBtn');
+    if (muteBtn) {
+      muteBtn.setAttribute('aria-pressed', String(musicMuted));
+      const useEl = muteBtn.querySelector('use');
+      if (useEl) useEl.setAttribute('href', musicMuted ? '#i-volume-off' : '#i-volume');
+    }
+    const duckChk = $('musicDuckToggle');
+    if (duckChk) duckChk.checked = musicDuckEnabled;
+
+    // Queue list
+    const qHead = $('musicQueueHead');
+    const qList = $('musicQueueList');
+    const qClear = $('musicClearBtn');
+    if (qHead) qHead.hidden = state.queue.length === 0;
+    if ($('musicQueueCount')) $('musicQueueCount').textContent = String(state.queue.length);
+    if (qClear) {
+      qClear.hidden = state.queue.length === 0 || !ctrlOk;
+      qClear.disabled = !ctrlOk;
+    }
+    if (qList) {
+      qList.hidden = state.queue.length === 0;
+      qList.replaceChildren(...state.queue.map((item, idx) => {
+        const row = document.createElement('div');
+        row.className = 'music-q-item' + (idx === state.currentIndex ? ' is-current' : '');
+
+        const main = document.createElement('button');
+        main.type = 'button';
+        main.className = 'music-q-main';
+        main.disabled = !ctrlOk;
+        main.title = item.title;
+        main.onclick = () => {
+          if (!canControl()) return;
+          sendWs({ type: 'music-cmd', action: 'jump', index: idx });
+        };
+
+        const badge = document.createElement('span');
+        badge.className = 'music-q-badge';
+        badge.dataset.src = item.provider;
+        badge.textContent = item.provider === 'youtube' ? 'YT' : 'B站';
+
+        const title = document.createElement('span');
+        title.className = 'music-q-title';
+        title.textContent = item.title;
+
+        main.append(badge, title);
+        row.appendChild(main);
+
+        if (ctrlOk) {
+          const del = document.createElement('button');
+          del.type = 'button';
+          del.className = 'button quiet icon-button music-q-del';
+          del.title = tt('musicRemove', '移除');
+          del.setAttribute('aria-label', tt('musicRemove', '移除'));
+          del.textContent = '×';
+          del.onclick = e => {
+            e.stopPropagation();
+            if (!canControl()) return;
+            sendWs({ type: 'music-cmd', action: 'remove', index: idx });
+          };
+          row.appendChild(del);
+        }
+        return row;
+      }));
+    }
+  }
+
+  async function submitMusicUrl() {
+    const r = getRoom();
+    const input = $('musicUrlInput');
+    if (!r?.joined || !input || resolving) return;
+    if (!canControl()) {
+      inlineError = tt('musicLockedDenied', '房主已鎖定點歌台，目前僅房主可點歌');
+      renderUI();
+      return;
+    }
+    const raw = input.value.trim();
+    if (!raw) return;
+    resolving = true;
+    inlineError = '';
+    renderUI();
+    try {
+      const res = await apiFn('music/resolve', { url: raw }, r.session);
+      if (res?.track) {
+        input.value = '';
+        sendWs({ type: 'music-cmd', action: 'add', track: res.track });
+      }
+    } catch (err) {
+      inlineError = err?.message || tt('musicResolveErr', '連結解析失敗，請確認為有效 YouTube 或 B站 連結');
+    } finally {
+      resolving = false;
+      renderUI();
+    }
+  }
+
+  function bindUI() {
+    const form = $('musicAddForm');
+    if (form && !form.dataset.bound) {
+      form.dataset.bound = '1';
+      form.onsubmit = e => {
+        e.preventDefault();
+        submitMusicUrl();
+      };
+    }
+    if ($('musicPlayBtn') && !$('musicPlayBtn').dataset.bound) {
+      $('musicPlayBtn').dataset.bound = '1';
+      $('musicPlayBtn').onclick = () => {
+        if (!canControl() || !state.queue.length) return;
+        sendWs({ type: 'music-cmd', action: state.playing ? 'pause' : 'play' });
+      };
+    }
+    if ($('musicPrevBtn') && !$('musicPrevBtn').dataset.bound) {
+      $('musicPrevBtn').dataset.bound = '1';
+      $('musicPrevBtn').onclick = () => {
+        if (!canControl() || state.queue.length < 2) return;
+        sendWs({ type: 'music-cmd', action: 'prev' });
+      };
+    }
+    if ($('musicNextBtn') && !$('musicNextBtn').dataset.bound) {
+      $('musicNextBtn').dataset.bound = '1';
+      $('musicNextBtn').onclick = () => {
+        if (!canControl() || state.queue.length < 2) return;
+        sendWs({ type: 'music-cmd', action: 'next' });
+      };
+    }
+    if ($('musicLoopBtn') && !$('musicLoopBtn').dataset.bound) {
+      $('musicLoopBtn').dataset.bound = '1';
+      $('musicLoopBtn').onclick = () => {
+        if (!canControl()) return;
+        sendWs({ type: 'music-cmd', action: 'loop' });
+      };
+    }
+    if ($('musicClearBtn') && !$('musicClearBtn').dataset.bound) {
+      $('musicClearBtn').dataset.bound = '1';
+      $('musicClearBtn').onclick = () => {
+        if (!canControl()) return;
+        sendWs({ type: 'music-cmd', action: 'clear' });
+      };
+    }
+    if ($('musicLockBtn') && !$('musicLockBtn').dataset.bound) {
+      $('musicLockBtn').dataset.bound = '1';
+      $('musicLockBtn').onclick = () => {
+        if (!isHost?.()) return;
+        sendWs({ type: 'music-cmd', action: 'set-lock', locked: !state.locked });
+      };
+    }
+    const seek = $('musicSeekRange');
+    if (seek && !seek.dataset.bound) {
+      seek.dataset.bound = '1';
+      seek.onpointerdown = () => { seekingLocal = true; };
+      seek.oninput = () => {
+        if ($('musicTimeCur')) $('musicTimeCur').textContent = formatTime(seek.value);
+      };
+      seek.onchange = () => {
+        seekingLocal = false;
+        if (!canControl()) return;
+        sendWs({ type: 'music-cmd', action: 'seek', position: Number(seek.value) || 0 });
+      };
+    }
+    const volRange = $('musicVolRange');
+    if (volRange && !volRange.dataset.bound) {
+      volRange.dataset.bound = '1';
+      volRange.oninput = () => {
+        musicVol = Math.max(0, Math.min(1, Number(volRange.value) / 100));
+        if (musicVol > 0 && musicMuted) {
+          musicMuted = false;
+          try { localStorage.setItem(MUSIC_MUTE_KEY, '0'); } catch {}
+        }
+        try { localStorage.setItem(MUSIC_VOL_KEY, String(musicVol)); } catch {}
+        if ($('musicVolVal')) $('musicVolVal').textContent = `${Math.round(musicVol * 100)}%`;
+        applyEffectiveVolume();
+        renderUI();
+      };
+    }
+    if ($('musicMuteBtn') && !$('musicMuteBtn').dataset.bound) {
+      $('musicMuteBtn').dataset.bound = '1';
+      $('musicMuteBtn').onclick = () => {
+        musicMuted = !musicMuted;
+        try { localStorage.setItem(MUSIC_MUTE_KEY, musicMuted ? '1' : '0'); } catch {}
+        applyEffectiveVolume();
+        renderUI();
+      };
+    }
+    const duckChk = $('musicDuckToggle');
+    if (duckChk && !duckChk.dataset.bound) {
+      duckChk.dataset.bound = '1';
+      duckChk.onchange = () => {
+        musicDuckEnabled = Boolean(duckChk.checked);
+        try { localStorage.setItem(MUSIC_DUCK_KEY, musicDuckEnabled ? '1' : '0'); } catch {}
+        if (!musicDuckEnabled) isDucked = false;
+        applyEffectiveVolume();
+      };
+    }
+    if ($('musicUnlockAudioBtn') && !$('musicUnlockAudioBtn').dataset.bound) {
+      $('musicUnlockAudioBtn').dataset.bound = '1';
+      $('musicUnlockAudioBtn').onclick = () => {
+        autoplayBlocked = false;
+        if (activeProvider === 'bilibili' && biliAudio) {
+          biliAudio.play().catch(() => {});
+        } else if (activeProvider === 'youtube' && ytPlayer && ytReady) {
+          try { ytPlayer.playVideo?.(); } catch {}
+        }
+        renderUI();
+      };
+    }
+    renderUI();
+  }
+
+  function onSpeakingChanged(anySpeaking) {
+    if (!musicDuckEnabled || (!biliAudio && !ytPlayer)) return;
+    if (anySpeaking) {
+      if (duckTimer) { clearTimeout(duckTimer); duckTimer = null; }
+      if (!isDucked) {
+        isDucked = true;
+        applyEffectiveVolume();
+      }
+    } else if (isDucked && !duckTimer) {
+      duckTimer = setTimeout(() => {
+        duckTimer = null;
+        isDucked = false;
+        applyEffectiveVolume();
+      }, 1400);
+    }
+  }
+
+  function handleWsMessage(msg) {
+    if (!msg?.type) return false;
+    if (msg.type === 'music-state' && msg.state) {
+      if (Number.isFinite(Number(msg.serverNow))) {
+        clockSkewMs = Number(msg.serverNow) - Date.now();
+      }
+      state = {
+        locked: Boolean(msg.state.locked),
+        queue: Array.isArray(msg.state.queue) ? msg.state.queue : [],
+        currentIndex: Number.isFinite(Number(msg.state.currentIndex)) ? Number(msg.state.currentIndex) : -1,
+        playing: Boolean(msg.state.playing),
+        position: Number(msg.state.position) || 0,
+        updatedAt: Number(msg.state.updatedAt) || Date.now(),
+        loopMode: ['list', 'one', 'off'].includes(msg.state.loopMode) ? msg.state.loopMode : 'list',
+      };
+      syncPlaybackToState();
+      return true;
+    }
+    if (msg.type === 'music-denied') {
+      inlineError = tt('musicLockedDenied', '房主已鎖定點歌台，目前僅房主可操作');
+      renderUI();
+      return true;
+    }
+    if (msg.type === 'music-error' && msg.error) {
+      inlineError = String(msg.error);
+      renderUI();
+      return true;
+    }
+    return false;
+  }
+
+  function onLeaveRoom() {
+    state = { locked: false, queue: [], currentIndex: -1, playing: false, position: 0, updatedAt: 0, loopMode: 'list' };
+    teardownEngines();
+    renderUI();
+  }
+
+  return {
+    bindUI,
+    renderUI,
+    handleWsMessage,
+    onSpeakingChanged,
+    onVolumeOrDeafenChanged: () => applyEffectiveVolume(),
+    onSpeakerChanged: () => applySpeakerSink(),
+    onHostChanged: () => renderUI(),
+    onLeaveRoom,
+    isActive: () => Boolean(state.playing && currentTrack()),
+  };
+}
