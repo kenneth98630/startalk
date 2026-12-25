@@ -487,9 +487,9 @@ export async function createLocalScreenTracks(opts = {}, audioMode = 'auto') {
   const fps = enc.frameRate?.ideal || enc.frameRate || 30;
   const wantAudio = audioMode !== 'disable' && opts.audio !== false;
   const videoCfg = {
-    width: { ideal: w },
-    height: { ideal: h },
-    frameRate: { ideal: fps },
+    width: { ideal: w, max: w },
+    height: { ideal: h, max: h },
+    frameRate: { ideal: fps, max: fps },
   };
   const audioCfg = {
     echoCancellation: false,
@@ -525,7 +525,8 @@ export async function createLocalScreenTracks(opts = {}, audioMode = 'auto') {
     await vTrack.applyConstraints(videoCfg).catch(() => {});
   }
   if (vTrack && 'contentHint' in vTrack) {
-    vTrack.contentHint = opts.optimizationMode === 'motion' ? 'motion' : 'detail';
+    // 60 FPS presets are gaming/high-motion shares; 'detail' forces Chromium's heavy static-text encoder mode and hurts FPS.
+    vTrack.contentHint = (opts.optimizationMode === 'motion' || fps >= 45) ? 'motion' : 'detail';
   }
   const video = new WebRtcVideoTrack(vTrack, true, enc);
   const aTrack = stream.getAudioTracks()[0];
@@ -549,6 +550,37 @@ async function fetchIceServers(apiFn, sessionToken) {
   return [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
 }
 
+function applyPreferredVideoCodec(pc, sender, codecName = 'h264') {
+  if (!pc || !sender || typeof RTCRtpSender === 'undefined' || typeof RTCRtpSender.getCapabilities !== 'function') return;
+  try {
+    const tr = pc.getTransceivers?.().find(t => t.sender === sender);
+    if (!tr || typeof tr.setCodecPreferences !== 'function') return;
+    const caps = RTCRtpSender.getCapabilities('video')?.codecs;
+    if (!Array.isArray(caps) || !caps.length) return;
+    const targetMime = codecName === 'vp8' ? 'video/vp8'
+      : codecName === 'vp9' ? 'video/vp9'
+      : codecName === 'av1' ? 'video/av1'
+      : 'video/h264';
+    const preferred = [];
+    const fallback = [];
+    const helpers = [];
+    for (const c of caps) {
+      const mime = (c.mimeType || '').toLowerCase();
+      if (mime === targetMime) preferred.push(c);
+      else if (mime === 'video/rtx' || mime === 'video/red' || mime === 'video/ulpfec') helpers.push(c);
+      else fallback.push(c);
+    }
+    if (!preferred.length) return;
+    if (targetMime === 'video/h264') {
+      preferred.sort((a, b) => {
+        const rank = x => /profile-level-id=42e0/i.test(x.sdpFmtpLine || '') ? 0 : (/profile-level-id=6400/i.test(x.sdpFmtpLine || '') ? 1 : 2);
+        return rank(a) - rank(b);
+      });
+    }
+    tr.setCodecPreferences([...preferred, ...helpers, ...fallback]);
+  } catch {}
+}
+
 async function applySenderBitrate(sender, encCfg) {
   if (!sender || !encCfg?.bitrateMax || typeof sender.getParameters !== 'function') return;
   try {
@@ -557,6 +589,7 @@ async function applySenderBitrate(sender, encCfg) {
     params.encodings[0].maxBitrate = encCfg.bitrateMax * 1000;
     const fps = encCfg.frameRate?.ideal || encCfg.frameRate;
     if (fps) params.encodings[0].maxFramerate = fps;
+    if (fps >= 45) params.degradationPreference = 'maintain-framerate';
     await sender.setParameters(params);
   } catch {}
 }
@@ -714,7 +747,7 @@ function waitForPcConnected(targetPc, timeoutMs = 5000) {
 // ============================================================================
 // Engine 1: Cloudflare Calls SFU Client ('cf')
 // ============================================================================
-export function createCloudflareSfuClient({ apiFn, sessionToken, sendWs, isScreenClient = false }) {
+export function createCloudflareSfuClient({ apiFn, sessionToken, sendWs, isScreenClient = false, getPreferredCodec = null }) {
   const em = new SimpleEmitter();
   let myUid = 0;
   let pc = null;
@@ -1080,6 +1113,7 @@ export function createCloudflareSfuClient({ apiFn, sessionToken, sendWs, isScree
           }
           const trackName = `${slot}-${myUid}-${Math.random().toString(36).slice(2, 8)}`;
           const tr = pc.addTransceiver(mTrack, { direction: 'sendonly' });
+          if (kind === 'video') applyPreferredVideoCodec(pc, tr.sender, getPreferredCodec?.() || 'h264');
           added.push({ wrap, tr, slot, trackName });
         }
         if (!added.length) return;
@@ -1339,7 +1373,7 @@ export function createCloudflareSfuClient({ apiFn, sessionToken, sendWs, isScree
 // ============================================================================
 // Engine 2: WebRTC P2P Mesh + Cloudflare TURN Client ('p2p')
 // ============================================================================
-export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = false }) {
+export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = false, getPreferredCodec = null }) {
   const em = new SimpleEmitter();
   let myUid = 0;
   let iceServers = [];
@@ -1596,6 +1630,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
       const sender = pc.addTrack(mt, new MediaStream([mt]));
       entry.senders.set(slot, sender);
       if (info.wrap.trackMediaType === 'video') {
+        applyPreferredVideoCodec(pc, sender, getPreferredCodec?.() || 'h264');
         info.wrap._bindSender?.(sender);
         if (info.wrap._encoderConfig) applySenderBitrate(sender, info.wrap._encoderConfig);
       }
@@ -1705,6 +1740,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
                 const sender = pc.addTrack(mt, new MediaStream([mt]));
                 entry.senders.set(slot, sender);
                 if (pub.wrap.trackMediaType === 'video') {
+                  applyPreferredVideoCodec(pc, sender, getPreferredCodec?.() || 'h264');
                   pub.wrap._bindSender?.(sender);
                   if (pub.wrap._encoderConfig) applySenderBitrate(sender, pub.wrap._encoderConfig);
                 }
@@ -2069,6 +2105,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
         const sender = entry.pc.addTrack(mTrack, new MediaStream([mTrack]));
         entry.senders.set(slot, sender);
         if (wrap.trackMediaType === 'video') {
+          applyPreferredVideoCodec(entry.pc, sender, getPreferredCodec?.() || 'h264');
           wrap._bindSender?.(sender);
           if (wrap._encoderConfig) applySenderBitrate(sender, wrap._encoderConfig);
         }

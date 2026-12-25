@@ -1,5 +1,5 @@
 import { t, translateServerError, applyTranslations, bindLanguageSelect } from '/i18n.js?v=115';
-import { initVibeModule } from '/vibe.js?v=114';
+import { initVibeModule } from '/vibe.js?v=118';
 import { initSpacesModule } from '/spaces.js?v=111';
 import { attachAiDenoiseChain } from '/ai-denoise.js?v=111';
 import {
@@ -10,7 +10,7 @@ import {
   wrapLocalAudioTrack,
   resumeAudioEngine,
   suspendOrCloseMeterCtx,
-} from '/webrtc-rtc.js?v=111';
+} from '/webrtc-rtc.js?v=118';
 
 let audioCtx = null;
 function getAudioContext() {
@@ -2674,6 +2674,7 @@ function createRtcClientForEngine(r, engine, isScreenClient = false) {
     sessionToken: r.session,
     sendWs: payload => sendRoomWs(r, payload),
     isScreenClient,
+    getPreferredCodec: () => prefs.codec,
   });
   // Screen publishers feed the voice client's track map so peers see one view.
   if (isScreenClient && r.client) client._mainClient = r.client;
@@ -3403,6 +3404,64 @@ function toggleDeafen() {
   noteKey(r.deafened ? 'deafenEnabledNote' : 'deafenDisabledNote');
 }
 
+function clearDesktopStageOverlay(r) {
+  if (r?.stageOverlayIdleTimer) {
+    clearTimeout(r.stageOverlayIdleTimer);
+    r.stageOverlayIdleTimer = null;
+  }
+  if (r) {
+    r.stageOverlayAwake = false;
+    r.stageOverlayReady = false;
+    r.stageOverlayQueue = [];
+  }
+  desktopApp?.setStageOverlay?.({ active: false }).catch(() => {});
+}
+
+function pushDesktopStageOverlayLazy(r, pushFn) {
+  if (!r?.screen?.published || r.screen?.rcMeta?.kind !== 'screen' || r.selfAcBlocked) return;
+  if (!desktopApp?.setStageOverlay) return;
+  const resetIdle = () => {
+    if (r.stageOverlayIdleTimer) clearTimeout(r.stageOverlayIdleTimer);
+    r.stageOverlayIdleTimer = setTimeout(() => {
+      r.stageOverlayIdleTimer = null;
+      if (r.stageOverlayAwake) {
+        r.stageOverlayAwake = false;
+        r.stageOverlayReady = false;
+        r.stageOverlayQueue = [];
+        desktopApp?.setStageOverlay?.({ active: false }).catch(() => {});
+      }
+    }, 7500);
+  };
+  if (r.stageOverlayReady) {
+    resetIdle();
+    pushFn();
+    return;
+  }
+  if (!Array.isArray(r.stageOverlayQueue)) r.stageOverlayQueue = [];
+  if (r.stageOverlayQueue.length < 24) r.stageOverlayQueue.push(pushFn);
+  resetIdle();
+  if (r.stageOverlayAwake) return;
+  r.stageOverlayAwake = true;
+  desktopApp.setStageOverlay({
+    active: true,
+    sourceId: r.screen.rcMeta.sourceId || '',
+    displayId: r.screen.rcMeta.displayId || '',
+  }).then(() => {
+    if (room !== r || !r.screen?.published || r.selfAcBlocked || !r.stageOverlayAwake) return;
+    setTimeout(() => {
+      if (room !== r || !r.screen?.published || r.selfAcBlocked || !r.stageOverlayAwake) return;
+      r.stageOverlayReady = true;
+      const queued = r.stageOverlayQueue || [];
+      r.stageOverlayQueue = [];
+      for (const fn of queued) { try { fn(); } catch {} }
+    }, 160);
+  }).catch(() => {
+    r.stageOverlayAwake = false;
+    r.stageOverlayReady = false;
+    r.stageOverlayQueue = [];
+  });
+}
+
 async function stopScreen(r, playSound = true) {
   const s = r.screen;
   if (!s) return;
@@ -3411,7 +3470,7 @@ async function stopScreen(r, playSound = true) {
   if (r.rcState?.role === 'host' || r.rcPendingIn) {
     stopRemoteControl(r, 'ended', true);
   }
-  desktopApp?.setStageOverlay?.({ active: false }).catch(() => {});
+  clearDesktopStageOverlay(r);
   sendRcReady(r, false);
   if (rendering === s.video) video(null);
   s.video.close(); s.audio?.close();
@@ -4079,13 +4138,9 @@ async function share() {
     const canRcHost = Boolean(desktopApp?.isElectron && desktopApp?.rcSetActive && s.rcMeta?.kind === 'screen' && !acNow);
     const drawOff = s.rcMeta?.allowDraw === false;
     sendRcReady(r, canRcHost, acNow, drawOff);
-    if (desktopApp?.setStageOverlay && s.rcMeta?.kind === 'screen' && !acNow && (s.rcMeta?.allowDraw !== false || s.rcMeta?.allowDanmaku !== false)) {
-      desktopApp.setStageOverlay({
-        active: true,
-        sourceId: s.rcMeta.sourceId || '',
-        displayId: s.rcMeta.displayId || '',
-      }).catch(() => {});
-    }
+    // Keep desktop stageOverlayWindow lazy-created on demand (only when draw/danmaku arrives)
+    // so full-screen transparent overlay never breaks Windows MPO / Independent Flip during gaming!
+    r.stageOverlayAwake = false;
     sfx.streamOn();
     updateStreamViewersUI(r);
     if (a) {
@@ -4188,7 +4243,8 @@ function measure(r) {
   if (!client) return;
   const watching = Number(shown) || null;
   const qualityOpen = Boolean($('quality')?.open);
-  if (!watching && !r.screen && !qualityOpen) {
+  const unfocusedInGame = typeof document.hasFocus === 'function' && !document.hasFocus();
+  if ((!watching && !r.screen && !qualityOpen) || (!qualityOpen && unfocusedInGame)) {
     const now = Date.now();
     if (r.lastIdleMeasureAt && (now - r.lastIdleMeasureAt) < 15000) return;
     r.lastIdleMeasureAt = now;
@@ -5936,7 +5992,7 @@ function renderChatMessage(r, msg, playPing = false) {
     const dmPayload = { name: msg.nickname || displayName(r, msg.uid), text: msg.text };
     if (prefs.danmaku && rendering) spawnStageDanmaku(dmPayload);
     if (r.screen?.published && r.screen?.rcMeta?.allowDanmaku !== false && desktopApp?.pushStageOverlayDanmaku) {
-      desktopApp.pushStageOverlayDanmaku(dmPayload);
+      pushDesktopStageOverlayLazy(r, () => desktopApp.pushStageOverlayDanmaku(dmPayload));
     }
   }
   const feed = $('chatFeed');
@@ -7368,13 +7424,7 @@ if (desktopApp?.onAntiCheatStatus) {
       const isFullScreen = r.screen?.rcMeta?.kind === 'screen';
       const drawOff = r.screen?.rcMeta?.allowDraw === false;
       sendRcReady(r, Boolean(isFullScreen && desktopApp?.rcSetActive && !blocked), Boolean(blocked), drawOff);
-      if (!blocked && isFullScreen && desktopApp?.setStageOverlay && (r.screen?.rcMeta?.allowDraw !== false || r.screen?.rcMeta?.allowDanmaku !== false)) {
-        desktopApp.setStageOverlay({
-          active: true,
-          sourceId: r.screen.rcMeta.sourceId || '',
-          displayId: r.screen.rcMeta.displayId || '',
-        }).catch(() => {});
-      }
+      if (blocked) clearDesktopStageOverlay(r);
     }
   });
 }
@@ -7946,13 +7996,14 @@ function capStrokesForUser(uid) {
 function handleIncomingStageDraw(r, msg) {
   if (!Array.isArray(msg.points) || !msg.points.length) return;
   if (r?.screen?.published && r.screen?.rcMeta?.allowDraw !== false && Number(msg.targetUid) === r.uid && desktopApp?.pushStageOverlayDraw) {
-    desktopApp.pushStageOverlayDraw({
+    const drawPayload = {
       strokeId: msg.strokeId || '',
       fromUid: Number(msg.fromUid) || 0,
       fromName: String(msg.fromName || ''),
       color: msg.color || '#38bdf8',
       points: msg.points,
-    });
+    };
+    pushDesktopStageOverlayLazy(r, () => desktopApp.pushStageOverlayDraw(drawPayload));
   }
   if (!rendering) return;
   const curTarget = currentStreamTargetUid();

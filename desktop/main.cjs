@@ -944,7 +944,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       }
       await checkAndApplyAntiCheat();
       if (antiCheatPolling) scheduleNextAntiCheatPoll();
-    }, 1500);
+    }, antiCheatBlocked ? 6000 : 2500);
   }
 
   function ensureAntiCheatPoll() {

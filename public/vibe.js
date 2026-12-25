@@ -50,7 +50,8 @@ export function initVibeModule(ctx) {
     const speakingNow = Boolean(anySpeaking);
     updateAmbientDucking(speakingNow);
     musicBot?.onSpeakingChanged?.(speakingNow);
-    if (document.hidden) return;
+    // Skip decorative DOM updates when minimized or Alt+Tabbed behind a full-screen game (zero GPU/CPU cost).
+    if (document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus())) return;
 
     const cards = document.querySelectorAll('#voiceGrid .dc-voice-card[data-uid]');
     for (const card of cards) {

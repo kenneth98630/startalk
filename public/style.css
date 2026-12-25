@@ -9259,16 +9259,29 @@ body[data-electron="true"] .app-bar summary {
    StarTalk v2 Beta — Overhaul v2: 8px-Grid Minimalist Pastel Lab × Pure Graphite
    100% --pl-* tokens, unified heights, flat surfaces, ZERO backdrop-filter, ZERO idle cost
    ========================================================================== */
-html[data-theme] .dc-voice-card[data-speaking] {
-  box-shadow:
-    0 0 0 calc(2px + var(--speak-energy, 0.25) * 4px) rgba(124, 198, 254, calc(0.26 + var(--speak-energy, 0.25) * 0.42)),
-    0 12px 32px -6px rgba(124, 198, 254, calc(0.18 + var(--speak-energy, 0.25) * 0.28)) !important;
+/* Pure GPU-composited voice speaking ring (opacity-only on promoted ::before layer — ZERO 80ms box-shadow repaint!) */
+html[data-theme] .dc-voice-card {
+  position: relative;
 }
-html[data-theme="dark"] .dc-voice-card[data-speaking] {
-  border-color: rgba(242, 243, 245, calc(0.32 + var(--speak-energy, 0.25) * 0.5)) !important;
-  box-shadow:
-    0 0 0 calc(2px + var(--speak-energy, 0.25) * 4px) rgba(242, 243, 245, calc(0.14 + var(--speak-energy, 0.25) * 0.28)),
-    0 12px 32px -6px rgba(0, 0, 0, 0.55) !important;
+html[data-theme] .dc-voice-card[data-speaking]::before {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  pointer-events: none;
+  border: 2.5px solid rgba(124, 198, 254, 0.85);
+  box-shadow: 0 10px 28px -6px rgba(124, 198, 254, 0.42);
+  opacity: calc(0.28 + var(--speak-energy, 0.25) * 0.72);
+  will-change: opacity;
+}
+html[data-theme="dark"] .dc-voice-card[data-speaking]::before {
+  border-color: rgba(242, 243, 245, 0.78);
+  box-shadow: 0 10px 28px -6px rgba(0, 0, 0, 0.55);
+}
+/* Disable 60fps Gaussian blur shader passes over live video while watching streams */
+html[data-theme] body[data-has-stream="true"] :is(.dc-pill-bar, .aab-stage-topbar, .aab-osd, .dc-top-toggle) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 html[data-theme] .dc-voice-card.is-laugh-peak .dc-voice-avatar {
   transform: scale(1.06) translateY(-2px) !important;
