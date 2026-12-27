@@ -2,6 +2,9 @@ const { app, BrowserWindow, Menu, Notification, Tray, desktopCapturer, globalSho
 const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { createStageOverlayController } = require('./stage-overlay-controller.cjs');
+const { createRcController } = require('./rc-controller.cjs');
+const { createAudioLoopbackController } = require('./audio-loopback-controller.cjs');
 
 const SERVER_URL = (process.env.TIDE_SERVER_URL || 'http://127.0.0.1:8790').replace(/\/$/, '');
 
@@ -21,12 +24,60 @@ const STRICT_ANTICHEAT_PROCS = new Set([
   'faceitclient.exe',
 ]);
 
-// Prefer GPU hardware acceleration for H.264 / AV1 screen encoding & decoding
-app.commandLine.appendSwitch('ignore-gpu-blocklist');
-app.commandLine.appendSwitch('enable-gpu-rasterization');
-app.commandLine.appendSwitch('enable-zero-copy');
+// Use Chromium's default GPU blocklist & safe compositing (forcing ignore-gpu-blocklist /
+// enable-zero-copy on Windows Electron 34 causes GPU/renderer black-screen crashes during
+// fullscreen D3D11 game Alt+Tab and hardware H.264 MediaFoundation encoding).
 // Fix Windows 11 WASAPI loopback "Could not start audio source" caused by Chromium audio utility sandbox
 app.commandLine.appendSwitch('disable-features', 'AudioServiceSandbox,AudioServiceOutOfProcess');
+
+let crashReloadTimer = null;
+const crashReloadStamps = [];
+const gpuCrashStamps = [];
+let gpuHealthCheckInFlight = false;
+
+function appendCrashLog(kind, details) {
+  try {
+    const logPath = path.join(app.getPath('userData'), 'crash.log');
+    const line = [
+      new Date().toISOString(),
+      `v${app.getVersion()}`,
+      String(kind || 'unknown'),
+      `reason=${details?.reason || 'unknown'}`,
+      `exitCode=${details?.exitCode ?? ''}`,
+      details?.type ? `type=${details.type}` : '',
+      details?.serviceName ? `service=${details.serviceName}` : '',
+    ].filter(Boolean).join(' | ') + '\n';
+    try {
+      const st = fs.statSync(logPath);
+      if (st.size > 32768) {
+        const tail = fs.readFileSync(logPath, 'utf8').slice(-16384);
+        fs.writeFileSync(logPath, tail, 'utf8');
+      }
+    } catch {}
+    fs.appendFileSync(logPath, line, 'utf8');
+  } catch {}
+}
+
+function crashHtml(url, reason) {
+  const safeReason = String(reason || 'unknown').replace(/[<>&"]/g, '');
+  const safeUrl = String(url || '').replace(/[<>&"']/g, '');
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+    body{margin:0;height:100vh;display:grid;place-items:center;background:#0f1012;color:#ecedef;font:14px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif;-webkit-app-region:drag}
+    .card{width:min(400px,90vw);padding:22px;border-radius:10px;border:1px solid #22252b;background:#131518;-webkit-app-region:no-drag}
+    h1{margin:0 0 8px;font-size:16px}
+    p{margin:0 0 14px;color:#8b909a;font-size:13px;word-break:break-all}
+    .row{display:flex;gap:8px}
+    button{height:36px;padding:0 14px;border-radius:6px;border:1px solid #2d3139;background:#1d2025;color:#ecedef;font:inherit;cursor:pointer}
+    button.primary{background:#2563eb;border-color:#3875f6;color:#fff}
+    button:hover{filter:brightness(1.1)}
+  </style></head><body><div class="card">
+    <h1>渲染进程多次异常中断</h1>
+    <p>检测到显卡或渲染进程短时间内多次崩溃（${safeReason}），已暂停自动重载以防反复闪屏。</p>
+    <div class="row">
+      <button class="primary" onclick="location.href='${safeUrl}'">重新载入星语</button>
+    </div>
+  </div></body></html>`;
+}
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -45,8 +96,7 @@ if (!gotSingleInstanceLock) {
 
 let mainWindow = null;
 let overlayWindow = null;
-let stageOverlayWindow = null;
-let stageOverlayTarget = null;
+let stageOverlay = null;
 let lastOverlayOrigin = SERVER_URL;
 let currentOverlayTheme = 'light';
 let tray = null;
@@ -60,6 +110,10 @@ let antiCheatTimer = null;
 let antiCheatPolling = false;
 let antiCheatChecked = false;
 let antiCheatClearStreak = 0;
+let presenceGen = 0;
+let lastPresenceScanAt = 0;
+let acWatchSupportsScan = true;
+let acWatchPendingPresence = null; // { child, gen, timer }
 let acWatchProc = null;
 let acWatchBuf = '';
 let acWatchPending = null;
@@ -68,16 +122,10 @@ let presenceEnabled = false;
 let presenceTimer = null;
 let lastPresenceKey = '';
 let overlayPendingSend = false;
-let rcHelper = null;
-let rcActive = null; // { sourceId, displayId, display }
-let rcShortcutRegistered = false;
-let rcSetGen = 0;
-let stageOverlayGen = 0;
+let rcController = null;
+let rcQuitGraceDone = false;
 const dyingHelpers = new Set();
-const RC_EMERGENCY_SHORTCUT = 'CommandOrControl+Alt+Backspace';
-let audioLoopbackProc = null;
-let audioLoopbackIsolated = false;
-let audioLoopbackGen = 0;
+let audioLoopbackController = null;
 let micHotkey = '';
 const ALLOWED_MIC_HOTKEYS = new Set(['', 'F8', 'F9', 'CommandOrControl+Alt+M', 'CommandOrControl+Shift+M']);
 
@@ -85,6 +133,14 @@ const ALLOWED_ORIGINS = new Set(['http://127.0.0.1:8790', 'http://localhost:8790
 try { ALLOWED_ORIGINS.add(new URL(SERVER_URL).origin); } catch {}
 function isTrustedUrl(rawUrl) {
   try { return ALLOWED_ORIGINS.has(new URL(String(rawUrl || '')).origin); } catch { return false; }
+}
+
+function isMainWindowMainFrame(event) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const wc = mainWindow.webContents;
+  if (!wc || event?.sender !== wc) return false;
+  if (wc.mainFrame && event?.senderFrame !== wc.mainFrame) return false;
+  return isTrustedUrl(event?.senderFrame?.url);
 }
 
 function getSenderOrigin(event) {
@@ -106,11 +162,16 @@ app.on('before-quit', () => {
   }
 });
 
-app.on('will-quit', () => {
-  try { globalShortcut.unregisterAll(); } catch {}
-  if (rcHelper && !rcHelper.killed && rcHelper.exitCode === null) {
-    try { rcHelper.kill(); } catch {}
+app.on('will-quit', event => {
+  if (!rcQuitGraceDone && rcController?.hasPendingGracefulExit?.()) {
+    rcQuitGraceDone = true;
+    event.preventDefault();
+    rcController.waitForGracefulExit(250).finally(() => {
+      app.quit();
+    });
+    return;
   }
+  try { globalShortcut.unregisterAll(); } catch {}
   stopAudioLoopback();
   stopAcWatchProc();
   for (const child of dyingHelpers) {
@@ -129,14 +190,8 @@ function getAudioLoopbackPath() {
   return path.join(__dirname, 'audio-loopback.exe');
 }
 
-function stopAudioLoopback() {
-  audioLoopbackGen++;
-  audioLoopbackIsolated = false;
-  const child = audioLoopbackProc;
-  audioLoopbackProc = null;
-  if (child && !child.killed && child.exitCode === null) {
-    try { child.kill(); } catch {}
-  }
+function stopAudioLoopback(payload) {
+  return audioLoopbackController ? audioLoopbackController.stop(payload) : false;
 }
 
 function unregisterMicHotkey() {
@@ -169,55 +224,8 @@ function resolveDisplayForRc(sourceId, displayId) {
   return screen.getPrimaryDisplay();
 }
 
-function startRcHelper() {
-  if (rcHelper && !rcHelper.killed && rcHelper.exitCode === null) return rcHelper;
-  const exePath = getRcHelperPath();
-  if (!exePath || !fs.existsSync(exePath)) return null;
-  const child = spawn(exePath, ['--parent-pid', String(process.pid)], {
-    windowsHide: true,
-    stdio: ['pipe', 'ignore', 'ignore'],
-  });
-  if (child.stdin) child.stdin.on('error', () => {});
-  child.on('exit', () => {
-    dyingHelpers.delete(child);
-    if (rcHelper === child) {
-      rcHelper = null;
-      if (rcActive) stopRcHelper('helper-error');
-    }
-  });
-  child.on('error', () => {
-    dyingHelpers.delete(child);
-    if (rcHelper === child) {
-      rcHelper = null;
-      if (rcActive) stopRcHelper('helper-error');
-    }
-  });
-  rcHelper = child;
-  return child;
-}
-
 function stopRcHelper(notifyReason) {
-  rcActive = null;
-  if (rcShortcutRegistered) {
-    try { globalShortcut.unregister(RC_EMERGENCY_SHORTCUT); } catch {}
-    rcShortcutRegistered = false;
-  }
-  const child = rcHelper;
-  rcHelper = null;
-  if (child && !child.killed && child.exitCode === null) {
-    dyingHelpers.add(child);
-    try {
-      child.stdin.write('{"kind":"releaseAll"}\n');
-      child.stdin.end();
-    } catch {}
-    setTimeout(() => {
-      try { if (child.exitCode === null) child.kill(); } catch {}
-      dyingHelpers.delete(child);
-    }, 300);
-  }
-  if (notifyReason && mainWindow && !mainWindow.isDestroyed()) {
-    try { mainWindow.webContents.send('rc:revoked', notifyReason); } catch {}
-  }
+  rcController?.stop(notifyReason);
 }
 
 function destroyOverlayWindow() {
@@ -229,57 +237,7 @@ function destroyOverlayWindow() {
 }
 
 function destroyStageOverlayWindow() {
-  stageOverlayTarget = null;
-  if (stageOverlayWindow && !stageOverlayWindow.isDestroyed()) {
-    stageOverlayWindow.destroy();
-  }
-  stageOverlayWindow = null;
-}
-
-function ensureStageOverlayWindow(disp) {
-  const b = disp?.bounds || screen.getPrimaryDisplay().bounds;
-  if (stageOverlayWindow && !stageOverlayWindow.isDestroyed()) {
-    stageOverlayWindow.setBounds(b);
-    return stageOverlayWindow;
-  }
-  stageOverlayWindow = new BrowserWindow({
-    x: b.x,
-    y: b.y,
-    width: b.width,
-    height: b.height,
-    transparent: true,
-    frame: false,
-    // Keep resizable: true so setBounds() updates width/height across mixed-DPI displays on Windows.
-    resizable: true,
-    movable: false,
-    minimizable: false,
-    maximizable: false,
-    fullscreenable: false,
-    skipTaskbar: true,
-    focusable: false,
-    hasShadow: false,
-    alwaysOnTop: true,
-    show: false,
-    title: '星语直播叠加层',
-    webPreferences: {
-      preload: path.join(__dirname, 'stage-overlay-preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  });
-  stageOverlayWindow.setBounds(b);
-  stageOverlayWindow.setAlwaysOnTop(true, 'screen-saver');
-  stageOverlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  stageOverlayWindow.setIgnoreMouseEvents(true);
-  stageOverlayWindow.loadFile(path.join(__dirname, 'stage-overlay.html'));
-  stageOverlayWindow.once('ready-to-show', () => {
-    if (stageOverlayWindow && !stageOverlayWindow.isDestroyed() && !antiCheatBlocked) {
-      try { stageOverlayWindow.setBounds(b); } catch {}
-      stageOverlayWindow.showInactive();
-    }
-  });
-  return stageOverlayWindow;
+  stageOverlay?.destroy();
 }
 
 function getAcWatchPath() {
@@ -299,23 +257,71 @@ function stopAntiCheatPoll() {
 
 function stopPresencePoll() {
   presenceEnabled = false;
+  presenceGen++;
   lastPresenceKey = '';
+  lastPresenceScanAt = 0;
   if (presenceTimer) {
     clearInterval(presenceTimer);
     presenceTimer = null;
   }
 }
 
+function applyPresenceSnapshot(idleSec, game, expectedGen = presenceGen) {
+  if (!presenceEnabled || expectedGen !== presenceGen || !mainWindow || mainWindow.isDestroyed()) return;
+  const afk = (Number(idleSec) || 0) >= 300;
+  const cleanGame = String(game || '').trim();
+  const key = `${afk ? 1 : 0}|${cleanGame}`;
+  lastPresenceScanAt = Date.now();
+  if (key !== lastPresenceKey) {
+    lastPresenceKey = key;
+    try { mainWindow.webContents.send('desktop:presence', { game: cleanGame, afk }); } catch {}
+  }
+}
+
+function clearPendingPresence(child = null) {
+  if (!acWatchPendingPresence) return;
+  if (child && acWatchPendingPresence.child !== child) return;
+  clearTimeout(acWatchPendingPresence.timer);
+  acWatchPendingPresence = null;
+}
+
 function pollPresenceOnce() {
   if (!presenceEnabled || !mainWindow || mainWindow.isDestroyed()) return;
+  // When AC polling is active and merged scan is supported, skip redundant full-process snapshots
+  // if a scan is already in flight or updated presence within the last 4.5s.
+  if (antiCheatPolling && acWatchSupportsScan) {
+    if (antiCheatInFlight && acWatchPending?.cmd === 'scan') return;
+    if (lastPresenceScanAt && (Date.now() - lastPresenceScanAt) < 4500) return;
+  }
   const helper = ensureAcWatchProc();
-  if (helper && helper.stdin && helper.stdin.writable) {
-    try { helper.stdin.write('presence\n'); } catch {}
+  if (!helper || !helper.stdin || !helper.stdin.writable) return;
+  // Single in-flight presence request per child: never overwrite an unconsumed older request,
+  // so an off->on late P| reply is consumed & dropped instead of contaminating the new generation.
+  if (acWatchPendingPresence && acWatchPendingPresence.child === helper) return;
+  clearPendingPresence();
+  const sentGen = presenceGen;
+  const timer = setTimeout(() => {
+    if (acWatchPendingPresence && acWatchPendingPresence.timer === timer) {
+      const staleChild = acWatchPendingPresence.child;
+      acWatchPendingPresence = null;
+      // Retire the timed-out helper so an un-ID'd late P| reply can never phase-shift into a newer request on the same child.
+      // Preserves antiCheatBlocked state; in-flight AC check resolves via tasklist fallback cleanly.
+      if (acWatchProc === staleChild) {
+        stopAcWatchProc();
+      }
+    }
+  }, 2000);
+  acWatchPendingPresence = { child: helper, gen: sentGen, timer };
+  try {
+    helper.stdin.write('presence\n');
+  } catch {
+    clearPendingPresence(helper);
   }
 }
 
 function startPresencePoll() {
   presenceEnabled = true;
+  presenceGen++;
   if (!presenceTimer) {
     presenceTimer = setInterval(pollPresenceOnce, 5000);
   }
@@ -323,6 +329,7 @@ function startPresencePoll() {
 }
 
 function stopAcWatchProc() {
+  clearPendingPresence();
   if (acWatchPending) {
     const p = acWatchPending;
     acWatchPending = null;
@@ -362,15 +369,36 @@ function ensureAcWatchProc() {
         const line = raw.trim();
         if (!line) continue;
         if (line.startsWith('P|')) {
+          const pendingP = (acWatchPendingPresence && acWatchPendingPresence.child === child)
+            ? acWatchPendingPresence
+            : null;
+          if (pendingP) {
+            clearTimeout(pendingP.timer);
+            acWatchPendingPresence = null;
+          }
+          // Consume & discard late P| replies whose send-time generation no longer matches (e.g. off->on).
+          if (!pendingP || !presenceEnabled || pendingP.gen !== presenceGen) continue;
           const parts = line.split('|');
           const idleSec = Number(parts[1]) || 0;
           const game = parts.slice(2).join('|').trim();
-          const afk = idleSec >= 300;
-          const key = `${afk ? 1 : 0}|${game}`;
-          if (key !== lastPresenceKey) {
-            lastPresenceKey = key;
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              try { mainWindow.webContents.send('desktop:presence', { game, afk }); } catch {}
+          applyPresenceSnapshot(idleSec, game, pendingP.gen);
+          continue;
+        }
+        if (line.startsWith('S|')) {
+          const parts = line.split('|');
+          const reqId = parts[1];
+          const val = parts[2];
+          const idleSec = Number(parts[3]) || 0;
+          const game = parts.slice(4).join('|').trim();
+          if (acWatchPending && acWatchPending.child === child && acWatchPending.cmd === 'scan' && String(acWatchPending.id) === reqId) {
+            const p = acWatchPending;
+            acWatchPending = null;
+            clearTimeout(p.timer);
+            if (val === '1' || val === '0') {
+              applyPresenceSnapshot(idleSec, game, p.presenceGen);
+              p.resolve(val === '1');
+            } else {
+              p.resolve(null);
             }
           }
           continue;
@@ -379,7 +407,7 @@ function ensureAcWatchProc() {
           const parts = line.split('|');
           const reqId = parts[1];
           const val = parts[2];
-          if (acWatchPending && String(acWatchPending.id) === reqId) {
+          if (acWatchPending && acWatchPending.child === child && acWatchPending.cmd === 'check' && String(acWatchPending.id) === reqId) {
             const p = acWatchPending;
             acWatchPending = null;
             clearTimeout(p.timer);
@@ -389,7 +417,7 @@ function ensureAcWatchProc() {
           }
           continue;
         }
-        if (acWatchPending && acWatchPending.id == null) {
+        if (acWatchPending && acWatchPending.child === child && acWatchPending.id == null) {
           const p = acWatchPending;
           acWatchPending = null;
           clearTimeout(p.timer);
@@ -402,6 +430,7 @@ function ensureAcWatchProc() {
     const onDead = () => {
       dyingHelpers.delete(child);
       if (acWatchProc === child) {
+        clearPendingPresence(child);
         acWatchProc = null;
         acWatchBuf = '';
         if (acWatchPending) {
@@ -445,19 +474,25 @@ function checkStrictAntiCheat() {
   const run = async () => {
     const helper = ensureAcWatchProc();
     if (helper && helper.stdin && helper.stdin.writable) {
+      const wantScan = Boolean(presenceEnabled && acWatchSupportsScan);
+      const cmd = wantScan ? 'scan' : 'check';
       const reqId = ++acWatchReqSeq;
+      const pGen = presenceGen;
       const res = await new Promise(resolve => {
         const timer = setTimeout(() => {
           if (acWatchPending && acWatchPending.timer === timer) {
+            const timedOutCmd = acWatchPending.cmd;
             acWatchPending = null;
+            // Remember legacy helper lacking 'scan' so we don't pay a 2s timeout on every poll.
+            if (timedOutCmd === 'scan') acWatchSupportsScan = false;
             // Restart hung helper so late replies can never phase-shift future checks.
             stopAcWatchProc();
           }
           resolve(null);
         }, 2000);
-        acWatchPending = { id: reqId, resolve, timer };
+        acWatchPending = { id: reqId, cmd, child: helper, presenceGen: pGen, resolve, timer };
         try {
-          helper.stdin.write(`check ${reqId}\n`);
+          helper.stdin.write(`${cmd} ${reqId}\n`);
         } catch {
           clearTimeout(timer);
           if (acWatchPending && acWatchPending.timer === timer) acWatchPending = null;
@@ -529,8 +564,6 @@ function createWindow() {
   });
 
   const cleanupRendererSession = () => {
-    rcSetGen++;
-    stageOverlayGen++;
     stopPresencePoll();
     stopAntiCheatPoll();
     stopAcWatchProc();
@@ -555,8 +588,39 @@ function createWindow() {
     if (isMainFrame && !isInPlace) cleanupRendererSession();
   });
 
-  mainWindow.webContents.on('render-process-gone', () => {
+  const recoverFromCrash = (kind, details) => {
+    appendCrashLog(kind, details);
     cleanupRendererSession();
+    if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+    const now = Date.now();
+    while (crashReloadStamps.length && now - crashReloadStamps[0] > 60000) {
+      crashReloadStamps.shift();
+    }
+    crashReloadStamps.push(now);
+    clearTimeout(crashReloadTimer);
+    if (crashReloadStamps.length > 3) {
+      mainWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(crashHtml(SERVER_URL, details?.reason || kind)));
+      return;
+    }
+    crashReloadTimer = setTimeout(() => {
+      crashReloadTimer = null;
+      if (isQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+      const sep = SERVER_URL.includes('?') ? '&' : '?';
+      mainWindow.loadURL(`${SERVER_URL}${sep}rejoin=1`);
+    }, 600);
+  };
+  mainWindow.__recoverFromCrash = recoverFromCrash;
+
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    if (isQuitting || details?.reason === 'clean-exit') {
+      cleanupRendererSession();
+      return;
+    }
+    recoverFromCrash('render-process-gone', details);
+  });
+
+  mainWindow.on('unresponsive', () => {
+    appendCrashLog('window-unresponsive', { reason: 'unresponsive' });
   });
 
   mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
@@ -581,6 +645,8 @@ function createWindow() {
   });
 
   mainWindow.on('closed', () => {
+    clearTimeout(crashReloadTimer);
+    crashReloadTimer = null;
     mainWindow = null;
     cleanupRendererSession();
     destroyOverlayWindow();
@@ -890,13 +956,8 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       // Unconditionally tear down every sensitive feature whenever anti-cheat is detected.
       destroyOverlayWindow();
       destroyStageOverlayWindow();
-      if (rcActive || rcHelper) stopRcHelper('anticheat');
-      if (audioLoopbackIsolated) {
-        stopAudioLoopback();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          try { mainWindow.webContents.send('audio:ended', 'anticheat'); } catch {}
-        }
-      }
+      if (rcController?.isActive?.() || rcController?.hasHelper?.()) stopRcHelper('anticheat');
+      audioLoopbackController?.revokeForAntiCheat();
       ensureAntiCheatPoll();
       if (changed || !antiCheatNotified) notifyAntiCheatChanged(true);
       return true;
@@ -928,7 +989,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
 
   function maybeStopAntiCheatPoll() {
     const wantOverlay = Boolean(lastOverlayPayload?.enabled && lastOverlayPayload?.joined && lastOverlayPayload?.members?.length);
-    if (!wantOverlay && !rcActive && !audioLoopbackIsolated && !stageOverlayWindow && !antiCheatBlocked) {
+    if (!wantOverlay && !rcController?.isActive?.() && !audioLoopbackController?.isIsolatedActive?.() && !stageOverlay?.hasWindow?.() && !antiCheatBlocked) {
       stopAntiCheatPoll();
       if (!presenceEnabled) stopAcWatchProc();
     }
@@ -972,203 +1033,79 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('tide:audio-loopback-stop', event => {
-    if (!isTrustedUrl(event?.senderFrame?.url)) return false;
-    stopAudioLoopback();
-    maybeStopAntiCheatPoll();
-    return true;
-  });
-
-  ipcMain.handle('tide:audio-loopback-start', async (event, payload) => {
-    if (!isTrustedUrl(event?.senderFrame?.url)) return { ok: false, reason: 'untrusted' };
-    stopAudioLoopback();
-    const myGen = audioLoopbackGen;
-    const exePath = getAudioLoopbackPath();
-    if (!exePath || !fs.existsSync(exePath)) return { ok: false, reason: 'missing-helper' };
-
-    const sourceId = String(payload?.sourceId || '');
-    const isolateWindow = Boolean(payload?.isolateWindow);
-    if (isolateWindow) {
-      const blocked = await checkAndApplyAntiCheat();
-      if (myGen !== audioLoopbackGen) return { ok: false, reason: 'cancelled' };
-      if (blocked) {
-        return { ok: false, reason: 'anticheat' };
-      }
-    }
-    let args;
-    const winMatch = isolateWindow ? sourceId.match(/^window:(\d+):/) : null;
-    if (isolateWindow && !winMatch) {
-      return { ok: false, reason: 'invalid-window' };
-    }
-    if (winMatch) {
-      args = ['--hwnd', winMatch[1], '--parent-pid', String(process.pid), '--mode', 'include'];
-    } else {
-      args = ['--pid', String(process.pid), '--parent-pid', String(process.pid), '--mode', 'exclude'];
-    }
-
-    if (myGen !== audioLoopbackGen) return { ok: false, reason: 'cancelled' };
-    return new Promise(resolve => {
-      let settled = false;
-      let errBuf = '';
-      let pcmCarry = Buffer.alloc(0);
-      const CHUNK_BYTES = 1920; // 10ms @ 48kHz stereo 16-bit PCM (exact WASAPI period)
-
-      const child = spawn(exePath, args, {
+  audioLoopbackController = createAudioLoopbackController({
+    hasHelper: () => {
+      const exePath = getAudioLoopbackPath();
+      return Boolean(exePath && fs.existsSync(exePath));
+    },
+    spawnHelper: args => {
+      const exePath = getAudioLoopbackPath();
+      if (!exePath || !fs.existsSync(exePath)) return null;
+      return spawn(exePath, args, {
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      audioLoopbackProc = child;
+    },
+    checkAndApplyAntiCheat,
+    isAntiCheatBlocked: () => antiCheatBlocked,
+    ensureAntiCheatPoll,
+    maybeStopAntiCheatPoll,
+    onChunk: (chunk, sessionId) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return false;
+      try {
+        mainWindow.webContents.send('audio:chunk', chunk, sessionId);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    onEnded: (reason, sessionId) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      try { mainWindow.webContents.send('audio:ended', reason, sessionId); } catch {}
+    },
+  });
 
-      const killSelf = () => {
-        if (audioLoopbackProc === child) {
-          stopAudioLoopback();
-        } else if (!child.killed && child.exitCode === null) {
-          try { child.kill(); } catch {}
-        }
-      };
+  ipcMain.handle('tide:audio-loopback-stop', (event, payload) => {
+    if (!isMainWindowMainFrame(event)) return false;
+    return audioLoopbackController.stop(payload);
+  });
 
-      const finish = res => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        if (!res.ok) killSelf();
-        resolve(res);
-      };
+  ipcMain.handle('tide:audio-loopback-start', async (event, payload) => {
+    if (!isMainWindowMainFrame(event)) return { ok: false, reason: 'untrusted' };
+    return audioLoopbackController.start(payload);
+  });
 
-      const timer = setTimeout(() => finish({ ok: false, reason: 'timeout' }), 2500);
-
-      child.stderr.on('data', data => {
-        errBuf += data.toString('utf8');
-        const lines = errBuf.split(/\r?\n/);
-        errBuf = lines.pop() || '';
-        for (const line of lines) {
-          if (line.startsWith('READY ')) {
-            if (audioLoopbackProc !== child) {
-              finish({ ok: false, reason: 'cancelled' });
-              return;
-            }
-            audioLoopbackIsolated = Boolean(winMatch);
-            if (audioLoopbackIsolated) ensureAntiCheatPoll();
-            finish({ ok: true, sampleRate: 48000, channels: 2, mode: winMatch ? 'include' : 'exclude' });
-          } else if (line.startsWith('ERROR ')) {
-            finish({ ok: false, reason: line.slice(6).trim() || 'helper-error' });
-          }
-        }
+  rcController = createRcController({
+    screen,
+    globalShortcut,
+    spawnHelper: () => {
+      const exePath = getRcHelperPath();
+      if (!exePath || !fs.existsSync(exePath)) return null;
+      return spawn(exePath, ['--parent-pid', String(process.pid)], {
+        windowsHide: true,
+        stdio: ['pipe', 'ignore', 'ignore'],
       });
-
-      child.stdout.on('data', data => {
-        if (audioLoopbackProc !== child || !mainWindow || mainWindow.isDestroyed()) {
-          killSelf();
-          return;
-        }
-        pcmCarry = pcmCarry.length ? Buffer.concat([pcmCarry, data]) : data;
-        while (pcmCarry.length >= CHUNK_BYTES) {
-          const slice = pcmCarry.subarray(0, CHUNK_BYTES);
-          pcmCarry = pcmCarry.subarray(CHUNK_BYTES);
-          try {
-            mainWindow.webContents.send('audio:chunk', new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength));
-          } catch {
-            killSelf();
-            return;
-          }
-        }
-      });
-
-      child.on('error', err => finish({ ok: false, reason: err?.message || 'spawn-error' }));
-      child.on('exit', code => {
-        const wasActive = audioLoopbackProc === child;
-        if (wasActive) {
-          audioLoopbackProc = null;
-          audioLoopbackIsolated = false;
-          maybeStopAntiCheatPoll();
-        }
-        const reason = code === 20 ? 'device-invalidated' : ('exit-' + code);
-        if (!settled) {
-          finish({ ok: false, reason });
-        } else if (wasActive && mainWindow && !mainWindow.isDestroyed()) {
-          try { mainWindow.webContents.send('audio:ended', reason); } catch {}
-        }
-      });
-    });
+    },
+    checkAndApplyAntiCheat,
+    isAntiCheatBlocked: () => antiCheatBlocked,
+    ensureAntiCheatPoll,
+    maybeStopAntiCheatPoll,
+    dyingHelpers,
+    onRevoked: reason => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        try { mainWindow.webContents.send('rc:revoked', reason); } catch {}
+      }
+    },
   });
 
   ipcMain.handle('tide:rc-set-active', async (event, payload) => {
-    if (!isTrustedUrl(event?.senderFrame?.url)) return { ok: false, reason: 'untrusted' };
-    const gen = ++rcSetGen;
-    if (!payload?.active) {
-      stopRcHelper(null);
-      maybeStopAntiCheatPoll();
-      return { ok: true };
-    }
-    const blocked = await checkAndApplyAntiCheat();
-    if (gen !== rcSetGen) return { ok: false, reason: 'cancelled' };
-    if (blocked) {
-      return { ok: false, reason: 'anticheat' };
-    }
-    const rcSourceId = String(payload.sourceId || '');
-    const rcDisplayId = String(payload.displayId || '');
-    rcActive = {
-      sourceId: rcSourceId,
-      displayId: rcDisplayId,
-      display: resolveDisplayForRc(rcSourceId, rcDisplayId),
-    };
-    const child = startRcHelper();
-    if (!child) {
-      stopRcHelper(null);
-      return { ok: false, reason: 'missing-helper' };
-    }
-    ensureAntiCheatPoll();
-    if (!rcShortcutRegistered) {
-      try {
-        rcShortcutRegistered = globalShortcut.register(RC_EMERGENCY_SHORTCUT, () => {
-          stopRcHelper('hotkey');
-        });
-      } catch {
-        rcShortcutRegistered = false;
-      }
-    }
-    return { ok: true, shortcutRegistered: rcShortcutRegistered };
+    if (!isMainWindowMainFrame(event)) return { ok: false, reason: 'untrusted' };
+    return rcController.setActive(payload);
   });
 
   ipcMain.on('tide:rc-input', (event, ev) => {
-    if (!isTrustedUrl(event?.senderFrame?.url)) return;
-    if (!rcActive || antiCheatBlocked || !ev || typeof ev !== 'object') return;
-    // Never respawn rc-helper in the 60Hz input hot path; rely on tide:rc-set-active lifecycle.
-    const child = rcHelper;
-    if (!child || child.killed || child.exitCode !== null || !child.stdin || !child.stdin.writable) return;
-    const kind = String(ev.kind || '');
-    const out = { kind };
-    if (kind === 'move' || kind === 'down' || kind === 'up' || kind === 'wheel') {
-      const disp = rcActive.display || resolveDisplayForRc(rcActive.sourceId, rcActive.displayId);
-      const b = disp.bounds;
-      const nx = Math.max(0, Math.min(1, Number(ev.x)));
-      const ny = Math.max(0, Math.min(1, Number(ev.y)));
-      if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
-      const dipPt = {
-        x: Math.round(b.x + nx * Math.max(1, b.width - 1)),
-        y: Math.round(b.y + ny * Math.max(1, b.height - 1)),
-      };
-      const phys = screen.dipToScreenPoint(dipPt);
-      out.px = phys.x;
-      out.py = phys.y;
-      if (kind === 'down' || kind === 'up') {
-        out.btn = ev.btn === 1 || ev.btn === 2 ? ev.btn : 0;
-      } else if (kind === 'wheel') {
-        out.dx = Math.max(-1200, Math.min(1200, Math.round(Number(ev.dx) || 0)));
-        out.dy = Math.max(-1200, Math.min(1200, Math.round(Number(ev.dy) || 0)));
-      }
-    } else if (kind === 'keydown' || kind === 'keyup') {
-      const vk = Math.round(Number(ev.vk));
-      if (!Number.isInteger(vk) || vk < 1 || vk > 254) return;
-      out.vk = vk;
-    } else if (kind === 'text') {
-      const text = [...String(ev.text || '')].slice(0, 64).join('');
-      if (!text) return;
-      out.text = text;
-    } else if (kind !== 'releaseAll') {
-      return;
-    }
-    try { child.stdin.write(JSON.stringify(out) + '\n'); } catch {}
+    if (!isMainWindowMainFrame(event)) return;
+    rcController.sendInput(ev);
   });
 
   ipcMain.on('tide:overlay-update', (event, payload) => {
@@ -1234,46 +1171,43 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     return false;
   });
 
+  stageOverlay = createStageOverlayController({
+    BrowserWindow,
+    ipcMain,
+    screen,
+    preloadPath: path.join(__dirname, 'stage-overlay-preload.cjs'),
+    htmlPath: path.join(__dirname, 'stage-overlay.html'),
+    checkAndApplyAntiCheat,
+    resolveDisplayForRc,
+    isAntiCheatBlocked: () => antiCheatBlocked,
+    ensureAntiCheatPoll,
+    maybeStopAntiCheatPoll,
+    onInvalidated: (requestId, sender) => {
+      if (sender && !sender.isDestroyed()) {
+        try { sender.send('stage-overlay:invalidated', requestId); } catch {}
+      }
+    },
+    readyTimeoutMs: 3000,
+  });
+
   ipcMain.handle('tide:stage-overlay-set', async (event, payload) => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return false;
-    const gen = ++stageOverlayGen;
-    if (!payload?.active) {
-      destroyStageOverlayWindow();
-      maybeStopAntiCheatPoll();
-      return true;
-    }
-    const blocked = await checkAndApplyAntiCheat();
-    if (gen !== stageOverlayGen) return false;
-    if (blocked) {
-      return false;
-    }
-    stageOverlayTarget = { sourceId: String(payload.sourceId || ''), displayId: String(payload.displayId || '') };
-    const disp = resolveDisplayForRc(stageOverlayTarget.sourceId, stageOverlayTarget.displayId);
-    const win = ensureStageOverlayWindow(disp);
-    if (win && !win.isDestroyed() && !win.webContents.isLoading() && !win.isVisible()) {
-      win.showInactive();
-    }
-    ensureAntiCheatPoll();
-    return true;
+    return stageOverlay.set(payload, event?.sender || null);
   });
 
   ipcMain.on('tide:stage-overlay-draw', (event, data) => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return;
-    if (antiCheatBlocked || !stageOverlayWindow || stageOverlayWindow.isDestroyed()) return;
-    try { stageOverlayWindow.webContents.send('stage-overlay:draw', data); } catch {}
+    stageOverlay.sendDraw(data);
   });
 
   ipcMain.on('tide:stage-overlay-danmaku', (event, payload) => {
     if (!isTrustedUrl(event?.senderFrame?.url)) return;
-    if (antiCheatBlocked || !stageOverlayWindow || stageOverlayWindow.isDestroyed()) return;
-    try {
-      const isObj = payload && typeof payload === 'object';
-      stageOverlayWindow.webContents.send('stage-overlay:danmaku', {
-        origin: getSenderOrigin(event),
-        name: isObj ? String(payload.name || '').slice(0, 24) : '',
-        text: String(isObj ? payload.text : payload || '').slice(0, 80),
-      });
-    } catch {}
+    const isObj = payload && typeof payload === 'object';
+    stageOverlay.sendDanmaku({
+      origin: getSenderOrigin(event),
+      name: isObj ? String(payload.name || '').slice(0, 24) : '',
+      text: String(isObj ? payload.text : payload || '').slice(0, 80),
+    });
   });
 
   ipcMain.on('tide:rc-notify', (event, fromName) => {
@@ -1299,13 +1233,8 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   });
 
   const syncOverlayBoundsOnDisplayChange = () => {
-    if (rcActive) {
-      rcActive.display = resolveDisplayForRc(rcActive.sourceId, rcActive.displayId);
-    }
-    if (stageOverlayWindow && !stageOverlayWindow.isDestroyed() && stageOverlayTarget) {
-      const disp = resolveDisplayForRc(stageOverlayTarget.sourceId, stageOverlayTarget.displayId);
-      if (disp?.bounds) try { stageOverlayWindow.setBounds(disp.bounds); } catch {}
-    }
+    rcController?.syncDisplay();
+    stageOverlay?.syncBounds();
     if (overlayWindow && !overlayWindow.isDestroyed()) {
       try {
         overlayWindow.setBounds(computeOverlayBounds());
@@ -1318,9 +1247,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
 
   const restoreOverlaysAfterWake = () => {
     if (antiCheatBlocked) return;
-    if (stageOverlayWindow && !stageOverlayWindow.isDestroyed()) {
-      try { stageOverlayWindow.setAlwaysOnTop(true, 'screen-saver'); } catch {}
-    }
+    stageOverlay?.restoreAfterWake();
     if (overlayWindow && !overlayWindow.isDestroyed()) {
       try { overlayWindow.setAlwaysOnTop(true, 'screen-saver'); } catch {}
       syncOverlayVisibility();
@@ -1328,6 +1255,48 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   };
   powerMonitor.on('resume', restoreOverlaysAfterWake);
   powerMonitor.on('unlock-screen', restoreOverlaysAfterWake);
+
+  app.on('child-process-gone', (_event, details) => {
+    if (isQuitting || !details || details.reason === 'clean-exit') return;
+    if (details.type !== 'GPU') return;
+    appendCrashLog('gpu-process-gone', details);
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.webContents.isCrashed()) {
+      mainWindow.__recoverFromCrash?.('gpu-process-gone', details);
+      return;
+    }
+    const now = Date.now();
+    while (gpuCrashStamps.length && now - gpuCrashStamps[0] > 30000) {
+      gpuCrashStamps.shift();
+    }
+    gpuCrashStamps.push(now);
+    if (gpuCrashStamps.length >= 3) {
+      mainWindow.__recoverFromCrash?.('gpu-crash-loop', details);
+      return;
+    }
+    if (gpuHealthCheckInFlight) return;
+    gpuHealthCheckInFlight = true;
+    setTimeout(() => {
+      if (isQuitting || !mainWindow || mainWindow.isDestroyed()) {
+        gpuHealthCheckInFlight = false;
+        return;
+      }
+      Promise.race([
+        mainWindow.webContents.executeJavaScript('1', true),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('gpu-probe-timeout')), 2500)),
+      ]).then(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          try { mainWindow.webContents.invalidate(); } catch {}
+        }
+      }).catch(() => {
+        if (!isQuitting && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.__recoverFromCrash?.('gpu-renderer-frozen', details);
+        }
+      }).finally(() => {
+        gpuHealthCheckInFlight = false;
+      });
+    }, 450);
+  });
 
   createTray();
   createWindow();

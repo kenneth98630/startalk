@@ -246,6 +246,8 @@
     item.addEventListener('animationend', cleanup, { once: true });
     setTimeout(cleanup, Math.round(durSec * 1000) + 400);
   });
+
+  window.stageOverlayApi?.notifyReady?.();
 </script>
 </body>
 </html>

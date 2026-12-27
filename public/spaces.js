@@ -19,8 +19,11 @@ export function initSpacesModule(ctx) {
 
   function stopClipBuffer() {
     if (clipRecorder) {
-      try { if (clipRecorder.state !== 'inactive') clipRecorder.stop(); } catch {}
+      const rec = clipRecorder;
       clipRecorder = null;
+      try { rec.ondataavailable = null; } catch {}
+      try { rec.onerror = null; } catch {}
+      try { if (rec.state !== 'inactive') rec.stop(); } catch {}
     }
     if (clipStream) {
       for (const tr of clipStream.getTracks?.() || []) {
@@ -65,6 +68,7 @@ export function initSpacesModule(ctx) {
       clipMime = mime || 'video/webm';
       const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 1800000 } : undefined);
       rec.ondataavailable = e => {
+        if (clipRecorder !== rec) return;
         if (e.data && e.data.size > 0) {
           if (!clipInitChunk) {
             // Preserve WebM/MP4 container initialization header forever so >15s clips stay playable.
@@ -75,7 +79,10 @@ export function initSpacesModule(ctx) {
           }
         }
       };
-      rec.onerror = () => stopClipBuffer();
+      rec.onerror = () => {
+        if (clipRecorder !== rec) return;
+        stopClipBuffer();
+      };
       rec.start(1000);
       clipRecorder = rec;
       const btn = $('stageClipBtn');
@@ -365,7 +372,21 @@ export function initSpacesModule(ctx) {
     for (const el of stage.querySelectorAll('.spatial-node[data-uid]')) {
       if (!seen.has(Number(el.dataset.uid))) el.remove();
     }
+    pruneDepartedSpatialCoords(seen);
     recomputeSpatialAudio();
+  }
+
+  function pruneDepartedSpatialCoords(liveUids) {
+    const r = getRoom();
+    const selfUid = Number(r?.uid || 0);
+    for (const uid of [...spatialCoords.keys()]) {
+      const n = Number(uid);
+      if (n === selfUid || liveUids.has(n)) continue;
+      // Reset spatial gain/pan BEFORE removing departed coordinates so rejoin starts neutral.
+      try { applySpatialGain?.(n, 0, 1); } catch {}
+      try { window.iosApp?.setSpatialPosition?.(n, 0, 1); } catch {}
+      spatialCoords.delete(uid);
+    }
   }
 
   function teardownSpatial() {
@@ -411,6 +432,58 @@ export function initSpacesModule(ctx) {
   let gomokuWinner = 0;
   let gomokuBlackUid = 0;
   let gomokuWhiteUid = 0;
+  let gomokuBlackLeaveTimer = null;
+  let gomokuWhiteLeaveTimer = null;
+  const gomokuSeatGraceMs = Number.isFinite(Number(ctx.gomokuSeatGraceMs)) ? Number(ctx.gomokuSeatGraceMs) : 12000;
+
+  function clearGomokuLeaveTimers() {
+    if (gomokuBlackLeaveTimer) { clearTimeout(gomokuBlackLeaveTimer); gomokuBlackLeaveTimer = null; }
+    if (gomokuWhiteLeaveTimer) { clearTimeout(gomokuWhiteLeaveTimer); gomokuWhiteLeaveTimer = null; }
+  }
+
+  function syncGomokuSeatsWithRoster() {
+    if (!gomokuBlackUid && !gomokuWhiteUid) {
+      clearGomokuLeaveTimers();
+      return;
+    }
+    const liveUids = new Set((getMembers?.() || []).map(m => Number(m?.uid || 0)).filter(u => u > 0));
+    if (gomokuBlackUid > 0) {
+      if (liveUids.has(gomokuBlackUid)) {
+        if (gomokuBlackLeaveTimer) { clearTimeout(gomokuBlackLeaveTimer); gomokuBlackLeaveTimer = null; }
+      } else if (!gomokuBlackLeaveTimer && !gomokuWinner) {
+        const missingUid = gomokuBlackUid;
+        gomokuBlackLeaveTimer = setTimeout(() => {
+          gomokuBlackLeaveTimer = null;
+          const nowLive = new Set((getMembers?.() || []).map(m => Number(m?.uid || 0)).filter(u => u > 0));
+          if (gomokuBlackUid === missingUid && !nowLive.has(missingUid) && !gomokuWinner) {
+            gomokuBlackUid = 0;
+            renderGomoku();
+          }
+        }, gomokuSeatGraceMs);
+      }
+    } else if (gomokuBlackLeaveTimer) {
+      clearTimeout(gomokuBlackLeaveTimer);
+      gomokuBlackLeaveTimer = null;
+    }
+    if (gomokuWhiteUid > 0) {
+      if (liveUids.has(gomokuWhiteUid)) {
+        if (gomokuWhiteLeaveTimer) { clearTimeout(gomokuWhiteLeaveTimer); gomokuWhiteLeaveTimer = null; }
+      } else if (!gomokuWhiteLeaveTimer && !gomokuWinner) {
+        const missingUid = gomokuWhiteUid;
+        gomokuWhiteLeaveTimer = setTimeout(() => {
+          gomokuWhiteLeaveTimer = null;
+          const nowLive = new Set((getMembers?.() || []).map(m => Number(m?.uid || 0)).filter(u => u > 0));
+          if (gomokuWhiteUid === missingUid && !nowLive.has(missingUid) && !gomokuWinner) {
+            gomokuWhiteUid = 0;
+            renderGomoku();
+          }
+        }, gomokuSeatGraceMs);
+      }
+    } else if (gomokuWhiteLeaveTimer) {
+      clearTimeout(gomokuWhiteLeaveTimer);
+      gomokuWhiteLeaveTimer = null;
+    }
+  }
 
   function redrawAllBoardStrokes() {
     const cv = $('spacesBoardCanvas');
@@ -519,6 +592,7 @@ export function initSpacesModule(ctx) {
   }
 
   function resetGomoku(broadcast = false) {
+    clearGomokuLeaveTimers();
     gomokuGrid = Array.from({ length: 15 }, () => Array(15).fill(0));
     gomokuTurn = 1;
     gomokuWinner = 0;
@@ -694,6 +768,9 @@ export function initSpacesModule(ctx) {
       $('topSpacesBtn').setAttribute('aria-pressed', String(activeMode !== 'none'));
     }
 
+    if (broadcast && (activeMode === 'spatial' || prev === 'spatial')) {
+      sendWs({ type: 'room_mode', mode: activeMode === 'spatial' ? 'spatial' : 'grid' });
+    }
     if (activeMode === 'spatial') {
       renderSpatialLounge();
       const r = getRoom();
@@ -708,9 +785,6 @@ export function initSpacesModule(ctx) {
         if (boardTab === 'draw') resizeBoardCanvas();
         else renderGomoku();
       });
-    }
-    if (broadcast && (activeMode === 'spatial' || prev === 'spatial')) {
-      sendWs({ type: 'room_mode', mode: activeMode === 'spatial' ? 'spatial' : 'grid' });
     }
     window.iosApp?.haptic?.('light');
   }
@@ -795,8 +869,18 @@ export function initSpacesModule(ctx) {
         const senderUid = Number(msg.fromUid || 0);
         if (!gomokuWinner && r >= 0 && r < 15 && c >= 0 && c < 15 && !gomokuGrid[r][c] && (col === 1 || col === 2)) {
           if (senderUid > 0) {
-            if (col === 1 && !gomokuBlackUid) gomokuBlackUid = senderUid;
-            if (col === 2 && !gomokuWhiteUid) gomokuWhiteUid = senderUid;
+            const liveUids = new Set((getMembers?.() || []).map(m => Number(m?.uid || 0)).filter(u => u > 0));
+            if (col === 1) {
+              if (!gomokuBlackUid || (gomokuBlackUid !== senderUid && !liveUids.has(gomokuBlackUid))) {
+                gomokuBlackUid = senderUid;
+                if (gomokuBlackLeaveTimer) { clearTimeout(gomokuBlackLeaveTimer); gomokuBlackLeaveTimer = null; }
+              }
+            } else if (col === 2) {
+              if (!gomokuWhiteUid || (gomokuWhiteUid !== senderUid && !liveUids.has(gomokuWhiteUid))) {
+                gomokuWhiteUid = senderUid;
+                if (gomokuWhiteLeaveTimer) { clearTimeout(gomokuWhiteLeaveTimer); gomokuWhiteLeaveTimer = null; }
+              }
+            }
           }
           gomokuGrid[r][c] = col;
           if (checkGomokuWin(r, c, col)) gomokuWinner = col;
@@ -823,7 +907,10 @@ export function initSpacesModule(ctx) {
   }
 
   function onRosterChanged() {
+    const liveUids = new Set((getMembers?.() || []).map(m => Number(m?.uid || 0)).filter(u => u > 0));
+    pruneDepartedSpatialCoords(liveUids);
     if (activeMode === 'spatial') renderSpatialLounge();
+    syncGomokuSeatsWithRoster();
   }
 
   function onStreamChanged(hasTrack) {

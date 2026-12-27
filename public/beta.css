@@ -734,3 +734,132 @@ html[data-theme] :is(input, textarea, [contenteditable]:not([contenteditable="fa
   user-select: text !important;
 }
 img { -webkit-user-drag: none; }
+
+/* ===== UI-POLISH v109 · A. 登入頁重設 ===== */
+html[data-theme=light] body #entryA{background:radial-gradient(60% 50% at 18% 12%,#e3f3ff 0%,transparent 70%),radial-gradient(50% 45% at 88% 86%,#ffeaf3 0%,transparent 70%)}
+html[data-theme=dark] body #entryA{background:radial-gradient(55% 45% at 50% 0%,rgba(255,255,255,.045) 0%,transparent 70%)}
+
+/* 一體化分屏殼（僅桌面，手機維持原雙卡堆疊） */
+@media(min-width:741px) and (min-height:621px){
+ html[data-theme] #entryA .abPanels{gap:8px;padding:8px;border-radius:36px;background:var(--pl-card);border:1px solid var(--pl-border)}
+ html[data-theme=light] #entryA .abPanels{box-shadow:inset 0 1px 0 #fff,0 32px 64px -30px rgba(91,179,245,.38),0 10px 28px -14px rgba(59,75,100,.12)}
+ html[data-theme=dark] #entryA .abPanels{box-shadow:inset 0 1px 0 rgba(255,255,255,.045),0 32px 64px -26px rgba(0,0,0,.7)}
+ html[data-theme] #entryA .abPanels>.abPanel{border-radius:28px;box-shadow:none}
+ html[data-theme] #entryA :is(#joinForm,#cloudKeysWrap){background:transparent;border-color:transparent;padding-inline:32px}
+ html[data-theme] #entryA #lobbyNamePreview{font-size:26px;letter-spacing:-.025em}
+}
+html[data-theme] #entryA .abIdentity{border-color:var(--pl-border)}
+html[data-theme=dark] #entryA .abIdentity{background:radial-gradient(120% 80% at 50% 0%,rgba(255,255,255,.05),transparent 62%),var(--pl-bg-soft)}
+html[data-theme=dark] #entryA .abIdentity:before{opacity:.55}
+
+/* 頭像光暈與相機徽章 */
+html[data-theme] #entryA #portrait{background:radial-gradient(circle at 50% 54%,color-mix(in srgb,var(--pl-sky) 24%,transparent) 0 44%,transparent 68%)}
+html[data-theme=dark] #entryA #portrait{background:radial-gradient(circle at 50% 54%,rgba(255,255,255,.07) 0 44%,transparent 68%)}
+html[data-theme=dark] #entryA #portrait::before,html[data-theme=dark] #entryA #portrait::after{opacity:.38}
+html[data-theme] #entryA #portrait span{transition:transform .18s cubic-bezier(.2,.7,.3,1),border-color .15s,color .15s}
+html[data-theme] #entryA #portrait:hover span{transform:scale(1.06);border-color:var(--pl-border-strong);color:var(--pl-fg)}
+html[data-theme=dark] #entryA #portrait span{background:var(--pl-card-elev)}
+
+/* 分段控制 */
+html[data-theme] #entryA #entryTabs{background:var(--pl-control);box-shadow:inset 0 0 0 1px var(--pl-border)}
+html[data-theme] #entryA #entryTabs button{transition:background-color .18s,color .18s,box-shadow .18s}
+html[data-theme] #entryA #entryTabs button:not([aria-selected=true]):hover{color:var(--pl-fg);filter:none}
+html[data-theme=light] #entryA #entryTabs button[aria-selected=true]{background:var(--pl-card);color:var(--pl-fg);box-shadow:0 1px 2px rgba(59,75,100,.08),0 6px 14px -6px rgba(91,179,245,.35)}
+html[data-theme=dark] #entryA #entryTabs button[aria-selected=true]{background:var(--pl-control-hover);color:var(--pl-fg);box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 2px 8px rgba(0,0,0,.35)}
+
+/* 欄位與輸入框 */
+html[data-theme] #entryA :is(.abField>span:first-child,.abCodeLabel,.lineLabel>span){font-size:inherit;font-weight:600;color:var(--pl-muted);letter-spacing:.01em}
+html[data-theme] #entryA .abInput{background:color-mix(in srgb,var(--pl-control) 72%,var(--pl-card));transition:border-color .15s,background-color .15s,box-shadow .18s}
+html[data-theme] #entryA .abInput:hover{border-color:var(--pl-border-strong)}
+html[data-theme] #entryA .abInput:focus-within{background:var(--pl-card);border-color:var(--pl-sky)}
+html[data-theme=dark] #entryA .abInput:focus-within{background:var(--pl-card-elev)}
+html[data-theme] #entryA #cells i{background:color-mix(in srgb,var(--pl-control) 72%,var(--pl-card));font-variant-numeric:tabular-nums;font-weight:650;transition:border-color .15s,background-color .15s,box-shadow .18s}
+html[data-theme] #entryA #cells i:not(:empty){background:var(--pl-card);border-color:var(--pl-border-strong)}
+html[data-theme=dark] #entryA #cells i:not(:empty){background:var(--pl-card-elev)}
+html[data-theme] #entryA #createEnginePicker button{transition:border-color .15s,background-color .15s,color .15s}
+
+/* 主按鈕（#join / #cloudSave） */
+html[data-theme] #entryA :is(#join,#cloudSave){background:var(--pl-primary-bg);color:var(--pl-primary-fg);box-shadow:inset 0 1px 0 rgba(255,255,255,.45),var(--pl-primary-shadow);transition:transform .15s cubic-bezier(.2,.7,.3,1),box-shadow .2s,filter .15s,opacity .15s}
+html[data-theme] #entryA :is(#join,#cloudSave):hover:not(:disabled){transform:translateY(-1px);filter:brightness(1.03)}
+html[data-theme] #entryA :is(#join,#cloudSave):active:not(:disabled){transform:translateY(0) scale(.985)}
+html[data-theme] #entryA #join:disabled{background:var(--pl-control);color:var(--pl-subtle);box-shadow:inset 0 0 0 1px var(--pl-border);opacity:1}
+html[data-theme] #entryA #join:after{transition:translate .18s cubic-bezier(.2,.7,.3,1)}
+html[data-theme] #entryA #join:hover:not(:disabled):after{translate:3px 0}
+
+/* 進房前設備膠囊與頭像選擇器 */
+html[data-theme] #entryA #checkAudio .abPair{transition:background-color .15s,color .15s;box-shadow:inset 0 0 0 1px var(--pl-border)}
+html[data-theme] #entryA #avatarPicker{box-shadow:var(--pl-shadow)}
+html[data-theme=dark] #entryA #avatarPicker{background:var(--pl-card-elev)}
+html[data-theme] #entryA #avatarOptions button{border-radius:50%;transition:box-shadow .15s,transform .15s}
+html[data-theme] #entryA #avatarOptions button:hover{box-shadow:0 0 0 2px var(--pl-sky);transform:translateY(-1px)}
+
+/* ===== UI-POLISH v109 · B. 房內／聊天／設置頁細節精修（不動佈局） ===== */
+/* 統一過渡曲線與聚焦光圈 */
+html[data-theme] body :is(.engine-pill,.invite-pill,#toggleChat,#toggleMembers,#openSettings,#themeToggle,#topMoreBtn,#membersPane button,#stageTools .aab-tool-item){transition:background-color .16s cubic-bezier(.2,.7,.3,1),color .16s,border-color .16s,box-shadow .2s}
+html[data-theme] body :is(#roomMain,.app-bar,#settingsPanel,#memberMenu) :is(button,[role=radio],[role=tab],summary):focus-visible{outline:2px solid var(--pl-sky-deep);outline-offset:2px}
+
+/* 彈窗／下拉：細邊與分層陰影（深色更明顯的分層） */
+html[data-theme] body :is(.engine-popover,.invite-popover,#topMorePopover,.sl-drop-menu,#memberMenu){border-color:var(--pl-border)}
+html[data-theme=light] body :is(.engine-popover,.invite-popover,#topMorePopover,.sl-drop-menu){box-shadow:0 18px 40px -16px rgba(59,75,100,.22),0 0 0 1px var(--pl-border)}
+html[data-theme=dark] body :is(.engine-popover,.invite-popover,#topMorePopover,.sl-drop-menu,#memberMenu){box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 0 0 1px rgba(255,255,255,.06),0 20px 44px -14px rgba(0,0,0,.65)}
+html[data-theme=dark] body #rightDrawer:not([hidden]){box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
+
+/* 語音卡：只加過渡，不改陰影（避免干擾說話光效） */
+html[data-theme] body #voiceGrid .dc-voice-card{transition:border-color .2s}
+
+/* 聊天：懸停高亮用 box-shadow 外擴，不改版面 */
+@media(hover:hover){
+ html[data-theme] body #chatFeed .chat-msg{border-radius:8px;transition:background-color .12s,box-shadow .12s}
+ html[data-theme] body #chatFeed .chat-msg:hover{background:color-mix(in srgb,var(--pl-fg) 3.5%,transparent)!important;box-shadow:0 0 0 6px color-mix(in srgb,var(--pl-fg) 3.5%,transparent)}
+}
+html[data-theme] body #chatFeed .chat-msg-time,html[data-theme] body :is([class*=count],[class*=duration],#netReadout){font-variant-numeric:tabular-nums}
+html[data-theme] body #chatForm .chat-composer-pill{transition:border-color .15s,box-shadow .18s}
+html[data-theme] body #chatForm .chat-composer-pill:focus-within{border-color:var(--pl-sky)!important;box-shadow:0 0 0 3px var(--pl-sky-tint)!important}
+html[data-theme] body #chatForm #chatSend:disabled{opacity:.5}
+
+/* 捲動條、選取色、設置頁原生控件 */
+html[data-theme] body :is(#chatFeed,#membersPane,#membersPane #people,#settingsPanel .settings-main-scroll,#memberMenu,.sl-drop-menu,#avatarPicker,.engine-popover,.invite-popover){scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--pl-fg) 18%,transparent) transparent}
+html[data-theme] ::selection{background:color-mix(in srgb,var(--pl-sky) 32%,transparent)}
+html[data-theme] body #settingsPanel :is(input[type=range],input[type=checkbox]){accent-color:var(--pl-sky-deep)}
+/* v109 · Match the existing theme cascade outside the entry scope. */
+html[data-theme=light] #entryA .abIdentity{background:radial-gradient(ellipse at 8% 0%,#e6f5ff 0%,transparent 56%),radial-gradient(ellipse at 100% 58%,#ffecf5 0%,transparent 55%),#fffffffa}
+@media(min-width:741px) and (min-height:621px){html[data-theme] #entryA :is(.abField>span:first-child,.abCodeLabel,.lineLabel>span){font-size:13px}}
+/* ===== UI-POLISH v110 ===== */
+/* 1+2. 頂欄與房內統一、消除接縫：光源移到 body 底層，頂欄全透明 */
+html[data-theme=light] body[data-joined="false"]{background:radial-gradient(60% 50% at 18% 8%,#e3f3ff 0%,transparent 70%),radial-gradient(50% 45% at 88% 90%,#ffeaf3 0%,transparent 70%),var(--pl-bg)}
+html[data-theme=dark] body[data-joined="false"]{background:radial-gradient(60% 42% at 50% 0%,rgba(255,255,255,.04) 0%,transparent 72%),var(--pl-bg)}
+html[data-theme] body[data-joined="false"] #entryA{background:none}
+html[data-theme] body[data-joined="false"] .app-bar,
+html[data-theme] body[data-joined="false"] .app-bar-inner{background:transparent!important;border:0!important;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+html[data-theme] body[data-joined="false"] .app-bar-inner::before,
+html[data-theme] body[data-joined="false"] .app-bar-inner::after{content:none!important}
+@media(min-width:741px){
+ html[data-theme] body[data-joined="false"] .app-bar-inner{width:100%!important;max-width:none!important;margin-inline:0!important;height:56px}
+ html[data-theme] body:not([data-electron=true])[data-joined="false"] .app-bar-inner{padding-inline:18px}
+}
+
+/* 3. 白天頭像卡：單色柔霧展示台 */
+html[data-theme=light] #entryA .abIdentity{background:var(--pl-bg-soft);box-shadow:inset 0 1px 0 #fff}
+
+/* 4. 設置頁 4 級字階（統一貼合星語圓潤飽滿風格：所有互動項/欄位標題/數值統一 600，僅長段輔助說明用 400） */
+html[data-theme] #settingsPanel #settingsHeading{font-size:15px!important;font-weight:700!important}
+html[data-theme] #settingsPanel .settings-group-head h3{font-size:17px!important;font-weight:700!important;letter-spacing:-.01em}
+html[data-theme] #settingsPanel :is(.settings-nav-btn,.button,.settings-mini-btn,select,.toggle-row>span){font-size:14px!important;font-weight:600!important}
+html[data-theme] #settingsPanel .field>label{font-size:13px!important;font-weight:600!important;color:var(--pl-muted)!important}
+html[data-theme] #settingsPanel :is(#micGainValue,#streamGainValue){font-size:13px!important;font-weight:600!important;color:var(--pl-fg)!important;font-variant-numeric:tabular-nums}
+html[data-theme] #settingsPanel :is(.field-hint,.settings-version){font-size:12.5px!important;font-weight:400!important;color:var(--pl-subtle)!important;font-variant-numeric:tabular-nums}
+
+/* 額外瑕疵 A：登入表單垂直節奏（桌面） */
+@media(min-width:741px) and (min-height:621px){
+ html[data-theme] #entryA #joinForm{justify-content:center;gap:22px}
+ html[data-theme] #entryA #joinForm .swapZone{flex:0 0 auto}
+}
+/* 額外瑕疵 B：「開始測試」按鈕降噪 */
+html[data-theme] #settingsPanel #micTestBtn{box-shadow:var(--pl-shadow-sm)!important;background-image:none!important;background-color:var(--pl-sky)!important}
+html[data-theme=dark] #settingsPanel #micTestBtn{background-color:var(--pl-primary-bg)!important;color:var(--pl-primary-fg)!important}
+
+@media(prefers-reduced-motion:reduce){
+ html[data-theme] body :is(#entryA,#roomMain,.app-bar,#settingsPanel,#memberMenu,#rightDrawer,#stageTools,#chatFeed,#chatForm,#voiceGrid,#avatarPicker),
+ html[data-theme] body :is(#entryA,#roomMain,.app-bar,#settingsPanel,#memberMenu,#rightDrawer,#stageTools,#chatFeed,#chatForm,#voiceGrid,#avatarPicker) *,
+ html[data-theme] body #entryA #join::after{transition:none!important;animation-duration:0s!important}
+}

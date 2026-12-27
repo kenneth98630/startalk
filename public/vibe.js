@@ -1,5 +1,5 @@
 // StarTalk v2.1.0 — Vibe Module (RMS Breathing Voice Ring, Synced Music Bot, Ambient Auto-Ducking, Physics Sticker Throw)
-import { initMusicBot } from '/music.js?v=114';
+import { initMusicBot } from '/music.js?v=131';
 
 const AMBIENT_SCENES = [
   { id: 'rain', label: '深夜細雨' },
@@ -51,19 +51,34 @@ export function initVibeModule(ctx) {
     updateAmbientDucking(speakingNow);
     musicBot?.onSpeakingChanged?.(speakingNow);
     // Skip decorative DOM updates when minimized or Alt+Tabbed behind a full-screen game (zero GPU/CPU cost).
-    if (document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus())) return;
+    if (!levelsMap || document.hidden || $('voiceStage')?.hidden ||
+        (typeof document.hasFocus === 'function' && !document.hasFocus())) return;
+    if (!levelsMap.size && !smoothEnergy.size) return;
 
-    const cards = document.querySelectorAll('#voiceGrid .dc-voice-card[data-uid]');
-    for (const card of cards) {
-      const uid = Number(card.dataset.uid);
+    // Only visit speakers and cards still fading out. Cache numbers, not DOM nodes.
+    for (const uid of levelsMap.keys()) {
+      if (!smoothEnergy.has(uid)) smoothEnergy.set(uid, 0);
+    }
+    for (const [uid, prev] of smoothEnergy) {
+      const view = r.memberViews?.get(uid);
+      const card = view?.card;
+      if (!card) {
+        smoothEnergy.delete(uid);
+        continue;
+      }
       const raw = Number(levelsMap.get(uid) || 0);
-      const prev = smoothEnergy.get(uid) || 0;
       const next = raw > prev ? prev * 0.35 + raw * 0.65 : prev * 0.72 + raw * 0.28;
       const clamped = next < 0.015 ? 0 : Math.min(1, next);
-      if (Math.abs(clamped - prev) >= 0.012 || (clamped === 0 && prev !== 0)) {
-        smoothEnergy.set(uid, clamped);
+      // Keep decaying even when the change is too small to warrant a CSS write.
+      // Otherwise energy below ~0.043 can stay in the map forever after silence.
+      if (clamped) smoothEnergy.set(uid, clamped);
+      else smoothEnergy.delete(uid);
+      const drawn = view.drawnEnergy || 0;
+      const peak = clamped >= 0.58;
+      if (Math.abs(clamped - drawn) >= 0.012 || (clamped === 0 && drawn !== 0) || peak !== (drawn >= 0.58)) {
+        view.drawnEnergy = clamped;
         card.style.setProperty('--speak-energy', clamped.toFixed(3));
-        card.classList.toggle('is-laugh-peak', clamped >= 0.58);
+        if (peak !== (drawn >= 0.58)) card.classList.toggle('is-laugh-peak', peak);
       }
     }
   }
@@ -234,7 +249,7 @@ export function initVibeModule(ctx) {
   }
 
   function spawnPhysicsSticker(opts) {
-    if (document.hidden || !opts?.src) return;
+    if (document.hidden || ctx.skipBackgroundEffects?.() || !opts?.src) return;
     const canvas = $('vibePhysicsCanvas');
     if (!canvas) return;
     const vw = window.innerWidth;
@@ -265,7 +280,7 @@ export function initVibeModule(ctx) {
   function stepPhysics(now) {
     physRaf = 0;
     const canvas = $('vibePhysicsCanvas');
-    if (!canvas || document.hidden || (bodies.length === 0 && sparkles.length === 0)) {
+    if (!canvas || document.hidden || ctx.skipBackgroundEffects?.() || (bodies.length === 0 && sparkles.length === 0)) {
       stopPhysicsLoop();
       return;
     }
@@ -497,6 +512,8 @@ export function initVibeModule(ctx) {
 
   return {
     onAudioLevels,
+    needsSpeechLevels: () => (ambientScene !== 'off' && effectiveAmbientGain() > 0.0001)
+      || Boolean(musicBot?.needsSpeechLevels?.()),
     handleWsMessage,
     onJoinRoom,
     onLeaveRoom,

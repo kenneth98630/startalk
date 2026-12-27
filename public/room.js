@@ -1,6 +1,6 @@
-import { t, translateServerError, applyTranslations, bindLanguageSelect } from '/i18n.js?v=115';
-import { initVibeModule } from '/vibe.js?v=118';
-import { initSpacesModule } from '/spaces.js?v=111';
+import { t, translateServerError, applyTranslations, bindLanguageSelect } from '/i18n.js?v=126';
+import { initVibeModule } from '/vibe.js?v=131';
+import { initSpacesModule } from '/spaces.js?v=113';
 import { attachAiDenoiseChain } from '/ai-denoise.js?v=111';
 import {
   createCloudflareSfuClient,
@@ -10,7 +10,7 @@ import {
   wrapLocalAudioTrack,
   resumeAudioEngine,
   suspendOrCloseMeterCtx,
-} from '/webrtc-rtc.js?v=118';
+} from '/webrtc-rtc.js?v=130';
 
 let audioCtx = null;
 function getAudioContext() {
@@ -302,9 +302,11 @@ async function ensureAgoraSdk() {
   if (!sdkLoadPromise) {
     sdkLoadPromise = new Promise((resolve, reject) => {
       const el = document.createElement('script');
+      const deadline = setTimeout(() => el.onerror?.(), 12000);
       el.src = '/sdk.js';
       el.async = true;
       el.onload = () => {
+        clearTimeout(deadline);
         sdk = window.AgoraRTC || null;
         if (sdk) {
           bindSdkAutoplayOnce();
@@ -315,6 +317,9 @@ async function ensureAgoraSdk() {
         }
       };
       el.onerror = () => {
+        clearTimeout(deadline);
+        el.onload = el.onerror = null;
+        el.remove();
         sdkLoadPromise = null;
         reject(Object.assign(new Error(t('noteNoSdk')), { i18nKey: 'noteNoSdk' }));
       };
@@ -402,9 +407,12 @@ const prefs = {
   aec: true,
   ans: true,
   aiDenoise: true,
+  gameMode: false,
+  backgroundAudio: false,
   agc: true,
   codec: supportsH264 ? 'h264' : 'vp8',
   optMode: 'detail',
+  adaptiveVideo: false,
   sfx: true,
   overlay: true,
   closeAction: 'tray',
@@ -423,8 +431,11 @@ try {
     if (typeof saved.aec === 'boolean') prefs.aec = saved.aec;
     if (typeof saved.ans === 'boolean') prefs.ans = saved.ans;
     if (typeof saved.aiDenoise === 'boolean') prefs.aiDenoise = saved.aiDenoise;
+    prefs.gameMode = saved.gameMode === true;
+    prefs.backgroundAudio = saved.backgroundAudio === true;
     if (typeof saved.agc === 'boolean') prefs.agc = saved.agc;
     if (allowedCodecs.includes(saved.codec)) prefs.codec = saved.codec;
+    prefs.adaptiveVideo = saved.adaptiveVideo === true;
     if (allowedOptModes.includes(saved.optMode)) prefs.optMode = saved.optMode;
     if (typeof saved.sfx === 'boolean') prefs.sfx = saved.sfx;
     if (typeof saved.overlay === 'boolean') prefs.overlay = saved.overlay;
@@ -794,6 +805,7 @@ function updateRoomEngineUI(r) {
     wrap.open = false;
     return;
   }
+  renderNetwork(r);
   const eng = r.engine || 'cf';
   wrap.dataset.engine = eng;
   if ($('roomEngineBadge')) {
@@ -1310,6 +1322,7 @@ function syncWorkspaceLayout() {
   }
   if (membersPane) membersPane.hidden = drawerTab !== 'members';
   if (drawerChatSlot) drawerChatSlot.hidden = drawerTab !== 'chat';
+  if (joined) queueChatPaint(room);
   if (drawerTitle) {
     drawerTitle.textContent = drawerTab === 'chat' ? t('chatHeading') : t('membersHeading');
   }
@@ -1324,14 +1337,16 @@ function updateLivePill(data = {}) {
   const sendingOnly = !data.watching && data.sendingScreen;
   const h = sendingOnly ? data.sendHeight : data.height;
   const fpsVal = sendingOnly ? data.sendFps : data.fps;
+  let label;
   if (h && fpsVal) {
-    spec.textContent = `${h}p · ${Math.round(fpsVal)} FPS`;
+    label = `${h}p · ${Math.round(fpsVal)} FPS`;
   } else if (shown === 'mine' || room?.screen) {
     const p = shareProfiles[shareQuality] || shareProfiles['720p60'];
-    spec.textContent = `${p.height}p · ${p.fps} FPS`;
+    label = `${p.height}p · ${p.fps} FPS`;
   } else {
-    spec.textContent = 'LIVE';
+    label = 'LIVE';
   }
+  if (spec.textContent !== label) spec.textContent = label;
 }
 
 function controls() {
@@ -1355,6 +1370,8 @@ function controls() {
   syncWorkspaceLayout();
   updateLivePill(lastMetricsData);
   const uiBusy = busy || Boolean(r?.switchingEngine);
+  $('optAdaptiveVideo').disabled = uiBusy;
+  $('optModeSelect').disabled = uiBusy;
   $('leave').disabled = uiBusy;
   $('mic').disabled = !joined || uiBusy;
   $('deafen').disabled = !joined || uiBusy;
@@ -1372,7 +1389,7 @@ function controls() {
     if (!busy || pickerOpen) shareQualitySelect.value = shareQuality;
   }
   if (settingsShareQualitySelect) {
-    settingsShareQualitySelect.disabled = !canShare;
+    settingsShareQualitySelect.disabled = !canShare || uiBusy;
     settingsShareQualitySelect.value = shareQuality;
   }
   updateScreenMuteUI();
@@ -1563,8 +1580,53 @@ function syncNamesFromMap(r, membersObj, profilesObj) {
   return changed;
 }
 
+const MEMBER_PRUNE_GRACE_MS = 120_000;
+
+function pruneDepartedMembersFromAuthoritativeRoster(r, membersObj, now = Date.now()) {
+  if (!r || !membersObj || typeof membersObj !== 'object') return;
+  if (!r.departedAt) r.departedAt = new Map();
+  const liveUids = new Set([Number(r.uid)]);
+  for (const uidStr of Object.keys(membersObj)) {
+    const uid = Number(uidStr);
+    if (Number.isFinite(uid) && uid > 0) liveUids.add(uid);
+  }
+  for (const uid of liveUids) r.departedAt.delete(uid);
+
+  const tracked = new Set();
+  for (const uid of (r.memberVolumes?.keys?.() || [])) tracked.add(Number(uid));
+  for (const uid of (r.profiles?.keys?.() || [])) tracked.add(Number(uid));
+  for (const uid of (r.names?.keys?.() || [])) tracked.add(Number(uid));
+  for (const uid of r.departedAt.keys()) tracked.add(Number(uid));
+
+  let chatReferencedUids = null;
+  for (const uid of tracked) {
+    if (!Number.isFinite(uid) || uid <= 0 || liveUids.has(uid)) continue;
+    const firstMissing = r.departedAt.get(uid);
+    if (!firstMissing) {
+      r.departedAt.set(uid, now);
+      continue;
+    }
+    if (now - firstMissing < MEMBER_PRUNE_GRACE_MS) continue;
+    r.departedAt.delete(uid);
+    r.memberVolumes?.delete(uid);
+    memberLastVolumes.delete(uid);
+    if (!chatReferencedUids) {
+      chatReferencedUids = new Set();
+      for (const m of (r.chat?.messages || [])) {
+        const mu = Number(m?.uid);
+        if (Number.isFinite(mu) && mu > 0) chatReferencedUids.add(mu);
+      }
+    }
+    // Keep historical sender profiles/names while still referenced in chat history so avatars stay intact.
+    if (!chatReferencedUids.has(uid)) {
+      r.profiles?.delete(uid);
+      r.names?.delete(uid);
+    }
+  }
+}
+
 async function refreshMembers(r) {
-  if (room !== r || !r.joined) return;
+  if (room !== r || !r.joined || r.leaving) return;
   if (r.fetchingMembers) {
     // Queue one follow-up fetch so 3-4 simultaneous joins/switches never drop member #3/#4's profile or engine sync.
     r.needRefreshMembers = true;
@@ -1573,6 +1635,8 @@ async function refreshMembers(r) {
   r.fetchingMembers = true;
   r.needRefreshMembers = false;
   try {
+    const epoch = r.engineEpoch;
+    const moderationEpoch = r.moderationEpoch;
     const data = await api('members', {}, r.session);
     if (room === r && Number.isFinite(Number(data.hostMember)) && Number(r.hostMember || 1) !== Number(data.hostMember)) {
       r.hostMember = Number(data.hostMember);
@@ -1584,12 +1648,20 @@ async function refreshMembers(r) {
       r.locked = data.locked;
       updateRoomInviteBadge(r);
     }
-    if (room === r && typeof data.engine === 'string' && VALID_ENGINES.includes(data.engine) && r.engine !== data.engine && !r.switchingEngine) {
+    if (room === r && epoch === r.engineEpoch && typeof data.engine === 'string' && VALID_ENGINES.includes(data.engine) && r.engine !== data.engine && !r.switchingEngine) {
       applyEngineSwitch(r, data.engine).catch(() => {});
     }
-    if (room === r && syncNamesFromMap(r, data.members, data.profiles)) {
-      roster(r);
-      sources(r);
+    if (room === r && moderationEpoch !== r.moderationEpoch) {
+      r.needRefreshMembers = true;
+    } else if (room === r) {
+      const namesChanged = syncNamesFromMap(r, data.members, data.profiles);
+      if (data.members && typeof data.members === 'object') {
+        pruneDepartedMembersFromAuthoritativeRoster(r, data.members);
+      }
+      if (namesChanged) {
+        roster(r);
+        sources(r);
+      }
     }
   } catch (err) {
     if (err?.serverCode === 'SESSION_EXPIRED' && room === r && r.joined) {
@@ -1607,6 +1679,7 @@ async function refreshMembers(r) {
 function pushDesktopOverlay(r) {
   if (!desktopApp?.updateOverlay) return;
   if (!r?.joined || !prefs.overlay) {
+    if (r) r.overlayMembers = null;
     desktopApp.updateOverlay({ enabled: Boolean(prefs.overlay), joined: false, members: [] });
     return;
   }
@@ -1631,38 +1704,43 @@ function pushDesktopOverlay(r) {
       avatarSrc: av.circleSrc || '',
       bg: av.bg || '#292045',
       mic: m.mic,
-      speaking: m.mic && r.speaking.has(m.uid),
+      speaking: m.mic && !prof?.serverMuted && r.speaking.has(m.uid),
       sharing: m.sharing,
       watchingMe,
     };
   });
+  const prev = r.overlayMembers;
+  if (prev?.length === members.length && members.every((m, i) =>
+    Object.keys(m).every(key => prev[i][key] === m[key]))) return;
+  r.overlayMembers = members;
   desktopApp.updateOverlay({ enabled: true, joined: true, members });
 }
 
-function updateSpeakingUI(r) {
+function updateSpeakingUI(r, notifyOverlay = true) {
   if (!r?.joined) return;
-  for (const row of $('people').querySelectorAll('.member-item[data-uid]')) {
-    const uid = Number(row.dataset.uid);
-    const isSpeaking = r.speaking.has(uid);
-    row.toggleAttribute('data-speaking', isSpeaking);
-    const micEl = row.querySelector('.member-mic');
-    if (micEl) {
-      micEl.toggleAttribute('data-speaking', isSpeaking);
-      const micOn = row.dataset.mic === 'true';
-      const label = isSpeaking ? t('memberSpeaking') : (micOn ? t('memberMicOn') : t('memberMicOff'));
-      micEl.title = label;
-      micEl.setAttribute('aria-label', label);
+  // roster() already indexes rows, badges and voice cards by numeric uid.
+  for (const [uid, view] of r.memberViews || []) {
+    const { row, card, micBadge } = view;
+    const muted = r.profiles?.get(uid)?.serverMuted;
+    const speaking = r.speaking.has(uid) && !muted;
+    if (card) {
+      const active = card.dataset.mic === 'true' && speaking;
+      if (card.hasAttribute('data-speaking') !== active) card.toggleAttribute('data-speaking', active);
+    }
+    if (!row) continue;
+    const micOn = row.dataset.mic === 'true';
+    const active = micOn && speaking;
+    if (row.hasAttribute('data-speaking') === active) continue;
+    row.toggleAttribute('data-speaking', active);
+    if (micBadge) {
+      micBadge.toggleAttribute('data-speaking', active);
+      const label = muted ? t('serverMutedBadge')
+        : active ? t('memberSpeaking') : (micOn ? t('memberMicOn') : t('memberMicOff'));
+      micBadge.title = label;
+      micBadge.setAttribute('aria-label', label);
     }
   }
-  const grid = $('voiceGrid');
-  if (grid) {
-    for (const card of grid.querySelectorAll('.dc-voice-card[data-uid]')) {
-      const uid = Number(card.dataset.uid);
-      const isSpeaking = r.speaking.has(uid);
-      card.toggleAttribute('data-speaking', isSpeaking);
-    }
-  }
-  pushDesktopOverlay(r);
+  if (notifyOverlay && prefs.overlay) pushDesktopOverlay(r);
 }
 
 let menuTargetUid = null;
@@ -1732,6 +1810,38 @@ function openMemberMenu(uid, memberNick, clientX, clientY) {
   $('memberMenuRange').focus();
 }
 
+// Preserve focus, loaded avatars and speaking effects for unchanged members.
+// Cache only the current room's rows and cards. Compare avatar strings directly
+// so custom data URLs need not be copied into serialized cache keys.
+function prepareMemberViews(r, members) {
+  const previous = r.memberViews;
+  const next = new Map();
+  const host = isRoomHost(r);
+  for (const member of members) {
+    const uid = member.uid;
+    const profile = r.profiles?.get(uid);
+    const presence = memberPresenceMap.get(uid);
+    const fields = [document.documentElement.lang, displayName(r, uid), profile?.avatar, profile?.bg,
+      profile?.serverMuted, profile?.serverDeafened, presence?.game, presence?.afk,
+      member.self, member.mic, member.sharing, host,
+      member.sharing && shown === (member.self ? 'mine' : String(uid + 1))];
+    const old = previous?.get(uid);
+    next.set(uid, old && fields.every((value, i) => old.fields[i] === value) ? old : { fields });
+  }
+  r.memberViews = next;
+}
+
+function syncChildNodes(container, nodes) {
+  const desired = new Set(nodes);
+  for (const node of Array.from(container.children)) {
+    if (!desired.has(node)) node.remove();
+  }
+  for (let i = 0; i < nodes.length; i++) {
+    const current = container.children[i];
+    if (current !== nodes[i]) container.insertBefore(nodes[i], current || null);
+  }
+}
+
 function renderVoiceGrid(r, members) {
   const grid = $('voiceGrid');
   if (!grid) return;
@@ -1740,13 +1850,15 @@ function renderVoiceGrid(r, members) {
     return;
   }
   const countKey = members.length === 1 ? '1' : (members.length === 2 ? '2' : (members.length <= 4 ? '4' : (members.length <= 6 ? '6' : 'many')));
-  grid.dataset.count = countKey;
+  if (grid.dataset.count !== countKey) grid.dataset.count = countKey;
 
   const cards = members.map(member => {
+    const view = r.memberViews.get(member.uid);
+    if (view.card) return view.card;
     const memberNick = displayName(r, member.uid);
     const prof = r.profiles?.get(member.uid);
     const av = resolveAvatar(prof?.avatar, prof?.bg, memberNick);
-    const isSpeaking = member.mic && r.speaking.has(member.uid);
+    const isSpeaking = member.mic && !r.profiles?.get(member.uid)?.serverMuted && r.speaking.has(member.uid);
 
     const card = document.createElement('div');
     card.className = 'dc-voice-card';
@@ -1834,9 +1946,10 @@ function renderVoiceGrid(r, members) {
         }
       });
     }
+    view.card = card;
     return card;
   });
-  grid.replaceChildren(...cards);
+  syncChildNodes(grid, cards);
 }
 
 function roster(r) {
@@ -1874,15 +1987,19 @@ function roster(r) {
     closeMemberMenu();
   }
 
-  count.textContent = window.innerWidth <= 740 ? String(members.length) : t('memberCount', { n: members.length });
-  count.dataset.rawCount = String(members.length);
+  const label = window.innerWidth <= 740 ? String(members.length) : t('memberCount', { n: members.length });
+  if (count.textContent !== label) count.textContent = label;
+  if (count.dataset.rawCount !== String(members.length)) count.dataset.rawCount = String(members.length);
+  prepareMemberViews(r, members);
   const rows = members.map(member => {
+    const view = r.memberViews.get(member.uid);
+    if (view.row) return view.row;
     const item = document.createElement('li');
     item.className = 'member-item';
     item.dataset.uid = String(member.uid);
     item.dataset.mic = String(member.mic);
     if (!member.self) item.dataset.remote = 'true';
-    const isSpeaking = member.mic && r.speaking.has(member.uid);
+    const isSpeaking = member.mic && !r.profiles?.get(member.uid)?.serverMuted && r.speaking.has(member.uid);
     item.toggleAttribute('data-speaking', isSpeaking);
 
     const row = document.createElement('div');
@@ -1984,10 +2101,13 @@ function roster(r) {
 
     row.append(nameWrap, actions);
     item.appendChild(row);
+    view.row = item;
+    view.micBadge = micBadge;
     return item;
   });
-  people.replaceChildren(...rows);
+  syncChildNodes(people, rows);
   renderVoiceGrid(r, members);
+  updateSpeakingUI(r, false);
   spacesMod?.onRosterChanged?.();
   updateStreamViewersUI(r);
   pushDesktopOverlay(r);
@@ -2334,20 +2454,79 @@ function sources(r) {
   renderRcUi(r);
 }
 
+function roomInBackground() {
+  return document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus());
+}
+
+function needsLiveVideo(r) {
+  return Boolean(document.pictureInPictureElement || r.rcState || r.rcPendingOut || r.rcPendingIn ||
+    $('stageClipBtn')?.getAttribute('aria-pressed') === 'true');
+}
+
+function syncIdleCapture(r) {
+  const video = r?.screen?.video;
+  if (r?.engine !== 'p2p' || !video?.setIdleCapture) return;
+  // A visible preview on a second monitor must stay smooth, even without focus.
+  const preview = shown === 'mine' || (shown === 'multi' && currentStreamList.slice(0, 4).includes('mine'));
+  const allowed = prefs.gameMode && r.screen.published && !r.leaving && roomInBackground() &&
+    (document.hidden || !preview || r.videoParked) && !needsLiveVideo(r);
+  video.setIdleCapture(Boolean(allowed));
+}
+
+function canParkVideo(r) {
+  return Boolean(prefs.backgroundAudio && r?.joined && !r.leaving && roomInBackground() &&
+    !needsLiveVideo(r));
+}
+
+// Keep the selected stream and all audio subscriptions. Only incoming video
+// and local preview can sleep. Never disable a published capture track.
+function syncBackgroundVideo() {
+  const r = room;
+  if (!r) return;
+  syncIdleCapture(r);
+  if (!canParkVideo(r)) {
+    clearTimeout(r.parkTimer);
+    r.parkTimer = null;
+    if (r.videoParked) {
+      r.videoParked = false;
+      if (r.joined && !r.leaving && shown) schedule(r);
+    }
+    return;
+  }
+  if (r.parkTimer || r.videoParked) return;
+  r.parkTimer = setTimeout(() => {
+    r.parkTimer = null;
+    if (room !== r || !canParkVideo(r)) return;
+    r.videoParked = true;
+    if (shown) schedule(r);
+  }, 5000);
+}
+window.addEventListener('blur', syncBackgroundVideo);
+window.addEventListener('focus', syncBackgroundVideo);
+document.addEventListener('visibilitychange', syncBackgroundVideo);
+document.addEventListener('enterpictureinpicture', syncBackgroundVideo, true);
+document.addEventListener('leavepictureinpicture', syncBackgroundVideo, true);
+
 async function reconcile(r) {
   if (room !== r || !r?.joined || !r.client || r.switchingEngine) return;
   const epoch = r.voiceEpoch || 0;
   sources(r); roster(r);
+  syncIdleCapture(r);
   // Subscribe to every microphone, plus either one focused screen or all screens (up to 4) in multi-view.
   const selected = shown;
+  const parked = Boolean(r.videoParked && canParkVideo(r));
   const isMulti = selected === 'multi';
+  const selectedAudio = multiAudioTarget;
+  const stale = () => room !== r || r.leaving || r.switchingEngine || (r.voiceEpoch || 0) !== epoch;
+  const switched = () => (wants === 'none' ? null : wants) !== selected ||
+    (isMulti && selectedAudio !== multiAudioTarget);
   const multiIds = isMulti ? currentStreamList.slice(0, 4) : [];
   if (!r.client) return;
   const updates = r.client.remoteUsers.filter(u => !ownsScreen(r, u.uid) && !isIgnoredRemoteUid(r, u.uid)).flatMap(u => {
     const screen = isScreen(u.uid);
     const id = String(u.uid);
-    const wantVideo = isMulti ? multiIds.includes(id) : (id === selected);
-    const wantAudio = isMulti ? (id === multiAudioTarget) : (id === selected);
+    const wantVideo = !parked && (isMulti ? multiIds.includes(id) : id === selected);
+    const wantAudio = isMulti ? (id === selectedAudio) : (id === selected);
     return ['audio', 'video'].map(async kind => {
       const audio = kind === 'audio';
       const desired = (audio ? u.hasAudio : u.hasVideo) && (screen ? (audio ? wantAudio : wantVideo) : (audio && !isNativeAgoraVoice(r)));
@@ -2355,8 +2534,11 @@ async function reconcile(r) {
       if (desired && !track) {
         await r.client.subscribe(u, kind);
         track = audio ? u.audioTrack : u.videoTrack;
-      } else if (!desired && track) { await r.client.unsubscribe(u, kind); return; }
-      if (room === r && !r.switchingEngine && (r.voiceEpoch || 0) === epoch && desired && track && audio) {
+      } else if (!desired && (track || (screen && r.client.hasScreenSubscription?.(u.uid, kind)))) {
+        await r.client.unsubscribe(u, kind);
+        return;
+      }
+      if (desired && track && audio && !stale() && (!screen || !switched())) {
         if (supportsSinkId && prefs.speakerId && track.setPlaybackDevice) {
           track.setPlaybackDevice(prefs.speakerId).catch(() => {});
         }
@@ -2367,11 +2549,20 @@ async function reconcile(r) {
     });
   });
   const results = await Promise.allSettled(updates);
-  if (room !== r || r.switchingEngine || (r.voiceEpoch || 0) !== epoch) return;
+  if (stale() || switched()) return;
   const failed = results.find(v => v.status === 'rejected');
   if (failed) {
     if (!r.retry) r.retry = setTimeout(() => { r.retry = null; schedule(r); }, 2200);
     noteKey('noteRetryMedia', { detail: message(failed.reason) });
+  }
+  if (parked !== Boolean(r.videoParked && canParkVideo(r))) {
+    schedule(r);
+    return;
+  }
+  if (parked) {
+    clearMultiVideoGrid();
+    video(null);
+    return;
   }
   if (isMulti) {
     video(null);
@@ -2385,8 +2576,15 @@ async function reconcile(r) {
 }
 
 function schedule(r) {
-  if (room !== r) return;
-  r.sync = r.sync.then(() => reconcile(r)).catch(e => { if (room === r) noteError(e); });
+  if (!r || room !== r || r.leaving || r.reconcileQueued) return;
+  // Collapse bursts of publications while preserving one follow-up during an await.
+  const epoch = r.voiceEpoch || 0;
+  r.reconcileQueued = true;
+  r.sync = r.sync.then(() => {
+    if ((r.voiceEpoch || 0) !== epoch) return;
+    r.reconcileQueued = false;
+    if (!r.leaving) return reconcile(r);
+  }).catch(e => { if (room === r) noteError(e); });
 }
 
 function bind(r, client, screen) {
@@ -2437,18 +2635,42 @@ function bind(r, client, screen) {
     });
   });
 
-  // Fast 80ms real-time speaking detector via getVolumeLevel() (eliminates Agora's 2s volume-indicator lag!)
+  // Keep the fast detector for foreground UI and active speech ducking.
   const holdUntil = new Map();
-  clearInterval(r.vadTimer);
-  r.vadTimer = setInterval(() => {
-    if (stale() || !r.joined || !r.client) return;
+  const foregroundLevels = new Map();
+  let period = 80;
+  let metersIdle = false;
+  const sampleLevels = () => {
+    if (stale() || !r.joined || !r.client || r.leaving) return;
+    const background = roomInBackground();
+    const light = prefs.gameMode && background;
+    const ducking = light && vibeMod?.needsSpeechLevels?.();
+    const skip = light && !ducking && !(desktopApp?.updateOverlay && prefs.overlay) && document.hidden;
+    const nextPeriod = skip ? 500 : (light && !ducking ? 200 : 80);
+    if (period !== nextPeriod) {
+      clearInterval(r.vadTimer);
+      period = nextPeriod;
+      r.vadTimer = setInterval(sampleLevels, period);
+    }
+    if (skip) {
+      if (!metersIdle) {
+        // Disconnect analyser branches only. Playback and capture stay live.
+        r.mic?.releaseLevelMeter?.();
+        for (const user of r.client.remoteUsers) user.audioTrack?.releaseLevelMeter?.();
+        metersIdle = true;
+      }
+      return;
+    }
+    metersIdle = false;
     const now = Date.now();
-    const levelMap = new Map();
+    const levelMap = background || $('voiceStage')?.hidden ? null : foregroundLevels;
+    levelMap?.clear();
+    const remotes = r.client.remoteUsers;
     if (isNativeAgoraVoice(r)) {
       for (const [uid, until] of nativeSpeakingHoldUntil) {
         if (until > now) {
           holdUntil.set(uid, Math.max(holdUntil.get(uid) || 0, until));
-          levelMap.set(uid, 0.36);
+          levelMap?.set(uid, 0.36);
         } else nativeSpeakingHoldUntil.delete(uid);
       }
     } else {
@@ -2463,29 +2685,33 @@ function bind(r, client, screen) {
       if (localTrackLive && typeof r.mic.getVolumeLevel === 'function') {
         try { localRaw = normalizeAudioLevel(r.engine, r.mic.getVolumeLevel()); } catch {}
       }
-      if (localTrackLive && localRaw > 0.02) levelMap.set(r.uid, localRaw);
+      if (localTrackLive && localRaw > 0.02) levelMap?.set(r.uid, localRaw);
       const localActive = Boolean(localTrackLive && localRaw >= SPEAKING_LEVEL_ON);
       if (localActive) holdUntil.set(r.uid, now + SPEAKING_HOLD_MS);
 
       const remoteThresh = localActive ? REMOTE_LEVEL_WHEN_SELF_ACTIVE : SPEAKING_LEVEL_ON;
-      for (const u of r.client.remoteUsers) {
+      for (const u of remotes) {
         const uid = Number(u.uid);
         if (!Number.isFinite(uid) || isScreen(uid) || isIgnoredRemoteUid(r, uid)) continue;
-        if (u.hasAudio && u.audioTrack && typeof u.audioTrack.getVolumeLevel === 'function') {
+        if (u.hasAudio && !r.profiles.get(uid)?.serverMuted && u.audioTrack && typeof u.audioTrack.getVolumeLevel === 'function') {
           let lvl = 0;
           try { lvl = normalizeAudioLevel(r.engine, u.audioTrack.getVolumeLevel()); } catch {}
-          if (lvl > 0.02) levelMap.set(uid, lvl);
+          if (lvl > 0.02) levelMap?.set(uid, lvl);
           if (lvl >= remoteThresh) holdUntil.set(uid, now + SPEAKING_HOLD_MS);
         }
       }
     }
 
+    if (holdUntil.size === 0 && r.speaking.size === 0) {
+      vibeMod?.onAudioLevels?.(levelMap, false);
+      return;
+    }
     const nextSpeaking = new Set();
     for (const [uid, until] of holdUntil) {
       if (until > now) {
         if (uid === r.uid) {
           if (r.mic) nextSpeaking.add(uid);
-        } else if (r.client.remoteUsers.some(u => Number(u.uid) === uid && u.hasAudio)) {
+        } else if (remotes.some(u => Number(u.uid) === uid && u.hasAudio)) {
           nextSpeaking.add(uid);
         } else {
           holdUntil.delete(uid);
@@ -2506,7 +2732,9 @@ function bind(r, client, screen) {
       updateSpeakingUI(r);
     }
     vibeMod?.onAudioLevels?.(levelMap, nextSpeaking.size > 0);
-  }, 80);
+  };
+  clearInterval(r.vadTimer);
+  r.vadTimer = setInterval(sampleLevels, period);
 
   client.on('user-joined', user => {
     if (stale()) return;
@@ -2574,6 +2802,8 @@ function bind(r, client, screen) {
   client.on('connection-state-change', now => {
     if (stale()) return;
     setState(now);
+    if (now !== 'CONNECTED') r.netMedia = null;
+    renderNetwork(r);
     if (now === 'DISCONNECTED') {
       r.speaking.clear();
       roster(r);
@@ -2674,7 +2904,7 @@ function createRtcClientForEngine(r, engine, isScreenClient = false) {
     sessionToken: r.session,
     sendWs: payload => sendRoomWs(r, payload),
     isScreenClient,
-    getPreferredCodec: () => prefs.codec,
+    getPreferredCodec: () => r.screen?.activeCodec || prefs.codec,
   });
   // Screen publishers feed the voice client's track map so peers see one view.
   if (isScreenClient && r.client) client._mainClient = r.client;
@@ -2719,7 +2949,7 @@ function applyLiveMicGain() {
 }
 
 function shouldUseAiDenoise() {
-  return Boolean(prefs.aiDenoise && typeof AudioWorkletNode !== 'undefined');
+  return Boolean(!prefs.gameMode && prefs.aiDenoise && typeof AudioWorkletNode !== 'undefined');
 }
 
 function createMicAudioContext(AudioCtx) {
@@ -2912,6 +3142,7 @@ async function createScreenTrackForEngine(engine, opts, audioMode) {
 async function teardownVoice(r) {
   const oldClient = r.client;
   const oldMic = r.mic;
+  const epoch = r.engineEpoch;
   r.mic = null;
   clearInterval(r.vadTimer);
   clearTimeout(r.retry);
@@ -2920,6 +3151,7 @@ async function teardownVoice(r) {
   r.vadTimer = null;
   r.retry = null;
   r.sync = Promise.resolve();
+  r.reconcileQueued = false;
   if (Array.isArray(r.wsQueue) && r.wsQueue.length) {
     r.wsQueue = r.wsQueue.filter(m => !['rtc-join', 'rtc-tracks', 'rtc-signal', 'rtc-leave'].includes(m?.type));
   }
@@ -2938,6 +3170,9 @@ async function teardownVoice(r) {
   nativeSpeakingHoldUntil.clear();
   try { await oldClient?.leave(); } catch {}
   if (r.client === oldClient) r.client = null;
+  if (room === r && r.engineEpoch === epoch && !r.client) {
+    try { suspendOrCloseMeterCtx(); } catch {}
+  }
 }
 
 // Hot-swaps the room's transport in place. Hosts call it after POST /api/engine;
@@ -2951,24 +3186,20 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false) 
     else r.pendingEngine = null;
     return false;
   }
-  if (!forceSame && nextEngine === previousEngine) return false;
+  if (r.leaving || (!forceSame && nextEngine === previousEngine && (r.client || r.retryEngine === nextEngine))) return false;
+  r.retryEngine = null;
+  const epoch = r.engineEpoch = (r.engineEpoch || 0) + 1;
 
   // Acquire the switch lock SYNCHRONOUSLY before any `await` so concurrent WS `engine-changed`
   // + HTTP `/api/engine` responses can NEVER spawn two Agora clients and trigger UID_CONFLICT.
   r.switchingEngine = nextEngine;
-  const wantsMic = Boolean(r.mic) || Boolean(r.micWanted);
   const wasMicMuted = Boolean(r.mic?.muted) && !micTestState?.pausedRoomMic;
-  r.engine = nextEngine;
   noteKey('engineSwitchingNote', { name: engineFullLabel(nextEngine) });
   controls();
 
   let failure = null;
   let newClient = null;
   try {
-    if (nextEngine === 'agora') {
-      await ensureAgoraSdk();
-      if (room !== r || !r.joined) return false;
-    }
     await stopMicTest(false);
     if (room !== r || !r.joined) return false;
     if (r.screen) await stopScreen(r, false);
@@ -2979,12 +3210,15 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false) 
     await teardownVoice(r);
     if (room !== r) return false;
     if (previousEngine !== 'agora') sendRoomWs(r, { type: 'rtc-leave' });
+    r.engine = nextEngine;
 
     let appId = '';
     let channel = r.channel;
     let token = '';
     let uid = r.uid;
     if (nextEngine === 'agora') {
+      await ensureAgoraSdk();
+      if (room !== r || r.leaving || !r.joined) return false;
       const tkt = await api('ticket', {}, r.session);
       if (room !== r) return false;
       appId = tkt.appId;
@@ -3004,7 +3238,7 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false) 
     }
     if (room !== r) { try { await client.leave(); } catch {} try { window.iosApp?.voiceLeave?.(); } catch {} return false; }
 
-    if (wantsMic && !r.serverMuted) {
+    if (r.micWanted && !r.serverMuted) {
       if (isNativeAgoraVoice(r)) {
         const stub = createNativeMicStub(wasMicMuted);
         try { window.iosApp.voiceSetMute(wasMicMuted); } catch {}
@@ -3015,16 +3249,21 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false) 
         // before the new engine grabs it, and isolate mic restore so a driver/gesture error NEVER tears down the joined room.
         await new Promise(res => setTimeout(res, 150));
         if (room !== r) { try { await client.leave(); } catch {} return false; }
-        if (!r.serverMuted) {
+        if (r.micWanted && !r.serverMuted) {
           try {
             const mic = await createMicTrackForEngine(nextEngine);
             if (room !== r || r.serverMuted) { try { mic.close(); } catch {} if (room !== r) { try { await client.leave(); } catch {} return false; } }
             else {
               try {
                 if (wasMicMuted && mic.setMuted) await mic.setMuted(true);
-                await client.publish(mic);
-                r.mic = mic;
-                r.micWanted = true;
+                if (room === r && !r.leaving && r.micWanted && !r.serverMuted) await client.publish(mic);
+                if (room !== r || r.leaving || r.serverMuted || !r.micWanted) {
+                  mic.close();
+                  try { await client.unpublish(mic); } catch {}
+                  if (room !== r || r.leaving) return false;
+                } else {
+                  r.mic = mic;
+                }
               } catch (pubErr) {
                 try { mic.close(); } catch {}
                 throw pubErr;
@@ -3039,6 +3278,7 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false) 
         }
       }
     }
+    saveActiveRoomSnapshot(r, true);
     // Fresh join time keeps the incoming member chimes quiet while peers re-announce.
     r.joinedAt = Date.now();
   } catch (e) {
@@ -3068,23 +3308,18 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false) 
   }
 
   noteError(failure);
-  // NEVER silently roll a single client back to `previousEngine` while the server room has moved to `nextEngine`
-  // (that caused split-brain ghost rooms!). Instead retry `nextEngine` once with a short backoff.
+  // A newer server decision owns both the retry and any final room cleanup.
+  if (queued) return applyEngineSwitch(r, queued, 0, true);
   if (attempt === 0) {
-    const targetRetry = queued || nextEngine;
-    await new Promise(res => setTimeout(res, 750));
-    if (room === r && r.joined) {
-      const retried = await applyEngineSwitch(r, targetRetry, 1, true).catch(() => false);
-      if (retried) return true;
-    }
+    r.retryEngine = nextEngine;
+    await new Promise(resolve => setTimeout(resolve, 750));
+    if (room !== r || !r.joined || r.leaving || r.engineEpoch !== epoch) return false;
+    return applyEngineSwitch(r, nextEngine, 1, true);
   }
-  if (room === r && !r.client) {
-    await leave(false).catch(() => {});
-    noteError(failure);
-    return false;
+  if (room === r && !r.leaving && r.engineEpoch === epoch) {
+    await leave().catch(() => {});
+    if (!room) noteError(failure);
   }
-  controls();
-  if (queued && queued !== r.engine && room === r) applyEngineSwitch(r, queued, 0).catch(() => {});
   return false;
 }
 
@@ -3173,7 +3408,8 @@ async function join() {
       memberVolumes: new Map(),
       openVolumeUid: null,
       fetchingMembers: false,
-      chatIds: new Set(),
+      chat: newChatHistory(),
+      chatUploads: new Set(),
       watchers: new Map(),
       myStreamViewers: new Set(),
       lastReportedWatch: -1,
@@ -3207,8 +3443,10 @@ async function join() {
       desktopApp.setMicHotkey(prefs.micHotkey).catch(() => {});
     }
     r.joined = true;
+    syncBackgroundVideo();
     if(startDeaf&&!r.deafened) toggleDeafen();
     r.joinedAt = Date.now();
+    saveActiveRoomSnapshot(r, true);
     vibeMod?.onJoinRoom?.();
     spacesMod?.onJoinRoom?.();
     updateMediaSession(r);
@@ -3216,7 +3454,7 @@ async function join() {
     if (!canShare) noteKey('noteMobileNoShare');
     schedule(r);
     refreshMembers(r);
-    if (!r.chatWs) connectChat(r);
+    if (!r.chatWs && !r.chatRetry) connectChat(r);
     r.timer = setInterval(() => measure(r), 2000);
     if (!startMuted && !r.mic) {
       $('preMic').click();
@@ -3238,15 +3476,24 @@ function micConfig() {
   return cfg;
 }
 
+// Replacing a device and recovering after sleep both yield to moderation,
+// manual mute, room exit and engine changes at every asynchronous step.
+function canReplaceMic(r, client, prev) {
+  return room === r && r.joined && !r.leaving && !r.switchingEngine &&
+    r.client === client && r.mic === prev && r.micWanted && !r.serverMuted;
+}
+
 async function rebuildLiveMic() {
   const r = room;
-  if (!r?.joined || !r.mic || r.rebuildingMic) return;
+  if (!r?.joined || !r.mic || !r.client || r.rebuildingMic || micRecoverInFlight) return;
   if (isNativeAgoraVoice(r) || r.mic._native) {
     syncLocalMicPublishState(r);
     return;
   }
   r.rebuildingMic = true;
   const prev = r.mic;
+  const client = r.client;
+  const valid = () => canReplaceMic(r, client, prev);
   const prevGainNode = activeMicGainNode;
   const prevGainCtx = activeMicGainCtx;
   const wasMuted = Boolean(prev.muted);
@@ -3254,32 +3501,28 @@ async function rebuildLiveMic() {
   let prevClosed = false;
   try {
     next = await createMicTrackForEngine(r.engine);
-    if (room !== r || !r.joined || r.mic !== prev) {
+    if (!valid()) {
       next.close();
       if (!activeMicGainNode && prevGainNode) activeMicGainNode = prevGainNode;
       if (!activeMicGainCtx && prevGainCtx) activeMicGainCtx = prevGainCtx;
       return;
     }
     if (wasMuted && next.setMuted) await next.setMuted(true);
+    if (!valid()) { next.close(); return; }
     let swapped = false;
-    if (typeof r.client?.replaceMicTrack === 'function') {
-      try { swapped = await r.client.replaceMicTrack(next); } catch {}
+    if (typeof client.replaceMicTrack === 'function') {
+      try { swapped = await client.replaceMicTrack(next); } catch {}
+      if (!valid()) { next.close(); return; }
     }
-    if (swapped) {
-      prev.close();
-      prevClosed = true;
-      r.mic = next;
-    } else {
-      await r.client.unpublish(prev);
-      prev.close();
-      prevClosed = true;
-      if (room !== r || !r.joined) {
-        next.close();
-        return;
-      }
-      await r.client.publish(next);
-      r.mic = next;
+    if (!swapped) await client.unpublish(prev);
+    prev.close();
+    prevClosed = true;
+    if (!valid()) { next.close(); return; }
+    if (!swapped) {
+      await client.publish(next);
+      if (!valid()) { next.close(); return; }
     }
+    r.mic = next;
   } catch (e) {
     next?.close();
     if (!prevClosed) {
@@ -3290,6 +3533,8 @@ async function rebuildLiveMic() {
       }
     } else if (room === r && r.mic === prev) {
       r.mic = null;
+      r.micWanted = false;
+      saveActiveRoomSnapshot(r, true);
       roster(r);
       controls();
     }
@@ -3305,22 +3550,23 @@ async function applySelfModerationState(r, nextMuted, nextDeafened, notify = tru
   const prevDeafened = Boolean(r.serverDeafened);
   r.serverMuted = Boolean(nextMuted);
   r.serverDeafened = Boolean(nextDeafened);
-
-  if (r.serverMuted && r.mic) {
-    const track = r.mic;
-    r.mic = null;
-    r.micWanted = false;
-    r.speaking.delete(r.uid);
-    try { if (!track._native) await r.client.unpublish(track); } catch {}
-    try { track.close(); } catch {}
-    sfx.micOff();
-  }
+  if (r.serverMuted) r.micWanted = false;
   if (r.serverDeafened) {
     r.deafened = true;
     if (!prevDeafened && notify) sfx.deafen();
   } else if (prevDeafened) {
     r.deafened = false;
     if (notify) sfx.undeafen();
+  }
+  if (r.serverMuted !== prevMuted || r.serverDeafened !== prevDeafened) saveActiveRoomSnapshot(r, true);
+
+  if (r.serverMuted && r.mic) {
+    const track = r.mic;
+    r.mic = null;
+    r.speaking.delete(r.uid);
+    try { if (!track._native) await r.client.unpublish(track); } catch {}
+    try { track.close(); } catch {}
+    sfx.micOff();
   }
   applyAudioVolumes(r);
   vibeMod?.onDeafenChanged?.();
@@ -3342,18 +3588,28 @@ async function microphone() {
     noteKey('serverMutedBlockedNote');
     return;
   }
+  if (r.leaving || r.switchingEngine || !r.client) return;
+  const client = r.client;
+  const turningOff = r.mic;
+  if (turningOff) {
+    // Commit the user's choice before any asynchronous audio shutdown.
+    r.micWanted = false;
+    saveActiveRoomSnapshot(r, true);
+  }
   await stopMicTest(false);
-  if (r.mic) {
-    const track = r.mic;
+  if (room !== r || r.leaving || client !== r.client || r.switchingEngine || r.mic !== turningOff) return;
+  if (turningOff) {
+    const track = turningOff;
     try {
       if (!track._native) await r.client.unpublish(track);
     } catch {} finally {
       try { track.close(); } catch {}
-      r.mic = null;
-      r.micWanted = false;
+      if (r.mic === track) r.mic = null;
       r.speaking.delete(r.uid);
     }
     sfx.micOff();
+  } else if (r.serverMuted) {
+    return;
   } else if (isNativeAgoraVoice(r)) {
     const stub = createNativeMicStub(false);
     try { window.iosApp.voiceSetMute(false); } catch {}
@@ -3375,15 +3631,24 @@ async function microphone() {
         track = await createMicTrackForEngine(r.engine);
       } else throw e;
     }
-    if (room !== r || !r.joined || r.serverMuted || !r.client) {
+    const stale = () => room !== r || r.leaving || !r.joined || r.serverMuted || client !== r.client || r.switchingEngine;
+    if (stale()) {
       track.close();
       return;
     }
-    try { await r.client.publish(track); r.mic = track; r.micWanted = true; }
+    try { await client.publish(track); }
     catch (e) { track.close(); throw e; }
+    if (stale()) {
+      track.close();
+      try { await client.unpublish(track); } catch {}
+      return;
+    }
+    r.mic = track;
+    r.micWanted = true;
     sfx.micOn();
     populateDevices(false);
   }
+  saveActiveRoomSnapshot(r, true);
   roster(r);
 }
 
@@ -3395,6 +3660,7 @@ function toggleDeafen() {
     return;
   }
   r.deafened = !r.deafened;
+  saveActiveRoomSnapshot(r, true);
   if (r.deafened) sfx.deafen();
   else sfx.undeafen();
   window.iosApp?.haptic?.('medium');
@@ -3404,35 +3670,68 @@ function toggleDeafen() {
   noteKey(r.deafened ? 'deafenEnabledNote' : 'deafenDisabledNote');
 }
 
+let stageOverlayRequestSeq = 0;
+
 function clearDesktopStageOverlay(r) {
   if (r?.stageOverlayIdleTimer) {
     clearTimeout(r.stageOverlayIdleTimer);
     r.stageOverlayIdleTimer = null;
   }
   if (r) {
+    r.stageOverlayReqGen = (r.stageOverlayReqGen || 0) + 1;
     r.stageOverlayAwake = false;
     r.stageOverlayReady = false;
+    r.stageOverlayScreen = null;
+    r.stageOverlayRequestId = 0;
     r.stageOverlayQueue = [];
   }
   desktopApp?.setStageOverlay?.({ active: false }).catch(() => {});
 }
 
+function handleDesktopStageOverlayInvalidated(requestId) {
+  const r = room;
+  if (!r || !requestId || r.stageOverlayRequestId !== requestId) return;
+  if (r.stageOverlayScreen && r.screen !== r.stageOverlayScreen) return;
+  if (r.stageOverlayIdleTimer) {
+    clearTimeout(r.stageOverlayIdleTimer);
+    r.stageOverlayIdleTimer = null;
+  }
+  r.stageOverlayReqGen = (r.stageOverlayReqGen || 0) + 1;
+  r.stageOverlayAwake = false;
+  r.stageOverlayReady = false;
+  r.stageOverlayScreen = null;
+  r.stageOverlayRequestId = 0;
+  r.stageOverlayQueue = [];
+}
+
 function pushDesktopStageOverlayLazy(r, pushFn) {
-  if (!r?.screen?.published || r.screen?.rcMeta?.kind !== 'screen' || r.selfAcBlocked) return;
+  const screen = r?.screen;
+  if (!screen?.published || screen?.rcMeta?.kind !== 'screen' || r.selfAcBlocked) return;
   if (!desktopApp?.setStageOverlay) return;
+  if (r.stageOverlayScreen && r.stageOverlayScreen !== screen) {
+    r.stageOverlayReqGen = (r.stageOverlayReqGen || 0) + 1;
+    r.stageOverlayAwake = false;
+    r.stageOverlayReady = false;
+    r.stageOverlayScreen = null;
+    r.stageOverlayRequestId = 0;
+    r.stageOverlayQueue = [];
+  }
   const resetIdle = () => {
     if (r.stageOverlayIdleTimer) clearTimeout(r.stageOverlayIdleTimer);
     r.stageOverlayIdleTimer = setTimeout(() => {
       r.stageOverlayIdleTimer = null;
-      if (r.stageOverlayAwake) {
+      if (room === r && r.stageOverlayAwake) {
+        r.stageOverlayReqGen = (r.stageOverlayReqGen || 0) + 1;
         r.stageOverlayAwake = false;
         r.stageOverlayReady = false;
+        r.stageOverlayScreen = null;
+        r.stageOverlayRequestId = 0;
         r.stageOverlayQueue = [];
         desktopApp?.setStageOverlay?.({ active: false }).catch(() => {});
       }
     }, 7500);
   };
-  if (r.stageOverlayReady) {
+  if (r.stageOverlayReady && r.stageOverlayScreen === screen) {
     resetIdle();
     pushFn();
     return;
@@ -3440,25 +3739,63 @@ function pushDesktopStageOverlayLazy(r, pushFn) {
   if (!Array.isArray(r.stageOverlayQueue)) r.stageOverlayQueue = [];
   if (r.stageOverlayQueue.length < 24) r.stageOverlayQueue.push(pushFn);
   resetIdle();
-  if (r.stageOverlayAwake) return;
+  if (r.stageOverlayAwake && r.stageOverlayScreen === screen) return;
+  const reqGen = (r.stageOverlayReqGen = (r.stageOverlayReqGen || 0) + 1);
+  const requestId = ++stageOverlayRequestSeq;
   r.stageOverlayAwake = true;
-  desktopApp.setStageOverlay({
-    active: true,
-    sourceId: r.screen.rcMeta.sourceId || '',
-    displayId: r.screen.rcMeta.displayId || '',
-  }).then(() => {
-    if (room !== r || !r.screen?.published || r.selfAcBlocked || !r.stageOverlayAwake) return;
-    setTimeout(() => {
-      if (room !== r || !r.screen?.published || r.selfAcBlocked || !r.stageOverlayAwake) return;
-      r.stageOverlayReady = true;
-      const queued = r.stageOverlayQueue || [];
-      r.stageOverlayQueue = [];
-      for (const fn of queued) { try { fn(); } catch {} }
-    }, 160);
-  }).catch(() => {
+  r.stageOverlayReady = false;
+  r.stageOverlayScreen = screen;
+  r.stageOverlayRequestId = requestId;
+  const resetFailed = () => {
+    if (room !== r || r.stageOverlayReqGen !== reqGen) return;
+    if (r.stageOverlayIdleTimer) {
+      clearTimeout(r.stageOverlayIdleTimer);
+      r.stageOverlayIdleTimer = null;
+    }
     r.stageOverlayAwake = false;
     r.stageOverlayReady = false;
+    r.stageOverlayScreen = null;
+    r.stageOverlayRequestId = 0;
     r.stageOverlayQueue = [];
+  };
+  const finishReady = () => {
+    if (
+      room !== r ||
+      r.stageOverlayReqGen !== reqGen ||
+      r.stageOverlayRequestId !== requestId ||
+      r.screen !== screen ||
+      !r.screen?.published ||
+      r.selfAcBlocked ||
+      !r.stageOverlayAwake
+    ) return;
+    r.stageOverlayReady = true;
+    resetIdle();
+    const queued = r.stageOverlayQueue || [];
+    r.stageOverlayQueue = [];
+    for (const fn of queued) { try { fn(); } catch {} }
+  };
+  desktopApp.setStageOverlay({
+    active: true,
+    requestId,
+    sourceId: screen.rcMeta.sourceId || '',
+    displayId: screen.rcMeta.displayId || '',
+  }).then(ok => {
+    if (room !== r || r.stageOverlayReqGen !== reqGen || r.stageOverlayRequestId !== requestId) return;
+    if (ok === false) {
+      resetFailed();
+      return;
+    }
+    if (r.screen !== screen || !r.screen?.published || r.selfAcBlocked || !r.stageOverlayAwake) {
+      resetFailed();
+      return;
+    }
+    if (desktopApp.stageOverlayReadyAck) {
+      finishReady();
+    } else {
+      setTimeout(finishReady, 160);
+    }
+  }).catch(() => {
+    resetFailed();
   });
 }
 
@@ -3493,6 +3830,10 @@ function shareEncoding(quality) {
     bitrateMin,
     bitrateMax,
   };
+  if (room?.engine === 'p2p' || room?.engine === 'cf') {
+    cfg.adaptive = prefs.adaptiveVideo;
+    cfg.mode = prefs.optMode;
+  }
   if (prefs.optMode === 'detail') {
     cfg.minDownscaleWidth = width;
     cfg.minDownscaleHeight = height;
@@ -3500,24 +3841,27 @@ function shareEncoding(quality) {
   return cfg;
 }
 
-async function changeShareQuality(next) {
+async function changeShareQuality(next, force = false) {
   const r = room;
-  if (!canShare || next === shareQuality || !Object.hasOwn(shareProfiles, next)) return;
+  if (!canShare || (!force && next === shareQuality) || !Object.hasOwn(shareProfiles, next)) return;
   const screen = r?.screen;
   if (screen) {
     try {
       await screen.video.setEncoderConfiguration(shareEncoding(next));
       await screen.video.setOptimizationMode?.(prefs.optMode);
     } catch {
-      if (r.screen === screen) {
-        // The SDK can apply capture constraints before it finishes updating the sender.
-        await screen.video.setEncoderConfiguration(shareEncoding(shareQuality)).catch(() => {});
+      if (room === r && r.screen === screen) {
+        if (shareQualitySelect) shareQualitySelect.value = shareQuality;
+        if (settingsShareQualitySelect) settingsShareQualitySelect.value = shareQuality;
+        // WebRTC rolls back internally. Agora can partially commit on failure.
+        if (r.engine === 'agora') await screen.video.setEncoderConfiguration(shareEncoding(shareQuality)).catch(() => {});
         if (r.screen === screen) {
           throw Object.assign(new Error(t('noteQualityFailed')), { i18nKey: 'noteQualityFailed' });
         }
       }
     }
   }
+  if (screen && (room !== r || r.screen !== screen)) return;
   shareQuality = next;
   if (shareQualitySelect) shareQualitySelect.value = next;
   if (settingsShareQualitySelect) settingsShareQualitySelect.value = next;
@@ -3637,19 +3981,150 @@ async function wrapScreenAudioWithGain(engine, audioTrack) {
     return audioTrack;
   }
 }
+let localLoopbackOwnerGen = 0;
 async function createDesktopLoopbackAudioTrack(engine, sourceId, isolateWindow) {
   if (!desktopApp?.startAudioLoopback || !desktopApp?.onAudioLoopbackChunk) return null;
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) return null;
+  const ownerGen = ++localLoopbackOwnerGen;
   let started = false;
+  let phase = 'starting'; // 'starting' | 'ready' | 'retrying' | 'closed'
+  let isLegacy = false;
+  let activeSessionId = null;
   let ctx = null;
+  let node = null;
   let unsub = null;
   let unsubEnd = null;
   let workletUrl = '';
+  let wrapped = null;
+  let deviceRetries = 0;
+  let restartTimer = null;
+  const earlyEndedById = new Map(); // sessionId -> reason (bounded)
+  let earlyEndedLegacyReason = null;
+
+  const stopOwnLoopback = sid => {
+    if (!desktopApp?.stopAudioLoopback) return;
+    try {
+      if (sid != null) {
+        desktopApp.stopAudioLoopback({ sessionId: sid }).catch(() => {});
+      } else if (ownerGen === localLoopbackOwnerGen) {
+        // Legacy desktop exe without sessionId: guard with local owner generation so old cleanup avoids stopping a newer track.
+        desktopApp.stopAudioLoopback().catch(() => {});
+      }
+    } catch {}
+  };
+
+  const replayBufferedEnded = () => {
+    if (phase !== 'ready') return;
+    const reason = isLegacy
+      ? earlyEndedLegacyReason
+      : (activeSessionId != null ? earlyEndedById.get(activeSessionId) : null);
+    earlyEndedById.clear();
+    earlyEndedLegacyReason = null;
+    if (reason) {
+      queueMicrotask(() => handleEnded(reason, isLegacy ? undefined : activeSessionId));
+    }
+  };
+
+  const handleEnded = (reason, sid) => {
+    if (phase === 'closed') return;
+    if (phase === 'starting' || phase === 'retrying') {
+      // Buffer early ended events arriving during initial start/worklet await OR during retry startAudioLoopback await.
+      if (sid != null) {
+        if (phase === 'retrying' && activeSessionId != null && sid === activeSessionId) return;
+        if (earlyEndedById.size >= 8) {
+          const oldest = earlyEndedById.keys().next().value;
+          earlyEndedById.delete(oldest);
+        }
+        earlyEndedById.set(sid, reason);
+      } else if (ownerGen === localLoopbackOwnerGen) {
+        earlyEndedLegacyReason = reason;
+      }
+      return;
+    }
+    // phase === 'ready'
+    if (isLegacy) {
+      if (sid != null || ownerGen !== localLoopbackOwnerGen) return;
+    } else {
+      if (sid == null || sid !== activeSessionId) return;
+    }
+    const isOwnOrMounting = !room?.screen?.audio || room.screen.audio === wrapped;
+    if (!wrapped || !isOwnOrMounting) return;
+    // Auto-restart WASAPI loopback on audio device switch (AUDCLNT_E_DEVICE_INVALIDATED) without dropping WebRTC track.
+    if (reason === 'device-invalidated' && deviceRetries < 3 && desktopApp.startAudioLoopback) {
+      deviceRetries += 1;
+      const expectedPreviousId = isLegacy ? null : activeSessionId;
+      clearTimeout(restartTimer);
+      restartTimer = setTimeout(async () => {
+        if (phase === 'closed' || ownerGen !== localLoopbackOwnerGen || (room?.screen?.audio && room.screen.audio !== wrapped)) return;
+        phase = 'retrying';
+        earlyEndedById.clear();
+        earlyEndedLegacyReason = null;
+        const retryPayload = expectedPreviousId != null
+          ? { sourceId, isolateWindow, expectedPreviousId }
+          : { sourceId, isolateWindow };
+        const retryRes = await desktopApp.startAudioLoopback(retryPayload).catch(() => null);
+        if (phase === 'closed' || ownerGen !== localLoopbackOwnerGen || (room?.screen?.audio && room.screen.audio !== wrapped)) {
+          if (retryRes?.ok) stopOwnLoopback(retryRes.sessionId ?? null);
+          return;
+        }
+        if (retryRes?.ok) {
+          activeSessionId = retryRes.sessionId ?? null;
+          isLegacy = activeSessionId == null;
+          phase = 'ready';
+          replayBufferedEnded();
+          return;
+        }
+        phase = 'ready';
+        earlyEndedById.clear();
+        earlyEndedLegacyReason = null;
+        if (retryRes?.reason !== 'stale-retry') {
+          noteKey('audioLoopbackLostNote');
+        }
+      }, 450);
+      return;
+    }
+    noteKey('audioLoopbackLostNote');
+  };
+
   try {
+    // Register listeners BEFORE startAudioLoopback so ended events arriving during startup/worklet await are never missed.
+    unsub = desktopApp.onAudioLoopbackChunk((chunk, sid) => {
+      if (phase !== 'ready' || !node || !ctx || !chunk) return;
+      if (isLegacy) {
+        if (sid != null || ownerGen !== localLoopbackOwnerGen) return;
+      } else {
+        if (sid == null || sid !== activeSessionId) return;
+      }
+      const u8 = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+      if (!u8.byteLength) return;
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      const copy = new Uint8Array(u8.byteLength);
+      copy.set(u8);
+      const i16 = new Int16Array(copy.buffer, 0, Math.floor(copy.byteLength / 2));
+      try { node.port.postMessage(i16, [i16.buffer]); } catch {}
+    });
+    if (desktopApp.onAudioLoopbackEnded) {
+      unsubEnd = desktopApp.onAudioLoopbackEnded((reason, sid) => handleEnded(reason, sid));
+    }
+
     const res = await desktopApp.startAudioLoopback({ sourceId, isolateWindow });
-    if (!res?.ok) return null;
+    if (!res?.ok) {
+      phase = 'closed';
+      try { unsub?.(); } catch {}
+      try { unsubEnd?.(); } catch {}
+      return null;
+    }
     started = true;
+    activeSessionId = res.sessionId ?? null;
+    isLegacy = activeSessionId == null;
+    if (ownerGen !== localLoopbackOwnerGen) {
+      phase = 'closed';
+      stopOwnLoopback(activeSessionId);
+      try { unsub?.(); } catch {}
+      try { unsubEnd?.(); } catch {}
+      return null;
+    }
 
     ctx = new AudioCtx({ sampleRate: res.sampleRate || 48000, latencyHint: 'interactive' });
     activeLoopbackCtx = ctx;
@@ -3771,7 +4246,9 @@ async function createDesktopLoopbackAudioTrack(engine, sourceId, isolateWindow) 
     URL.revokeObjectURL(workletUrl);
     workletUrl = '';
 
-    const node = new AudioWorkletNode(ctx, 'startalk-pcm-ring', {
+    if (ownerGen !== localLoopbackOwnerGen) throw new Error('superseded');
+
+    node = new AudioWorkletNode(ctx, 'startalk-pcm-ring', {
       numberOfInputs: 0,
       numberOfOutputs: 1,
       outputChannelCount: [2],
@@ -3782,64 +4259,37 @@ async function createDesktopLoopbackAudioTrack(engine, sourceId, isolateWindow) 
     node.connect(gain);
     comp.connect(dest);
 
-    unsub = desktopApp.onAudioLoopbackChunk(chunk => {
-      if (!chunk) return;
-      const u8 = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
-      if (!u8.byteLength) return;
-      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-      const copy = new Uint8Array(u8.byteLength);
-      copy.set(u8);
-      const i16 = new Int16Array(copy.buffer, 0, Math.floor(copy.byteLength / 2));
-      try { node.port.postMessage(i16, [i16.buffer]); } catch {}
-    });
-
-    let deviceRetries = 0;
-    let restartTimer = null;
-    if (desktopApp.onAudioLoopbackEnded) {
-      unsubEnd = desktopApp.onAudioLoopbackEnded(reason => {
-        if (closed || room?.screen?.audio !== wrapped) return;
-        // Auto-restart WASAPI loopback on audio device switch (AUDCLNT_E_DEVICE_INVALIDATED) without dropping WebRTC track.
-        if (reason === 'device-invalidated' && deviceRetries < 3 && desktopApp.startAudioLoopback) {
-          deviceRetries += 1;
-          clearTimeout(restartTimer);
-          restartTimer = setTimeout(async () => {
-            if (closed || room?.screen?.audio !== wrapped) return;
-            const retryRes = await desktopApp.startAudioLoopback({ sourceId, isolateWindow }).catch(() => null);
-            if (!retryRes?.ok && !closed && room?.screen?.audio === wrapped) {
-              noteKey('audioLoopbackLostNote');
-            }
-          }, 450);
-          return;
-        }
-        noteKey('audioLoopbackLostNote');
-      });
-    }
-
     const msTrack = dest.stream.getAudioTracks()[0];
     if (!msTrack) throw new Error('no-dest-track');
 
-    const wrapped = engine === 'agora'
+    wrapped = engine === 'agora'
       ? sdk.createCustomAudioTrack({ mediaStreamTrack: msTrack, encoderConfig: 'high_quality_stereo' })
       : wrapLocalAudioTrack(msTrack);
 
     const origClose = wrapped.close.bind(wrapped);
-    let closed = false;
     wrapped.close = () => {
-      if (closed) return;
-      closed = true;
+      if (phase === 'closed') return;
+      phase = 'closed';
       clearTimeout(restartTimer);
       if (activeStreamGainNode === gain) activeStreamGainNode = null;
       if (activeLoopbackCtx === ctx) activeLoopbackCtx = null;
       try { unsub?.(); } catch {}
       try { unsubEnd?.(); } catch {}
-      try { desktopApp.stopAudioLoopback?.().catch(() => {}); } catch {}
+      stopOwnLoopback(activeSessionId);
       try { node.disconnect(); gain.disconnect(); comp.disconnect(); } catch {}
       try { ctx.close().catch(() => {}); } catch {}
       try { origClose(); } catch {}
     };
+
+    phase = 'ready';
+    // Replay any ended event that arrived during the startAudioLoopback -> worklet setup await window.
+    replayBufferedEnded();
+
     return wrapped;
   } catch (err) {
     console.warn('[StarTalk] process loopback unavailable, falling back to system loopback:', err?.message || err);
+    phase = 'closed';
+    clearTimeout(restartTimer);
     if (activeLoopbackCtx === ctx) {
       activeLoopbackCtx = null;
       activeStreamGainNode = null;
@@ -3848,7 +4298,7 @@ async function createDesktopLoopbackAudioTrack(engine, sourceId, isolateWindow) 
     try { unsub?.(); } catch {}
     try { unsubEnd?.(); } catch {}
     try { ctx?.close?.().catch(() => {}); } catch {}
-    if (started) try { desktopApp.stopAudioLoopback?.().catch(() => {}); } catch {}
+    if (started) stopOwnLoopback(activeSessionId);
     return null;
   }
 }
@@ -3863,8 +4313,11 @@ async function chooseElectronSource() {
   const tabScreens = $('pickerTabScreens');
   const tabWindows = $('pickerTabWindows');
   let activeKind = 'screen';
-  let selectedId = '';
+  // null selects the initial default. Empty means a previous choice vanished.
+  let selectedId = null;
   let allSources = [];
+  let finished = false;
+  const cardsById = new Map();
 
   function syncIsolateRow() {
     if (!isolateRow) return;
@@ -3877,10 +4330,11 @@ async function chooseElectronSource() {
     tabWindows.setAttribute('aria-selected', String(activeKind === 'window'));
     syncIsolateRow();
     const filtered = allSources.filter(s => s.kind === activeKind);
-    if (!filtered.some(s => s.id === selectedId)) {
-      selectedId = filtered[0]?.id || '';
-    }
+    const ids = new Set(filtered.map(s => s.id));
+    if (selectedId === null) selectedId = filtered[0]?.id ?? null;
+    else if (!ids.has(selectedId)) selectedId = '';
     confirmBtn.disabled = !selectedId;
+    for (const id of cardsById.keys()) if (!ids.has(id)) cardsById.delete(id);
     if (!filtered.length) {
       const empty = document.createElement('div');
       empty.className = 'capture-empty';
@@ -3889,6 +4343,20 @@ async function chooseElectronSource() {
       return;
     }
     const cards = filtered.map(src => {
+      const id = src.id;
+      const cached = cardsById.get(id);
+      if (cached && cached.icon === src.appIcon) {
+        if (cached.thumbnail !== src.thumbnail) {
+          cached.thumb.src = src.thumbnail || '';
+          cached.thumbnail = src.thumbnail;
+        }
+        if (cached.name.title !== src.name) {
+          cached.thumb.alt = cached.name.title = cached.name.textContent = src.name;
+        }
+        const selected = String(id === selectedId);
+        if (cached.btn.getAttribute('aria-selected') !== selected) cached.btn.setAttribute('aria-selected', selected);
+        return cached.btn;
+      }
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'capture-card';
@@ -3913,27 +4381,29 @@ async function chooseElectronSource() {
       cap.appendChild(name);
       btn.append(thumb, cap);
       btn.onclick = () => {
-        selectedId = src.id;
-        renderCards();
+        if (finished || cardsById.get(id)?.btn !== btn) return;
+        cardsById.get(selectedId)?.btn.setAttribute('aria-selected', 'false');
+        selectedId = id;
+        btn.setAttribute('aria-selected', 'true');
+        confirmBtn.disabled = false;
       };
       btn.ondblclick = () => {
-        selectedId = src.id;
-        finish(true);
+        if (!finished && selectedId === id && cardsById.get(id)?.btn === btn) finish(true);
       };
+      cardsById.set(id, { btn, name, thumb, icon: src.appIcon, thumbnail: src.thumbnail });
       return btn;
     });
-    grid.replaceChildren(...cards);
+    syncChildNodes(grid, cards);
   }
 
   let loading = false;
   async function loadSources(silent = false) {
-    if (loading || !dialog.open) return;
+    if (finished || loading || !dialog.open || (silent && document.hidden)) return;
     loading = true;
     try {
       const next = await desktopApp.listSources();
-      if (!dialog.open) return;
+      if (finished || !dialog.open) return;
       allSources = next;
-      if (!silent && activeKind === 'window' && !allSources.some(s => s.kind === 'window')) activeKind = 'screen';
       renderCards();
     } finally {
       loading = false;
@@ -3944,14 +4414,20 @@ async function chooseElectronSource() {
   let pollTimer = null;
   return new Promise(resolve => {
     finish = ok => {
+      if (finished) return;
+      finished = true;
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       dialog.removeEventListener('close', onClose);
       if (dialog.open) dialog.close();
       const pickedSrc = allSources.find(s => s.id === selectedId);
-      resolve(ok && selectedId ? {
+      allSources = [];
+      cardsById.clear();
+      grid.replaceChildren();
+      confirmBtn.disabled = true;
+      resolve(ok && selectedId && pickedSrc?.kind === activeKind ? {
         id: selectedId,
         displayId: pickedSrc?.displayId || '',
-        kind: pickedSrc?.kind || (selectedId.startsWith('screen:') ? 'screen' : 'window'),
+        kind: pickedSrc.kind,
         audio: audioCheck.checked,
         isolateAudio: Boolean(isolateCheck?.checked),
         allowDraw: $('captureAllowDraw') ? Boolean($('captureAllowDraw').checked) : true,
@@ -3959,13 +4435,20 @@ async function chooseElectronSource() {
         quality: shareQualitySelect?.value || shareQuality,
       } : null);
     };
-    const onClose = () => finish(false);
-    dialog.addEventListener('close', onClose, { once: true });
+    const onClose = () => { if (!dialog.open) finish(false); };
+    dialog.addEventListener('close', onClose);
+    confirmBtn.disabled = true;
     if (audioCheck) audioCheck.onchange = syncIsolateRow;
     syncIsolateRow();
-    tabScreens.onclick = () => { activeKind = 'screen'; renderCards(); };
-    tabWindows.onclick = () => { activeKind = 'window'; renderCards(); };
-    $('refreshSources').onclick = () => loadSources(false);
+    function selectKind(kind) {
+      if (kind === activeKind) return;
+      activeKind = kind;
+      selectedId = null;
+      renderCards();
+    }
+    tabScreens.onclick = () => selectKind('screen');
+    tabWindows.onclick = () => selectKind('window');
+    $('refreshSources').onclick = () => loadSources(false).catch(noteError);
     $('cancelSourceBtn').onclick = () => finish(false);
     $('closeSourceDialog').onclick = () => finish(false);
     confirmBtn.onclick = () => finish(true);
@@ -3988,14 +4471,14 @@ async function share() {
   let audioMode = 'auto';
   let rcMeta = null;
   let customAudio = null;
+  let isolateRequested = false;
   let isolateFallback = false;
+  let requestedQuality = shareQuality;
   if (isElectronPicker) {
     const picked = await chooseElectronSource();
     if (!picked || room !== r || !r.joined || r.engine !== engine) return;
     if (picked.quality && Object.hasOwn(shareProfiles, picked.quality)) {
-      shareQuality = picked.quality;
-      if (settingsShareQualitySelect) settingsShareQualitySelect.value = picked.quality;
-      try { sessionStorage.setItem(shareQualityKey, picked.quality); } catch {}
+      requestedQuality = picked.quality;
     }
     rcMeta = {
       sourceId: picked.id,
@@ -4009,17 +4492,29 @@ async function share() {
       if (engine === 'agora') await new Promise(res => setTimeout(res, 120));
       if (room !== r || !r.joined || r.engine !== engine) return;
     }
+    // Fail-closed privacy: evaluate per-window isolation request independently of whether startAudioLoopback exists.
+    isolateRequested = Boolean(picked.audio && picked.kind === 'window' && picked.isolateAudio);
     if (picked.audio && desktopApp.startAudioLoopback) {
-      const isolateWindow = picked.kind === 'window' && picked.isolateAudio;
-      customAudio = await createDesktopLoopbackAudioTrack(engine, picked.id, isolateWindow);
+      customAudio = await createDesktopLoopbackAudioTrack(engine, picked.id, isolateRequested);
       if (room !== r || !r.joined || r.engine !== engine) {
         try { customAudio?.close(); } catch {}
         return;
       }
-      if (isolateWindow && !customAudio) isolateFallback = true;
     }
-    const useNativeLoopback = Boolean(picked.audio && !customAudio);
-    await desktopApp.prepareCapture(picked.id, useNativeLoopback);
+    if (isolateRequested && !customAudio) {
+      isolateFallback = true;
+    }
+    const useNativeLoopback = Boolean(picked.audio && !isolateRequested && !customAudio);
+    try {
+      const prepared = await desktopApp.prepareCapture(picked.id, useNativeLoopback);
+      if (prepared === false || room !== r || !r.joined || r.engine !== engine) {
+        try { customAudio?.close(); } catch {}
+        return;
+      }
+    } catch (prepErr) {
+      try { customAudio?.close(); } catch {}
+      throw prepErr;
+    }
     audioMode = useNativeLoopback ? 'auto' : 'disable';
   }
   // Invoke capture within the click gesture (on web, keep old stream live until the user picks a new one).
@@ -4027,7 +4522,7 @@ async function share() {
   let result;
   try {
     const capturePromise = createScreenTrackForEngine(engine, {
-      encoderConfig: shareEncoding(shareQuality),
+      encoderConfig: shareEncoding(requestedQuality),
       optimizationMode: prefs.optMode,
     }, audioMode);
     if (IS_IOS_DEVICE && !isElectronPicker) {
@@ -4085,8 +4580,20 @@ async function share() {
     throw err;
   }
   let [v, a] = Array.isArray(result) ? result : [result, null];
-  if (customAudio) a = customAudio;
-  else if (a) a = await wrapScreenAudioWithGain(engine, a);
+  if (customAudio) {
+    if (a && a !== customAudio) {
+      try { a.close(); } catch {}
+    }
+    a = customAudio;
+  } else if (isolateRequested) {
+    // Privacy guard: never publish an unintended non-isolated system audio track when window isolation was requested.
+    if (a) {
+      try { a.close(); } catch {}
+      a = null;
+    }
+  } else if (a) {
+    a = await wrapScreenAudioWithGain(engine, a);
+  }
   if (room !== r || !r.joined || r.engine !== engine) {
     try { v?.close(); } catch {}
     try { a?.close(); } catch {}
@@ -4122,7 +4629,14 @@ async function share() {
     await s.client.join(appId, channel, token, uid);
     if (r.screen !== s) { await s.client.leave(); return; }
     await s.client.publish(a ? [v, a] : [v]);
+    if (room !== r || r.leaving || r.screen !== s || r.engine !== engine) return;
     s.published = true;
+    if (shareQuality !== requestedQuality) {
+      shareQuality = requestedQuality;
+      if (settingsShareQualitySelect) settingsShareQualitySelect.value = shareQuality;
+      if (shareQualitySelect) shareQualitySelect.value = shareQuality;
+      try { sessionStorage.setItem(shareQualityKey, shareQuality); } catch {}
+    }
     if (r.rcState?.role === 'viewer') stopRemoteControl(r, 'ended', true);
     else if (r.rcPendingOut) {
       sendRoomWs(r, { type: 'rc-revoke', toUid: r.rcPendingOut, reason: 'cancelled' });
@@ -4140,11 +4654,13 @@ async function share() {
     sendRcReady(r, canRcHost, acNow, drawOff);
     // Keep desktop stageOverlayWindow lazy-created on demand (only when draw/danmaku arrives)
     // so full-screen transparent overlay never breaks Windows MPO / Independent Flip during gaming!
-    r.stageOverlayAwake = false;
+    clearDesktopStageOverlay(r);
     sfx.streamOn();
     updateStreamViewersUI(r);
     if (a) {
-      noteKey(isolateFallback ? 'pickerIsolateFallbackNote' : 'noteShareWithAudio');
+      noteKey('noteShareWithAudio');
+    } else if (isolateFallback) {
+      noteKey('pickerIsolateFallbackNote');
     } else if (v?._audioFailReason && v._audioFailReason !== 'no-audio-track') {
       noteError(new Error(`${t('noteShareNoAudio')} (${v._audioFailReason})`));
     } else {
@@ -4161,21 +4677,32 @@ const format = (n, unit) => Number.isFinite(n) ? n + unit : '—';
 
 function metrics(data = {}) {
   lastMetricsData = data;
+  const put = (id, text) => {
+    const el = $(id);
+    if (el.textContent !== text) el.textContent = text;
+  };
   const sendingOnly = !data.watching && data.sendingScreen;
   const w = sendingOnly ? data.sendWidth : data.width;
   const h = sendingOnly ? data.sendHeight : data.height;
   const fpsVal = sendingOnly ? data.sendFps : data.fps;
   const brVal = sendingOnly ? data.sendKbps : data.bitrateKbps;
-  $('resolution').textContent = w && h ? w + ' × ' + h : '—';
-  $('fps').textContent = format(fpsVal, ' fps');
-  $('bitrate').textContent = format(brVal, ' kbps');
-  $('freeze').textContent = format(data.freezeSeconds, t('unitSeconds'));
+  put('resolution', w && h ? w + ' × ' + h : '—');
+  put('fps', format(fpsVal, ' fps'));
+  put('bitrate', format(brVal, ' kbps'));
+  put('freeze', format(data.freezeSeconds, t('unitSeconds')));
   const total = data.lostPackets + data.receivedPackets;
-  $('loss').textContent = total > 0 ? (100 * data.lostPackets / total).toFixed(1) + '%' : '—';
-  $('rtt').textContent = format(data.edgeRttMs, ' ms');
-  $('statsHint').textContent = data.watching
+  put('loss', total > 0 ? (100 * data.lostPackets / total).toFixed(1) + '%' : '—');
+  put('rtt', format(data.edgeRttMs, ' ms'));
+  put('voiceLoss', Number.isFinite(data.voiceLoss) ? data.voiceLoss.toFixed(1) + '%' : '—');
+  put('voiceJitter', format(data.voiceJitter, ' ms'));
+  const hideVoice = room?.engine === 'agora';
+  for (const id of ['voiceLossRow', 'voiceJitterRow']) {
+    const row = $(id);
+    if (row.hidden !== hideVoice) row.hidden = hideVoice;
+  }
+  put('statsHint', data.watching
     ? t('statsActive')
-    : (sendingOnly ? t('statsSending') : t('statsIdle'));
+    : (sendingOnly ? t('statsSending') : t('statsIdle')));
   updateLivePill(data);
 }
 
@@ -4183,7 +4710,7 @@ let autoRejoining = false;
 let lastAutoRejoinAt = 0;
 
 async function handleSessionExpired(r) {
-  if (!r || room !== r || !r.joined || autoRejoining) return;
+  if (!r || room !== r || !r.joined || r.leaving || autoRejoining) return;
   const code = r.roomCode || '';
   const wantMic = Boolean(r.micWanted && !r.serverMuted);
   const wantDeaf = Boolean(r.deafened && !r.serverDeafened);
@@ -4220,9 +4747,178 @@ async function handleSessionExpired(r) {
   noteKey('sessionExpiredLeftNote');
 }
 
+// A server round trip and the RTC media path measure different things.
+// A P2P sample cannot attribute a slowdown to either participant.
+function networkSnapshot(r, now) {
+  const state = r.client?.connectionState;
+  const offline = navigator.onLine === false || r.chatWs?.readyState !== WebSocket.OPEN;
+  const down = state === 'DISCONNECTED' || state === 'RECONNECTING';
+  const waiting = r.switchingEngine || state === 'CONNECTING';
+  const timedOut = !offline && (r.netTimeout || (r.probe && now - r.probe.at >= 4000));
+  const service = !offline && !timedOut && now - r.netAt < 14000 ? r.netMs : null;
+  const sample = r.netMedia;
+  const media = !offline && !down && !waiting && sample && sample.epoch === r.engineEpoch &&
+    now - sample.at < 20000 ? sample : null;
+  const rtt = Math.max(service ?? 0, media?.rtt ?? 0);
+  const jitter = media?.jitter ?? 0;
+  const loss = media?.loss ?? 0;
+  let level = 'good';
+  if (offline) level = 'offline';
+  else if (waiting) level = 'waiting';
+  else if (down) level = 'down';
+  else if (timedOut || rtt >= 250 || jitter >= 60 || loss >= 5) level = 'bad';
+  else if (rtt >= 120 || jitter >= 30 || loss >= 2) level = 'fair';
+  else if (service == null && media?.rtt == null) level = 'waiting';
+  return { level, service, timedOut, media };
+}
+
+function probeRoom(r, interval = 6000) {
+  if (r.chatWs?.readyState !== WebSocket.OPEN || navigator.onLine === false) return;
+  const now = Date.now();
+  if (r.probe && now - r.probe.at < 4000) return;
+  if (now - r.lastProbeSent < interval) return;
+  const id = (r.probeId || 0) + 1;
+  try {
+    r.chatWs.send(JSON.stringify({ type: 'ping', probe: id }));
+    if (!r.lastWsProbeAt) r.lastWsProbeAt = now;
+    r.probeId = id;
+    if (r.probe) r.netTimeout = true;
+    r.probe = { id, at: now, start: performance.now() };
+    r.lastProbeSent = now;
+  } catch { r.netTimeout = true; }
+}
+
+function acceptProbe(r, msg) {
+  if (!r.probe || r.probe.id !== msg.probe) return false;
+  r.netMs = Math.max(0, Math.round(performance.now() - r.probe.start));
+  r.netAt = Date.now();
+  r.netTimeout = false;
+  r.probe = null;
+  return true;
+}
+
+function resetNetwork(r) {
+  r.netAt = r.lastProbeSent = undefined;
+  r.netMedia = r.probe = null;
+  r.netTimeout = false;
+}
+
+function renderNetwork(r) {
+  if (!r?.joined || r !== room || r.leaving) return;
+  const icon = $('netSignal');
+  if (!icon) return;
+  const { level, service, timedOut, media } = networkSnapshot(r, Date.now());
+  const status = t('net_' + level);
+  const summary = icon.parentElement;
+  const label = [engineShortLabel(r.engine), status, t('engineTitle')].join(' · ');
+  if (icon.dataset.state !== level) icon.dataset.state = level;
+  if (summary.getAttribute('aria-label') !== label) summary.setAttribute('aria-label', label);
+  if (!$('roomEngine').open && !r.netPeek) return;
+  const put = (id, text) => {
+    const el = $(id);
+    if (el.textContent !== text) el.textContent = text;
+  };
+  const ms = n => Number.isFinite(n) ? Math.round(n) + ' ms' : '—';
+  put('netStatus', status);
+  put('netService', timedOut ? t('netTimeout') : ms(service));
+  put('netRoute', media?.peerUid ? 'P2P ↔ ' + displayName(r, media.peerUid) : t('netMedia') + ' · ' + engineShortLabel(r.engine));
+  put('netMedia', ms(media?.rtt));
+  put('netJitter', ms(media?.jitter));
+  put('netLoss', Number.isFinite(media?.loss) ? Number(media.loss.toFixed(1)) + '%' : '—');
+  put('netHint', t(r.engine === 'p2p' ? 'netP2p' : 'netRelay'));
+}
+
+function bindNetworkPreview() {
+  const panel = $('roomEngine');
+  const trigger = panel.querySelector('summary');
+  const readout = $('netReadout');
+  const holder = readout.parentElement;
+  let timer, previewRoom;
+  function hide() {
+    clearTimeout(timer);
+    if (!previewRoom) return;
+    previewRoom.netPeek = false;
+    previewRoom = null;
+    readout.classList.remove('net-peek');
+    readout.style.removeProperty('left');
+    readout.style.removeProperty('top');
+    holder.prepend(readout);
+  }
+  function refresh() {
+    if (!room?.joined) return;
+    renderNetwork(room);
+    if (!room.measuring && (!room.lastInspectAt || Date.now() - room.lastInspectAt > 1200)) {
+      room.lastInspectAt = Date.now();
+      measure(room);
+    }
+  }
+  trigger.addEventListener('pointerenter', e => {
+    if (e.pointerType !== 'mouse' || panel.open) return;
+    const r = room;
+    timer = setTimeout(() => {
+      if (panel.open || panel.hidden || !r?.joined || room !== r || r.leaving) return;
+      const rect = trigger.getBoundingClientRect();
+      previewRoom = r;
+      r.netPeek = true;
+      readout.classList.add('net-peek');
+      document.body.append(readout);
+      readout.style.left = Math.max(8, Math.min(innerWidth - readout.offsetWidth - 8,
+        rect.left + (rect.width - readout.offsetWidth) / 2)) + 'px';
+      readout.style.top = rect.bottom + 8 + 'px';
+      refresh();
+    }, 160);
+  });
+  trigger.addEventListener('pointerleave', hide);
+  trigger.addEventListener('click', hide);
+  panel.addEventListener('toggle', () => {
+    hide();
+    if (panel.open) refresh();
+  });
+  window.addEventListener('blur', hide);
+  window.addEventListener('resize', hide);
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      hide();
+      if (panel.open) closeDetailsPopover(panel);
+    }
+  });
+  return hide;
+}
+
+
 function measure(r) {
-  if (!r?.joined || room !== r || r.switchingEngine) return;
-  if (document.hidden) {
+  if (!r?.joined || r.leaving || room !== r || r.switchingEngine) return;
+  syncIdleCapture(r);
+  const inspecting = r.netPeek || $('roomEngine')?.open;
+  if (!document.hidden && (!prefs.gameMode || !roomInBackground() || inspecting)) {
+    if (chatSocketStalled(r)) {
+      expireChatSocket(r, r.chatWs, 'ping-timeout');
+    } else {
+      probeRoom(r, inspecting ? 1800 : 6000);
+    }
+  }
+  if (r.measuring) { r.measureAgain = true; return; }
+  r.measuring = true;
+  collectMetrics(r).catch(() => {}).finally(() => {
+    r.measuring = false;
+    renderNetwork(r);
+    if (r.measureAgain) {
+      r.measureAgain = false;
+      measure(r);
+    }
+  });
+}
+
+async function collectMetrics(r) {
+  const epoch = r.engineEpoch;
+  saveActiveRoomSnapshot(r);
+  const adapt = Boolean(prefs.adaptiveVideo && r.screen && r.client?.refreshStats &&
+    !(r.engine === 'p2p' && r.screen.video?.hasVideoSenders === false));
+  const detailsOpen = Boolean($('quality')?.open);
+  const qualityOpen = Boolean(detailsOpen || $('roomEngine')?.open || r.netPeek);
+  if (document.hidden || (prefs.gameMode && roomInBackground() && !qualityOpen)) {
+    if (adapt) await r.client.refreshStats(0);
+    if (room !== r || r.leaving || r.switchingEngine || epoch !== r.engineEpoch) return;
     // Still send a lightweight 45s HTTP keepalive while minimized/in-game so sessions never expire during WS hiccups.
     const now = Date.now();
     if (!r.sending && (!r.lastBgKeepaliveAt || now - r.lastBgKeepaliveAt >= 45000)) {
@@ -4230,7 +4926,7 @@ function measure(r) {
       r.sending = true;
       api('sample', {}, r.session).then(res => {
         r.reportFailed = false;
-        if (room === r && r.joined && res?.engine && VALID_ENGINES.includes(res.engine) && r.engine !== res.engine && !r.switchingEngine) {
+        if (room === r && epoch === r.engineEpoch && r.joined && res?.engine && VALID_ENGINES.includes(res.engine) && r.engine !== res.engine && !r.switchingEngine) {
           applyEngineSwitch(r, res.engine).catch(() => {});
         }
       }).catch(err => {
@@ -4241,22 +4937,38 @@ function measure(r) {
   }
   const client = r.client;
   if (!client) return;
-  const watching = Number(shown) || null;
-  const qualityOpen = Boolean($('quality')?.open);
+  const watching = !r.videoParked ? Number(shown) || null : null;
   const unfocusedInGame = typeof document.hasFocus === 'function' && !document.hasFocus();
-  if ((!watching && !r.screen && !qualityOpen) || (!qualityOpen && unfocusedInGame)) {
+  const idleReport = !detailsOpen && ((!watching && !r.screen) || unfocusedInGame);
+  const idle = !qualityOpen && idleReport;
+  if (idle) {
     const now = Date.now();
-    if (r.lastIdleMeasureAt && (now - r.lastIdleMeasureAt) < 15000) return;
+    // Sample the active voice path locally without increasing HTTP reporting.
+    const interval = unfocusedInGame ? 15000 : 6000;
+    if (r.lastIdleMeasureAt && (now - r.lastIdleMeasureAt) < interval) {
+      if (adapt) await client.refreshStats(watching);
+      return;
+    }
     r.lastIdleMeasureAt = now;
   }
   // cf/p2p sample on demand; the Agora SDK has no refreshStats, so this is a no-op there.
-  client.refreshStats?.(watching);
-  r.screen?.client?.refreshStats?.(0);
+  const screen = r.screen;
+  const selected = shown;
+  // The signal popover describes one P2P route. Only the full statistics
+  // panel needs to sample every voice peer for room-wide loss and jitter.
+  if (client.refreshStats) await client.refreshStats(watching, detailsOpen);
+  if (room !== r || r.leaving || r.switchingEngine || epoch !== r.engineEpoch ||
+      client !== r.client || screen !== r.screen || selected !== shown) return;
   const remote = watching ? client.getRemoteVideoStats()[watching] : null;
   const voice = Object.entries(client.getRemoteAudioStats()).filter(([uid]) => !isScreen(uid));
+  const voiceMax = key => {
+    const samples = voice.map(([, s]) => s[key]).filter(Number.isFinite);
+    return samples.length ? Math.max(...samples) : null;
+  };
   const sent = r.screen?.client?.getLocalVideoStats();
   const trackSettings = r.screen?.video?.getMediaStreamTrackSettings?.()
     || r.screen?.video?.getMediaStreamTrack?.()?.getSettings?.() || {};
+  const rtc = client.getRTCStats();
   const sendWidth = finite(sent?.sendResolutionWidth) || finite(trackSettings.width);
   const sendHeight = finite(sent?.sendResolutionHeight) || finite(trackSettings.height);
   const data = {
@@ -4269,19 +4981,29 @@ function measure(r) {
     freezeSeconds: finite(remote?.totalFreezeTime),
     lostPackets: finite(remote?.receivePacketsLost),
     receivedPackets: finite(remote?.receivePackets),
-    edgeRttMs: finite(client.getRTCStats()?.RTT),
-    voiceFreezeSeconds: voice.length ? Math.max(...voice.map(([, s]) => s.totalFreezeTime)) : null,
+    edgeRttMs: finite(rtc?.RTT),
+    voiceFreezeSeconds: voiceMax('totalFreezeTime'),
+    voiceLoss: voiceMax('lossPercent'),
+    voiceJitter: voiceMax('jitterMs'),
     sendWidth,
     sendHeight,
     sendFps: finite(sent?.sendFrameRate) ?? finite(trackSettings.frameRate ? Math.round(trackSettings.frameRate) : null),
     sendKbps: kbps(sent?.sendBitrate),
   };
+  const peerUid = r.engine === 'p2p' ? rtc?.peerUid : null;
+  const route = peerUid ? voice.find(([uid]) => Number(uid) === peerUid)?.[1] : null;
+  r.netMedia = {
+    at: Date.now(), epoch, peerUid, rtt: data.edgeRttMs,
+    loss: peerUid ? finite(route?.lossPercent) : data.voiceLoss,
+    jitter: peerUid ? finite(route?.jitterMs) : data.voiceJitter,
+  };
   metrics(data);
-  if (!r.sending) {
+  if (!r.sending && (!idleReport || !r.lastSampleAt || Date.now() - r.lastSampleAt >= 15000)) {
+    r.lastSampleAt = Date.now();
     r.sending = true;
     api('sample', data, r.session).then(res => {
       r.reportFailed = false;
-      if (room === r && r.joined && res?.engine && VALID_ENGINES.includes(res.engine) && r.engine !== res.engine && !r.switchingEngine) {
+      if (room === r && epoch === r.engineEpoch && r.joined && res?.engine && VALID_ENGINES.includes(res.engine) && r.engine !== res.engine && !r.switchingEngine) {
         applyEngineSwitch(r, res.engine).catch(() => {});
       }
     }).catch(err => {
@@ -4307,11 +5029,18 @@ async function closeRoom() {
 }
 
 async function leave(notifyLeave = true) {
+  if (room) {
+    room.leaving = true;
+    clearTimeout(room.parkTimer);
+  }
+  clearActiveRoomSnapshot();
   exitImmersiveMedia();
   vibeMod?.onLeaveRoom?.();
   spacesMod?.onLeaveRoom?.();
   spatialMultipliers.clear();
   closeDetailsPopover($('roomInvite'), true);
+  hideNetworkPreview();
+  if ($('sourceDialog')?.open) $('cancelSourceBtn')?.click();
   closeDetailsPopover($('roomEngine'), true);
   if (desktopApp?.setMicHotkey) desktopApp.setMicHotkey('').catch(() => {});
   await stopMicTest(false);
@@ -4330,9 +5059,11 @@ async function leave(notifyLeave = true) {
     clearTimeout(r.agoraRetryTimer);
     clearTimeout(r.sfuResetRetry);
     stopRemoteControl(r, '', true);
+    clearDesktopStageOverlay(r);
     sendRcReady(r, false);
     clearInterval(r.timer); clearInterval(r.vadTimer); clearTimeout(r.retry); video(null);
     disconnectChat(r);
+    clearRoomChat(r);
     r.mic?.close();
     try { window.iosApp?.voiceLeave?.(); } catch {}
     nativeSpeakingHoldUntil.clear();
@@ -4392,10 +5123,13 @@ async function applySpeakerDevice(deviceId) {
     await micTestState.audioEl.setSinkId(sink).catch(() => {});
   }
   vibeMod?.onSpeakerChanged?.();
-  if (room?.joined) {
-    const target = room.engine === 'agora' ? (deviceId || 'default') : sink;
-    for (const u of room.client.remoteUsers) {
-      if (isIgnoredRemoteUid(room, u.uid)) continue;
+  const r = room;
+  const client = r?.client;
+  if (r?.joined && client) {
+    const target = r.engine === 'agora' ? (deviceId || 'default') : sink;
+    for (const u of client.remoteUsers) {
+      if (room !== r || r.client !== client || r.leaving) return;
+      if (isIgnoredRemoteUid(r, u.uid)) continue;
       if (u.audioTrack?.setPlaybackDevice) {
         await u.audioTrack.setPlaybackDevice(target).catch(() => {});
       }
@@ -4559,7 +5293,9 @@ window.addEventListener('tide:native-audio-devices', e => {
   renderPopoverDevices();
 });
 
+let deviceListEpoch = 0;
 async function populateDevices(requestPermission = false) {
+  const epoch = ++deviceListEpoch;
   const micSel = $('micSelect');
   const spkSel = $('speakerSelect');
   if (!micSel || !spkSel) return;
@@ -4580,6 +5316,7 @@ async function populateDevices(requestPermission = false) {
     } catch {}
   }
 
+  if (epoch !== deviceListEpoch) return;
   const micOptions = [new Option(t('settingsDefaultMic'), '')];
   mics.forEach((d, idx) => {
     if (d.deviceId && d.deviceId !== 'default') {
@@ -4623,10 +5360,15 @@ function syncSettingsControls() {
   }
   $('optAec').checked = prefs.aec;
   $('optAns').checked = prefs.ans;
-  if ($('optAiDenoise')) $('optAiDenoise').checked = prefs.aiDenoise;
+  $('optGameMode').checked = prefs.gameMode;
+  $('optBackgroundAudio').checked = prefs.backgroundAudio;
+  $('optAiDenoise').checked = prefs.aiDenoise && !prefs.gameMode;
+  $('optAiDenoise').disabled = prefs.gameMode;
+  $('optAiDenoise').title = prefs.gameMode ? t('settingsGameModeHint') : '';
   $('optAgc').checked = prefs.agc;
   $('codecSelect').value = prefs.codec;
   $('optModeSelect').value = prefs.optMode;
+  $('optAdaptiveVideo').checked = prefs.adaptiveVideo;
   $('optSfx').checked = prefs.sfx;
   syncMicGainUI();
   syncOutputGainUI();
@@ -4750,15 +5492,19 @@ syncOutputGainUI();
 if ($('resetSettingsBtn')) {
   let resetTimer = null;
   $('resetSettingsBtn').onclick = async () => {
-    const prevConstraints = `${prefs.micId}|${prefs.aec}|${prefs.ans}|${prefs.aiDenoise}|${prefs.agc}`;
+    const prevConstraints = `${prefs.micId}|${prefs.aec}|${prefs.ans}|${shouldUseAiDenoise()}|${prefs.agc}`;
     prefs.micId = '';
     prefs.speakerId = '';
     prefs.aec = true;
     prefs.ans = true;
     prefs.aiDenoise = true;
+    prefs.gameMode = false;
+    prefs.backgroundAudio = false;
+    syncBackgroundVideo();
     prefs.agc = true;
     prefs.codec = supportsH264 ? 'h264' : 'vp8';
     prefs.optMode = 'detail';
+    prefs.adaptiveVideo = false;
     prefs.sfx = true;
     prefs.overlay = true;
     prefs.closeAction = 'tray';
@@ -4775,12 +5521,12 @@ if ($('resetSettingsBtn')) {
     if (desktopApp?.setCloseBehavior) desktopApp.setCloseBehavior('tray');
     if (desktopApp?.setMicHotkey && room?.joined) desktopApp.setMicHotkey('').catch(() => {});
     if (room) pushDesktopOverlay(room);
-    await changeShareQuality('720p60').catch(() => {});
+    await changeShareQuality('720p60', true).catch(noteError);
     applyLiveMicGain();
     applyLiveStreamGain();
     applyAudioVolumes(room);
     await applySpeakerDevice('');
-    const nextConstraints = `${prefs.micId}|${prefs.aec}|${prefs.ans}|${prefs.aiDenoise}|${prefs.agc}`;
+    const nextConstraints = `${prefs.micId}|${prefs.aec}|${prefs.ans}|${shouldUseAiDenoise()}|${prefs.agc}`;
     if (room?.mic && prevConstraints !== nextConstraints) {
       rebuildLiveMic().catch(e => noteError(e));
     }
@@ -5050,11 +5796,22 @@ async function startMicTest(preservePausedFlag = false) {
 if ($('micTestBtn')) {
   $('micTestBtn').onclick = () => startMicTest();
 }
-for (const [id, key] of [['optAec', 'aec'], ['optAns', 'ans'], ['optAiDenoise', 'aiDenoise'], ['optAgc', 'agc']]) {
+$('optBackgroundAudio').onchange = () => {
+  prefs.backgroundAudio = $('optBackgroundAudio').checked;
+  savePrefs();
+  syncBackgroundVideo();
+};
+for (const [id, key] of [['optGameMode', 'gameMode'], ['optAec', 'aec'], ['optAns', 'ans'], ['optAiDenoise', 'aiDenoise'], ['optAgc', 'agc']]) {
   if (!$(id)) continue;
   $(id).onchange = async () => {
+    const wasAi = shouldUseAiDenoise();
     prefs[key] = $(id).checked;
     savePrefs();
+    if (key === 'gameMode') {
+      syncIdleCapture(room);
+      syncSettingsControls();
+      if (wasAi === shouldUseAiDenoise()) return;
+    }
     if (room?.mic) {
       try { await rebuildLiveMic(); } catch (e) { noteError(e); }
     }
@@ -5072,17 +5829,28 @@ $('codecSelect').onchange = () => {
   savePrefs();
   updateCodecHint();
 };
-$('optModeSelect').onchange = async () => {
-  const val = $('optModeSelect').value;
-  if (!allowedOptModes.includes(val)) return;
-  prefs.optMode = val;
-  savePrefs();
-  if (room?.screen) {
+async function updateVideoPolicy(key, value) {
+  const old = prefs[key];
+  if (old === value) return;
+  if (busy) { syncSettingsControls(); return; }
+  await action(async () => {
+    prefs[key] = value;
     try {
-      await room.screen.video.setEncoderConfiguration(shareEncoding(shareQuality));
-      await room.screen.video.setOptimizationMode?.(prefs.optMode);
-    } catch (e) { noteError(e); }
-  }
+      if (room?.screen && (key !== 'adaptiveVideo' || room.engine !== 'agora')) {
+        await changeShareQuality(shareQuality, true);
+      }
+      savePrefs();
+    } catch (err) {
+      prefs[key] = old;
+      syncSettingsControls();
+      throw err;
+    }
+  });
+}
+$('optAdaptiveVideo').onchange = () => updateVideoPolicy('adaptiveVideo', $('optAdaptiveVideo').checked);
+$('optModeSelect').onchange = () => {
+  const val = $('optModeSelect').value;
+  if (allowedOptModes.includes(val)) return updateVideoPolicy('optMode', val);
 };
 $('optSfx').onchange = () => {
   prefs.sfx = $('optSfx').checked;
@@ -5108,7 +5876,19 @@ if ($('closeActionField') && $('closeActionSelect')) {
     desktopApp?.setCloseBehavior?.(prefs.closeAction);
   };
 }
-navigator.mediaDevices?.addEventListener?.('devicechange', () => populateDevices(false));
+let deviceRefreshTimer;
+navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+  clearTimeout(deviceRefreshTimer);
+  deviceRefreshTimer = setTimeout(async () => {
+    const r = room;
+    await populateDevices(false).catch(() => {});
+    if (!r?.joined || room !== r || r.leaving || r.switchingEngine) return;
+    if (prefs.speakerId && $('speakerSelect')?.value === prefs.speakerId) {
+      await applySpeakerDevice(prefs.speakerId).catch(() => {});
+    }
+    if (room === r && !r.leaving) triggerForegroundAudioHeal();
+  }, 350);
+});
 
 $('joinForm').onsubmit = e => {
   e.preventDefault();
@@ -5227,21 +6007,31 @@ function getClientId() {
   return id;
 }
 function sendImmediateWsPing() {
-  try {
-    if (room?.joined && room.chatWs?.readyState === WebSocket.OPEN) {
-      room.chatWs.send('{"type":"ping"}');
-    }
-  } catch {}
+  if (!room?.joined) return;
+  resetNetwork(room);
+  room.lastWsProbeAt = 0;
+  probeRoom(room, 0);
+  room.lastIdleMeasureAt = 0;
+  measure(room);
 }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') sendImmediateWsPing();
 });
 window.addEventListener('offline', () => {
-  if (room?.joined) setState('RECONNECTING');
+  if (room?.joined) {
+    clearTimeout(room.chatRetry);
+    room.chatRetry = null;
+    resetNetwork(room);
+    renderNetwork(room);
+    setState('RECONNECTING');
+  }
 });
 window.addEventListener('online', () => {
-  if (room?.joined && room.chatWs?.readyState === WebSocket.OPEN && (Date.now() - (room.lastWsActivityAt || 0) > 5000)) {
-    try { room.chatWs.close(4000, 'network-change'); } catch {}
+  if (room?.joined && room.chatWs && (
+    room.chatWs.readyState === WebSocket.CLOSING ||
+    (room.chatWs.readyState === WebSocket.OPEN && Date.now() - (room.lastWsActivityAt || 0) > 5000)
+  )) {
+    expireChatSocket(room, room.chatWs, 'network-change');
   } else {
     sendImmediateWsPing();
   }
@@ -5257,6 +6047,7 @@ window.addEventListener('online', () => {
 });
 bindDetailsCloseAnimation($('roomInvite'), '.invite-popover');
 bindDetailsCloseAnimation($('roomEngine'), '.engine-popover');
+const hideNetworkPreview = bindNetworkPreview();
 document.addEventListener('click', e => {
   const inv = $('roomInvite');
   if (inv?.open && !inv.contains(e.target)) closeDetailsPopover(inv);
@@ -5273,9 +6064,10 @@ if ($('inRoomEngineList')) {
       if (r.engine === next || r.switchingEngine || busy) return;
       if ($('roomEngine')) closeDetailsPopover($('roomEngine'));
       action(async () => {
+        const epoch = r.engineEpoch;
         const res = await api('engine', { engine: next }, r.session);
         const target = res?.engine || next;
-        if (room === r && r.engine !== target && !r.switchingEngine) {
+        if (room === r && epoch === r.engineEpoch && r.engine !== target && !r.switchingEngine) {
           await applyEngineSwitch(r, target);
         }
       });
@@ -5596,7 +6388,10 @@ async function recoverLocalMicIfNeeded(r) {
   if (!r || room !== r || !r.joined || r.switchingEngine) return;
   if (r.engine === 'agora') return;
   if (!r.mic || !r.micWanted || Boolean(r.mic.muted) || r.serverMuted || !r.client) return;
-  if (micRecoverInFlight) return;
+  if (micRecoverInFlight || r.rebuildingMic) return;
+  const oldMic = r.mic;
+  const client = r.client;
+  const valid = () => canReplaceMic(r, client, oldMic);
   const now = Date.now();
   if (now - lastMicRecoverAt < 2500) return;
 
@@ -5610,6 +6405,7 @@ async function recoverLocalMicIfNeeded(r) {
     } catch {}
   }
 
+  if (!valid() || r.rebuildingMic || micRecoverInFlight) return;
   const outTrack = r.mic.getMediaStreamTrack?.();
   const rawTrack = r.mic._rawTrack || outTrack;
   const rawDead = !rawTrack || rawTrack.readyState === 'ended';
@@ -5618,37 +6414,27 @@ async function recoverLocalMicIfNeeded(r) {
   if (!rawDead && !outDead && !ctxDead) return;
 
   micRecoverInFlight = true;
-  lastMicRecoverAt = Date.now();
-  const oldMic = r.mic;
-  const epoch = r.voiceEpoch || 0;
+  lastMicRecoverAt = now;
+  let newMic;
   try {
-    const newMic = await createMicTrackForEngine(r.engine);
-    if (room !== r || !r.joined || r.switchingEngine || (r.voiceEpoch || 0) !== epoch || r.engine === 'agora' || r.mic !== oldMic || !r.micWanted) {
-      try { newMic.close(); } catch {}
-      return;
-    }
-    const shouldBeMuted = Boolean(oldMic.muted || r.serverMuted || !r.micWanted);
-    if (shouldBeMuted) {
-      try { await newMic.setMuted(true); } catch {}
-    }
-    let swapped = false;
-    if (typeof r.client.replaceMicTrack === 'function') {
-      swapped = await r.client.replaceMicTrack(newMic);
-    }
+    newMic = await createMicTrackForEngine(r.engine);
+    if (!valid()) return;
+    if (oldMic.muted) await newMic.setMuted(true);
+    if (!valid()) return;
+    const swapped = await client.replaceMicTrack?.(newMic);
+    if (!valid()) return;
     if (!swapped) {
-      try { await r.client.unpublish(oldMic); } catch {}
-      try {
-        await r.client.publish(newMic);
-      } catch {
-        try { newMic.close(); } catch {}
-        return;
-      }
+      try { await client.unpublish(oldMic); } catch {}
+      if (!valid()) return;
+      await client.publish(newMic);
+      if (!valid()) return;
     }
     r.mic = newMic;
     try { oldMic.close(); } catch {}
   } catch {
     // Non-fatal: next foreground/gesture attempt can retry after cooldown.
   } finally {
+    if (newMic && r.mic !== newMic) { try { newMic.close(); } catch {} }
     micRecoverInFlight = false;
   }
 }
@@ -5658,7 +6444,7 @@ function scheduleLocalMicRecovery(r) {
   if (Boolean(r.mic?.muted) || r.serverMuted || !r.micWanted) return;
   clearTimeout(micRecoverTimer);
   micRecoverTimer = setTimeout(() => {
-    recoverLocalMicIfNeeded(room).catch(() => {});
+    if (room === r && !r.leaving) recoverLocalMicIfNeeded(r).catch(() => {});
   }, 450);
 }
 
@@ -5674,7 +6460,10 @@ const resumeRemoteAudio = (fromGesture = false) => {
     for (const user of room.client.remoteUsers) {
       if (!user.audioTrack || ownsScreen(room, user.uid) || isIgnoredRemoteUid(room, user.uid)) continue;
       if (isScreen(user.uid) && String(user.uid) !== activeAudioScreen) continue;
-      try { user.audioTrack.play(); } catch {}
+      try {
+        if (user.audioTrack.recoverPlayback) user.audioTrack.recoverPlayback();
+        else if (fromGesture || !user.audioTrack.isPlaying) user.audioTrack.play();
+      } catch {}
     }
   }
   const vidEl = $('video')?.querySelector('video');
@@ -5694,17 +6483,19 @@ const resumeRemoteAudio = (fromGesture = false) => {
 };
 
 function triggerForegroundAudioHeal() {
-  if (!room?.joined) return;
+  const r = room;
+  if (!r?.joined || r.leaving || r.switchingEngine) return;
+  const now = Date.now();
+  if (r.lastAudioHealAt && now - r.lastAudioHealAt < 150) return;
+  r.lastAudioHealAt = now;
   resumeRemoteAudio();
   clearTimeout(remoteHealTimer);
-  remoteHealTimer = setTimeout(() => {
-    Promise.resolve(resumeAudioEngine()).then(() => {
-      recoverRemoteMediaPlayback(room);
-    }).catch(() => {
-      recoverRemoteMediaPlayback(room);
-    });
+  remoteHealTimer = setTimeout(async () => {
+    if (room !== r || r.leaving) return;
+    await resumeAudioEngine().catch(() => {});
+    if (room === r && !r.leaving && !r.switchingEngine) recoverRemoteMediaPlayback(r);
   }, 200);
-  scheduleLocalMicRecovery(room);
+  scheduleLocalMicRecovery(r);
 }
 
 function updateMediaSession(r) {
@@ -5789,7 +6580,8 @@ function appendRichChatText(container, text, r) {
   let last = 0;
   let m;
   while ((m = tokenRe.exec(text)) !== null) {
-    if (m.index > last) container.appendChild(document.createTextNode(text.slice(last, m.index)));
+    if (!container && !m[2]) continue;
+    if (container && m.index > last) container.appendChild(document.createTextNode(text.slice(last, m.index)));
     if (m[1]) {
       const a = document.createElement('a');
       a.href = m[1];
@@ -5798,14 +6590,16 @@ function appendRichChatText(container, text, r) {
       a.rel = 'noopener noreferrer';
       container.appendChild(a);
     } else if (m[2]) {
-      const tag = document.createElement('span');
-      tag.className = 'chat-mention';
-      tag.textContent = m[2];
       const target = m[2].slice(1).toLowerCase();
+      const tag = container && document.createElement('span');
       if (target === 'all' || target === '全体成员' || target === '全體成員' || target === '所有人' || (selfName && target === selfName)) {
+        if (!tag) return true;
         tag.dataset.self = 'true';
         mentionedSelf = true;
       }
+      if (!tag) continue;
+      tag.className = 'chat-mention';
+      tag.textContent = m[2];
       container.appendChild(tag);
     } else if (m[4] && resolveStickerSrc(m[4])) {
       const stImg = document.createElement('img');
@@ -5818,7 +6612,7 @@ function appendRichChatText(container, text, r) {
     }
     last = m.index + m[0].length;
   }
-  if (last < text.length) container.appendChild(document.createTextNode(text.slice(last)));
+  if (container && last < text.length) container.appendChild(document.createTextNode(text.slice(last)));
   return mentionedSelf;
 }
 
@@ -5985,20 +6779,224 @@ function resetChatUI() {
   if ($('chatStatus')) { $('chatStatus').hidden = true; $('chatStatus').textContent = ''; }
 }
 
+// Keep room history in memory (bounded to 1,000 entries), giving only a sliding window live DOM and
+// image decoders. No chat content or attachment tokens are persisted to disk.
+const CHAT_WINDOW = 120;
+const CHAT_STEP = 60;
+const CHAT_MAX_MESSAGES = 1000;
+
+function newChatHistory() {
+  return {
+    messages: [],
+    index: new Map(),
+    start: 0,
+    end: 0,
+    frame: 0,
+    follow: true,
+    pendingRepaint: false,
+    pendingAnchorId: null,
+    pendingAnchorTop: 0,
+  };
+}
+
+function chatVisible(r) {
+  return r && room === r && r.joined && !r.leaving && drawerOpen && drawerTab === 'chat' && !document.hidden;
+}
+
+function flushPendingChatRepaint(r) {
+  const log = r?.chat;
+  const feed = $('chatFeed');
+  if (!log || !log.pendingRepaint || !feed || !chatVisible(r)) return false;
+  const anchorId = log.pendingAnchorId;
+  const anchorTop = log.pendingAnchorTop;
+  log.pendingRepaint = false;
+  log.pendingAnchorId = null;
+  log.pendingAnchorTop = 0;
+  if (log.follow) {
+    paintChatWindow(r, log.messages.length - CHAT_WINDOW, true);
+    feed.scrollTop = feed.scrollHeight;
+    return true;
+  }
+  const anchorIdx = anchorId != null ? log.index.get(anchorId) : null;
+  const targetStart = anchorIdx != null
+    ? Math.max(0, anchorIdx - Math.floor(CHAT_WINDOW / 4))
+    : 0;
+  paintChatWindow(r, targetStart, true);
+  if (anchorIdx != null) {
+    const el = feed.children[anchorIdx - log.start];
+    if (el) feed.scrollTop += el.getBoundingClientRect().top - anchorTop;
+  } else {
+    feed.scrollTop = 0;
+  }
+  return true;
+}
+
+function queueChatPaint(r) {
+  const log = r?.chat;
+  if (!log || log.frame || !chatVisible(r)) return;
+  if (!log.pendingRepaint && (!log.follow || log.end === log.messages.length)) return;
+  log.frame = requestAnimationFrame(() => {
+    log.frame = 0;
+    if (!chatVisible(r)) return;
+    if (log.pendingRepaint) {
+      flushPendingChatRepaint(r);
+      return;
+    }
+    if (!log.follow) return;
+    paintChatWindow(r, log.messages.length - CHAT_WINDOW);
+    const feed = $('chatFeed');
+    feed.scrollTop = feed.scrollHeight;
+  });
+}
+
+function paintChatWindow(r, first, force = false) {
+  const feed = $('chatFeed');
+  const log = r.chat;
+  const start = Math.max(0, Math.min(first, log.messages.length - CHAT_WINDOW));
+  const end = Math.min(log.messages.length, start + CHAT_WINDOW);
+  if (!force && start === log.start && end === log.end) return;
+  const prev = [...feed.children];
+  const nodes = [];
+  for (let i = start; i < end; i++) {
+    const msg = log.messages[i];
+    const row = !force && i >= log.start && i < log.end && prev[i - log.start]?.dataset?.msgId === msg.id
+      ? prev[i - log.start] : buildChatRow(r, msg);
+    if (force || i === start || i === log.start || i < log.start || i >= log.end) {
+      const before = nodes.at(-1);
+      row.classList.toggle('is-grouped', Boolean(before &&
+        before.dataset.uid === row.dataset.uid && before.dataset.day === row.dataset.day &&
+        Number(row.dataset.at) - Number(before.dataset.at) <= 90000));
+    }
+    nodes.push(row);
+  }
+  syncChildNodes(feed, nodes);
+  log.start = start;
+  log.end = end;
+}
+
+function trimChatHistory(r) {
+  const log = r?.chat;
+  if (!log || log.messages.length <= CHAT_MAX_MESSAGES) return;
+  const drop = log.messages.length - CHAT_MAX_MESSAGES;
+  const feed = $('chatFeed');
+  let anchorId = log.pendingAnchorId || null;
+  let anchorTop = log.pendingAnchorTop || 0;
+  if (!anchorId && feed && !log.follow && feed.children.length) {
+    if (chatVisible(r)) {
+      const feedTop = feed.getBoundingClientRect().top;
+      for (const el of feed.children) {
+        const rect = el.getBoundingClientRect();
+        if (rect.bottom > feedTop) {
+          anchorId = el.dataset?.msgId || null;
+          anchorTop = rect.top;
+          break;
+        }
+      }
+    }
+    if (!anchorId && feed.firstElementChild?.dataset?.msgId) {
+      anchorId = feed.firstElementChild.dataset.msgId;
+      anchorTop = chatVisible(r) ? feed.firstElementChild.getBoundingClientRect().top : 0;
+    }
+  }
+  log.messages.splice(0, drop);
+  log.index.clear();
+  for (let i = 0; i < log.messages.length; i++) {
+    log.index.set(log.messages[i].id, i);
+  }
+  const windowClipped = log.end > 0 && log.start < drop;
+  if (windowClipped) {
+    log.start = 0;
+    log.end = 0;
+    log.pendingRepaint = true;
+    log.pendingAnchorId = anchorId;
+    log.pendingAnchorTop = anchorTop;
+    if (feed && chatVisible(r)) {
+      flushPendingChatRepaint(r);
+    }
+  } else if (log.end > 0) {
+    log.start = Math.max(0, log.start - drop);
+    log.end = Math.max(log.start, log.end - drop);
+  }
+}
+
+function onChatScroll() {
+  const r = room;
+  const log = r?.chat;
+  if (!chatVisible(r) || !log?.end) return;
+  const feed = $('chatFeed');
+  if (!feed.clientHeight) return;
+  const bottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
+  const earlier = feed.scrollTop <= 48 && log.start > 0;
+  const later = bottom <= 48 && log.end < log.messages.length;
+  if (earlier || later) {
+    // Anchor a row that remains in both windows even with mixed image heights.
+    const anchor = earlier ? feed.firstElementChild : feed.lastElementChild;
+    const top = anchor.getBoundingClientRect().top;
+    paintChatWindow(r, log.start + (earlier ? -CHAT_STEP : CHAT_STEP));
+    feed.scrollTop += anchor.getBoundingClientRect().top - top;
+  }
+  log.follow = !earlier && !later && bottom <= 48 && log.end === log.messages.length;
+}
+
+function jumpToChatMessage(r, id) {
+  if (!chatVisible(r)) return;
+  const log = r.chat;
+  if (log.pendingRepaint) flushPendingChatRepaint(r);
+  const i = log.index.get(id);
+  if (i == null) return;
+  log.follow = false;
+  // Do not animate through a recycled boundary. A scroll event from the
+  // previous page could otherwise evict the quote before it is highlighted.
+  const reframe = i < log.start + 12 || i >= log.end - 12;
+  if (reframe) paintChatWindow(r, i - CHAT_STEP);
+  const el = $('chatFeed').children[i - log.start];
+  if (!el) return;
+  el.scrollIntoView({ behavior: reframe || prefersReducedMotion() ? 'instant' : 'smooth', block: 'center' });
+  el.classList.remove('chat-msg-flash');
+  void el.offsetWidth;
+  el.classList.add('chat-msg-flash');
+  setTimeout(() => el.classList.remove('chat-msg-flash'), 1200);
+}
+
+$('chatFeed')?.addEventListener('scroll', onChatScroll, { passive: true });
+$('chatFeed')?.addEventListener('load', e => {
+  if (e.target.classList?.contains('chat-image') && room?.chat?.follow && chatVisible(room)) {
+    const feed = $('chatFeed');
+    feed.scrollTop = feed.scrollHeight;
+  }
+}, true);
+document.addEventListener('visibilitychange', () => queueChatPaint(room));
+
+function clearRoomChat(r) {
+  if (r.chat?.frame) cancelAnimationFrame(r.chat.frame);
+  r.chat = newChatHistory();
+  for (const ctrl of r.chatUploads || []) ctrl.abort();
+  r.chatUploads?.clear();
+}
+
 function renderChatMessage(r, msg, playPing = false) {
-  if (!msg?.id || !r || room !== r || r.chatIds.has(msg.id)) return;
-  r.chatIds.add(msg.id);
-  if (playPing && msg?.text) {
+  if (!msg?.id || !r || room !== r || r.leaving || r.chat.index.has(msg.id)) return;
+  const log = r.chat;
+  log.index.set(msg.id, log.messages.length);
+  log.messages.push(msg);
+  trimChatHistory(r);
+  const self = Number(msg.uid) === Number(r.uid);
+  if (playPing && msg.text) {
     const dmPayload = { name: msg.nickname || displayName(r, msg.uid), text: msg.text };
     if (prefs.danmaku && rendering) spawnStageDanmaku(dmPayload);
     if (r.screen?.published && r.screen?.rcMeta?.allowDanmaku !== false && desktopApp?.pushStageOverlayDanmaku) {
       pushDesktopStageOverlayLazy(r, () => desktopApp.pushStageOverlayDanmaku(dmPayload));
     }
   }
-  const feed = $('chatFeed');
-  if (!feed) return;
-  const empty = feed.querySelector('.chat-empty');
-  if (empty) empty.remove();
+  if (playPing && !self) {
+    if (msg.text?.includes('@') && appendRichChatText(null, msg.text, r)) sfx.mentionPing();
+    else sfx.chatMsg();
+  }
+  if (self && playPing) log.follow = true;
+  queueChatPaint(r);
+}
+
+function buildChatRow(r, msg) {
 
   const item = document.createElement('div');
   item.className = 'chat-msg';
@@ -6009,16 +7007,6 @@ function renderChatMessage(r, msg, playPing = false) {
   const msgDay = `${msgDate.getFullYear()}-${msgDate.getMonth() + 1}-${msgDate.getDate()}`;
   item.dataset.at = String(msgTs);
   item.dataset.day = msgDay;
-  const prevEl = feed.lastElementChild;
-  if (
-    prevEl?.classList?.contains('chat-msg') &&
-    prevEl.dataset.uid === String(msg.uid) &&
-    prevEl.dataset.day === msgDay &&
-    prevEl.dataset.at &&
-    msgTs - Number(prevEl.dataset.at) <= 90000
-  ) {
-    item.classList.add('is-grouped');
-  }
   const isSelf = Number(msg.uid) === Number(r.uid);
   if (isSelf) item.dataset.self = 'true';
 
@@ -6092,15 +7080,7 @@ function renderChatMessage(r, msg, playPing = false) {
     quoteBtn.append(qAuthor, qText);
     quoteBtn.onclick = e => {
       e.stopPropagation();
-      const targetId = msg.reply.id;
-      if (!targetId) return;
-      const targetEl = [...feed.children].find(el => el.dataset?.msgId === targetId);
-      if (!targetEl) return;
-      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      targetEl.classList.remove('chat-msg-flash');
-      void targetEl.offsetWidth;
-      targetEl.classList.add('chat-msg-flash');
-      setTimeout(() => targetEl.classList.remove('chat-msg-flash'), 1200);
+      jumpToChatMessage(r, msg.reply.id);
     };
     bodyCol.appendChild(quoteBtn);
   }
@@ -6119,7 +7099,7 @@ function renderChatMessage(r, msg, playPing = false) {
     clearTimeout(lpTimer);
     lpTimer = setTimeout(() => {
       lpTimer = null;
-      setPendingReply(msg, senderName);
+      if (item.isConnected && room === r && !r.leaving) setPendingReply(msg, senderName);
     }, 420);
   });
   item.addEventListener('pointermove', e => {
@@ -6172,9 +7152,10 @@ function renderChatMessage(r, msg, playPing = false) {
       };
       const img = document.createElement('img');
       img.className = 'chat-image';
+      img.decoding = 'async';
+      img.loading = 'lazy';
       img.src = fileUrl;
       img.alt = msg.file.name || 'image';
-      img.loading = 'lazy';
       link.appendChild(img);
       bodyCol.appendChild(link);
     } else {
@@ -6199,28 +7180,26 @@ function renderChatMessage(r, msg, playPing = false) {
   }
   item.append(avWrap, bodyCol);
 
-  feed.appendChild(item);
-  feed.scrollTop = feed.scrollHeight;
-  if (playPing && !isSelf) {
-    if (mentionedSelf) sfx.mentionPing();
-    else sfx.chatMsg();
-  }
+  return item;
 }
 
 function disconnectChat(r) {
   clearTimeout(r.chatRetry);
+  clearTimeout(r.chatOpenTimer);
   clearInterval(r.chatPing);
   r.chatRetry = null;
   r.chatPing = null;
   r.wsQueue = [];
   if (r.chatWs) {
-    try { r.chatWs.close(); } catch {}
+    const ws = r.chatWs;
     r.chatWs = null;
+    try { ws.close(); } catch {}
   }
 }
 
 function connectChat(r, isReconnect = false) {
-  if (room !== r) return;
+  if (room !== r || r.leaving) return;
+  clearTimeout(r.chatOpenTimer);
   clearTimeout(r.chatRetry);
   r.chatRetry = null;
   if (r.chatWs) {
@@ -6230,19 +7209,38 @@ function connectChat(r, isReconnect = false) {
     try { oldWs.close(4000, 'reconnect'); } catch {}
   }
   if (!isReconnect) resetChatUI();
+  if (navigator.onLine === false) return;
+  if (r.chatWebSocket === false) {
+    // The standalone Node server explicitly advertises HTTP-only chat.
+    api('chat/history', {}, r.session).then(res => {
+      if (room === r && !r.leaving && Array.isArray(res.messages)) {
+        for (const item of res.messages) renderChatMessage(r, item, false);
+      }
+    }).catch(() => {});
+    return;
+  }
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
   const wsUrl = proto + location.host + '/api/chat/ws?token=' + encodeURIComponent(r.session);
   try {
     const ws = new WebSocket(wsUrl);
     r.chatWs = ws;
+    r.chatOpenTimer = setTimeout(() => {
+      if (ws === r.chatWs && ws.readyState === WebSocket.CONNECTING) {
+        expireChatSocket(r, ws, 'open-timeout');
+      }
+    }, 12000);
     ws.onopen = () => {
       if (room !== r || r.chatWs !== ws) {
         try { ws.close(4000, 'stale'); } catch {}
         return;
       }
-      r.chatEverOpened = true;
+      clearTimeout(r.chatOpenTimer);
+      r.chatOpenTimer = null;
       r.lastWsActivityAt = Date.now();
       r.lastWsProbeAt = 0;
+      resetNetwork(r);
+      probeRoom(r, 0);
+      renderNetwork(r);
       r.wsConsecClose = 0;
       r.chatRetryDelay = 2500;
       r.lastReportedWatch = -1;
@@ -6264,12 +7262,14 @@ function connectChat(r, isReconnect = false) {
         const now = Date.now();
         const idleMs = now - (r.lastWsActivityAt || 0);
         // Background timer throttling can delay setInterval to ~60s; always probe once before closing for ping-timeout.
+        if (navigator.onLine === false) return;
+        if (now - r.lastProbeSent > 65000) r.lastWsProbeAt = 0;
         if (idleMs > 70000 && r.lastWsProbeAt > 0 && now - r.lastWsProbeAt > 12000) {
-          try { ws.close(4000, 'ping-timeout'); } catch {}
+          expireChatSocket(r, ws, 'ping-timeout');
           return;
         }
-        r.lastWsProbeAt = now;
-        try { ws.send('{"type":"ping"}'); } catch {}
+        probeRoom(r, 1800);
+        renderNetwork(r);
       }, 20000);
     };
     ws.onmessage = ev => {
@@ -6278,6 +7278,10 @@ function connectChat(r, isReconnect = false) {
       r.lastWsProbeAt = 0;
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === 'pong') {
+        if (acceptProbe(r, msg)) renderNetwork(r);
+        return;
+      }
       if (msg.type === 'history' && Array.isArray(msg.messages)) {
         for (const item of msg.messages) renderChatMessage(r, item, false);
       } else if (msg.type === 'message' && msg.message) {
@@ -6301,7 +7305,7 @@ function connectChat(r, isReconnect = false) {
       } else if (msg.type === 'engine-changed' && typeof msg.engine === 'string') {
         if (VALID_ENGINES.includes(msg.engine)) {
           if (!r.joined) {
-            if (msg.engine !== r.engine) r.pendingEngine = msg.engine;
+            r.pendingEngine = msg.engine !== r.engine ? msg.engine : null;
           } else {
             applyEngineSwitch(r, msg.engine).catch(() => {});
           }
@@ -6319,6 +7323,7 @@ function connectChat(r, isReconnect = false) {
       } else if (msg.type === 'member-moderated') {
         const uid = Number(msg.uid);
         if (Number.isFinite(uid) && uid > 0) {
+          r.moderationEpoch = (r.moderationEpoch || 0) + 1;
           const prev = r.profiles.get(uid) || { name: displayName(r, uid), avatar: '', bg: '' };
           r.profiles.set(uid, {
             ...prev,
@@ -6360,55 +7365,76 @@ function connectChat(r, isReconnect = false) {
         handleRcWsMessage(r, msg);
       }
     };
-    ws.onclose = ev => {
-      if (r.chatWs !== ws) return;
-      clearInterval(r.chatPing);
-      r.chatWs = null;
-      if (Array.isArray(r.wsQueue) && r.wsQueue.length) {
-        r.wsQueue = r.wsQueue.filter(m => !['rtc-signal', 'stage-draw', 'rc-input'].includes(m?.type));
-      }
-      if (room !== r || (!r.joined && r.engine === 'agora')) return;
-      // Release any active RC session immediately on WS drop so host rc-helper never sticks held keys/buttons.
-      if (r.rcState || r.rcPendingIn || r.rcPendingOut) {
-        stopRemoteControl(r, 'ended', false);
-      }
-      if (ev?.code === 4009 || ev?.reason === 'replaced') {
-        clearTimeout(r.chatRetry);
-        leave(false).then(() => noteKey('replacedSessionNote')).catch(() => {});
-        return;
-      }
-      if (ev?.code === 4001 || ev?.code === 4003 || ev?.reason === 'room-closed') {
-        if (ev.code === 4001 && ev.reason === 'session-expired') {
-          handleSessionExpired(r);
-          return;
-        }
-        const key = ev.code === 4003 ? 'kickedNote' : 'roomClosedNote';
-        leave(false).then(() => noteKey(key)).catch(() => {});
-        return;
-      }
-      if (r.chatEverOpened || r.engine !== 'agora') {
-        r.wsConsecClose = (r.wsConsecClose || 0) + 1;
-        // Browser reports HTTP 401 WS handshake rejections as code 1006; probe /api/members to detect SESSION_EXPIRED instead of spinning in a 1-person ghost room.
-        if (r.wsConsecClose >= 2 && r.joined) {
-          api('members', {}, r.session).catch(err => {
-            if (err?.serverCode === 'SESSION_EXPIRED' && room === r) handleSessionExpired(r);
-          });
-        }
-        const baseDelay = r.chatRetryDelay || 2500;
-        r.chatRetryDelay = Math.min(10000, Math.round(baseDelay * 1.6));
-        const jittered = Math.round(baseDelay * (0.75 + Math.random() * 0.5));
-        r.chatRetry = setTimeout(() => connectChat(r, true), jittered);
-      } else {
-        // Fallback for local HTTP server without WebSocket upgrade
-        api('chat/history', {}, r.session).then(res => {
-          if (room === r && Array.isArray(res.messages)) {
-            for (const item of res.messages) renderChatMessage(r, item, false);
-          }
-        }).catch(() => {});
-      }
-    };
+    ws.onclose = ev => handleChatClose(r, ws, ev);
     ws.onerror = () => {};
-  } catch {}
+  } catch {
+    handleChatClose(r, null);
+  }
+}
+
+function chatSocketStalled(r) {
+  if (navigator.onLine === false || r.chatWs?.readyState !== WebSocket.OPEN) return false;
+  // Require a recent unanswered retry too. A single delayed tick after sleep
+  // must give an existing socket time to respond before we replace it.
+  const now = Date.now();
+  const age = now - r.lastProbeSent;
+  return r.lastWsProbeAt > 0 && now - r.lastWsProbeAt >= 18000 &&
+    r.lastProbeSent > r.lastWsProbeAt && age >= 4000 && age <= 10000;
+}
+
+function expireChatSocket(r, ws, reason) {
+  if (!ws || ws !== r.chatWs) return;
+  try { ws.close(4000, reason); } catch {}
+  // A half-open TCP connection can leave the browser stuck in CLOSING.
+  // Detach now. A late close event will fail the identity check.
+  handleChatClose(r, ws, { code: 4000, reason });
+}
+
+function handleChatClose(r, ws, ev) {
+  if (r.chatWs !== ws) return;
+  clearTimeout(r.chatOpenTimer);
+  clearInterval(r.chatPing);
+  r.chatPing = r.chatOpenTimer = null;
+  r.chatWs = null;
+  if (room !== r || r.leaving) return;
+  resetNetwork(r);
+  renderNetwork(r);
+  if (Array.isArray(r.wsQueue) && r.wsQueue.length) {
+    r.wsQueue = r.wsQueue.filter(m => !['rtc-signal', 'stage-draw', 'rc-input'].includes(m?.type));
+  }
+  if (!r.joined && r.engine === 'agora') return;
+  // Release any active RC session immediately on WS drop so host rc-helper never sticks held keys/buttons.
+  if (r.rcState || r.rcPendingIn || r.rcPendingOut) {
+    stopRemoteControl(r, 'ended', false);
+  }
+  if (ev?.code === 4009 || ev?.reason === 'replaced') {
+    clearTimeout(r.chatRetry);
+    leave(false).then(() => noteKey('replacedSessionNote')).catch(() => {});
+    return;
+  }
+  if (ev?.code === 4001 || ev?.code === 4003 || ev?.reason === 'room-closed') {
+    if (ev.code === 4001 && ev.reason === 'session-expired') {
+      handleSessionExpired(r);
+      return;
+    }
+    const key = ev.code === 4003 ? 'kickedNote' : 'roomClosedNote';
+    leave(false).then(() => noteKey(key)).catch(() => {});
+    return;
+  }
+  if (navigator.onLine === false) return; // online resumes immediately
+  r.wsConsecClose = (r.wsConsecClose || 0) + 1;
+  // Handshake failures hide HTTP status. Probe occasionally, never in parallel.
+  if (r.joined && r.wsConsecClose % 3 === 2 && !r.wsChecking) {
+    r.wsChecking = true;
+    api('members', {}, r.session).catch(err => {
+      if (err?.serverCode === 'SESSION_EXPIRED' && room === r && !r.leaving && !r.chatWs) handleSessionExpired(r);
+    }).finally(() => { r.wsChecking = false; });
+  }
+  const baseDelay = r.chatRetryDelay || 2500;
+  r.chatRetryDelay = Math.min(10000, Math.round(baseDelay * 1.6));
+  const jittered = Math.round(baseDelay * (0.75 + Math.random() * 0.5));
+  clearTimeout(r.chatRetry);
+  r.chatRetry = setTimeout(() => connectChat(r, true), jittered);
 }
 
 async function sendChatText() {
@@ -6430,8 +7456,6 @@ async function sendChatText() {
   }
 }
 
-let chatUploadInflight = 0;
-
 async function uploadChatFile(file) {
   const r = room;
   if (!r?.joined || !file) return;
@@ -6440,13 +7464,13 @@ async function uploadChatFile(file) {
     return;
   }
   const status = $('chatStatus');
-  chatUploadInflight += 1;
+  const ac = new AbortController();
+  r.chatUploads.add(ac);
   if (status) {
     status.textContent = t('chatUploading', { name: file.name || 'image.png' });
     status.hidden = false;
   }
-  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = ac ? setTimeout(() => ac.abort(), 60000) : null;
+  const timer = setTimeout(() => ac.abort(), 60000);
   try {
     const res = await fetch('/api/upload', {
       method: 'POST',
@@ -6468,11 +7492,11 @@ async function uploadChatFile(file) {
     }
     if (data.message) renderChatMessage(r, data.message, false);
   } catch (e) {
-    noteError(e?.name === 'AbortError' ? new Error(t('errRoomRequest')) : e);
+    if (room === r && !r.leaving) noteError(e?.name === 'AbortError' ? new Error(t('errRoomRequest')) : e);
   } finally {
-    if (timer) clearTimeout(timer);
-    chatUploadInflight = Math.max(0, chatUploadInflight - 1);
-    if (status && chatUploadInflight === 0) { status.hidden = true; status.textContent = ''; }
+    clearTimeout(timer);
+    r.chatUploads.delete(ac);
+    if (room === r && status && !r.chatUploads.size) { status.hidden = true; status.textContent = ''; }
   }
 }
 
@@ -6579,7 +7603,8 @@ function closeChatLightbox() {
   const img = $('chatLightboxImg');
   if (!box || box.hidden) return;
   box.hidden = true;
-  if (img) img.src = '';
+  img?.removeAttribute('src');
+  $('chatLightboxDownload')?.removeAttribute('href');
 }
 
 if ($('chatLightbox')) {
@@ -6701,6 +7726,7 @@ function resolveStickerSrc(rawId) {
   return '';
 }
 const vibeMod = initVibeModule({
+  skipBackgroundEffects: () => prefs.gameMode && roomInBackground(),
   getRoom: () => room,
   sendWs: (payload) => {
     try {
@@ -7170,17 +8196,34 @@ function renderRcUi(r = room) {
   }
 }
 
+let globalRcAllowOwnerSeq = 0;
+
+function cancelPendingRcAllow(r, { expectedUid = 0, sendActiveFalse = true } = {}) {
+  if (!r || !r.rcAllowing) return 0;
+  if (expectedUid && r.rcAllowingUid !== expectedUid) return 0;
+  const uid = r.rcAllowingUid;
+  const hadGlobalOwnership = r.rcAllowingGlobalSeq === globalRcAllowOwnerSeq && r.rcState?.role !== 'host';
+  r.rcAllowing = false;
+  r.rcAllowingUid = 0;
+  r.rcAllowingSeq = 0;
+  r.rcAllowingGlobalSeq = 0;
+  r.rcAllowingScreen = null;
+  if (sendActiveFalse && hadGlobalOwnership && desktopApp?.rcSetActive) {
+    // Synchronously invalidate main-process rcSetGen so a late legacy/new allow reply cannot leave helper/hotkey alive.
+    desktopApp.rcSetActive({ active: false }).catch(() => {});
+  }
+  return uid;
+}
+
 function stopRemoteControl(r, reason = '', notifyPeer = true) {
   if (!r) return;
   const prev = r.rcState;
   const pendingIn = r.rcPendingIn;
   const pendingOut = r.rcPendingOut;
-  const allowingUid = r.rcAllowing ? r.rcAllowingUid : 0;
+  const allowingUid = cancelPendingRcAllow(r, { sendActiveFalse: !(prev && prev.role === 'host') });
   r.rcState = null;
   r.rcPendingOut = 0;
   r.rcPendingIn = null;
-  r.rcAllowing = false;
-  r.rcAllowingUid = 0;
   heldRemoteKeys.clear();
   if (r.rcPendingTimer) { clearTimeout(r.rcPendingTimer); r.rcPendingTimer = null; }
   if (allowingUid && notifyPeer && r.chatWs?.readyState === WebSocket.OPEN) {
@@ -7304,10 +8347,7 @@ function handleRcWsMessage(r, msg) {
   }
   if (msg.type === 'rc-revoke') {
     const fromUid = Number(msg.fromUid);
-    if (r.rcAllowing && r.rcAllowingUid === fromUid) {
-      r.rcAllowing = false;
-      r.rcAllowingUid = 0;
-    }
+    cancelPendingRcAllow(r, { expectedUid: fromUid, sendActiveFalse: true });
     if (r.rcState?.peerUid === fromUid) {
       stopRemoteControl(r, String(msg.reason || 'ended'), false);
     } else if (r.rcPendingIn?.fromUid === fromUid) {
@@ -7321,10 +8361,7 @@ function handleRcWsMessage(r, msg) {
     r.rcHosts.delete(leftUid);
     r.acHosts.delete(leftUid);
     r.drawOffHosts.delete(leftUid);
-    if (r.rcAllowing && r.rcAllowingUid === leftUid) {
-      r.rcAllowing = false;
-      r.rcAllowingUid = 0;
-    }
+    cancelPendingRcAllow(r, { expectedUid: leftUid, sendActiveFalse: true });
     if (r.rcState?.peerUid === leftUid) {
       stopRemoteControl(r, 'ended', false);
       return;
@@ -7409,14 +8446,10 @@ if (desktopApp?.onAntiCheatStatus) {
         r.rcPendingIn = null;
         sendRoomWs(r, { type: 'rc-response', toUid: pending.fromUid, accepted: false, reason: 'anticheat' });
       }
-      if (r.rcAllowing) {
-        const denyUid = r.rcAllowingUid;
-        r.rcAllowing = false;
-        r.rcAllowingUid = 0;
-        if (denyUid) {
-          sendRoomWs(r, { type: 'rc-response', toUid: denyUid, accepted: false, reason: 'anticheat' });
-          noteKey('rcAnticheatNote');
-        }
+      const denyUid = cancelPendingRcAllow(r, { sendActiveFalse: true });
+      if (denyUid) {
+        sendRoomWs(r, { type: 'rc-response', toUid: denyUid, accepted: false, reason: 'anticheat' });
+        noteKey('rcAnticheatNote');
       }
       renderRcUi(r);
     }
@@ -7426,6 +8459,11 @@ if (desktopApp?.onAntiCheatStatus) {
       sendRcReady(r, Boolean(isFullScreen && desktopApp?.rcSetActive && !blocked), Boolean(blocked), drawOff);
       if (blocked) clearDesktopStageOverlay(r);
     }
+  });
+}
+if (desktopApp?.onStageOverlayInvalidated) {
+  desktopApp.onStageOverlayInvalidated(requestId => {
+    handleDesktopStageOverlayInvalidated(requestId);
   });
 }
 
@@ -7469,20 +8507,54 @@ if ($('rcAllowBtn')) {
     const r = room;
     const pending = r?.rcPendingIn;
     if (!r?.joined || !pending || r.rcAllowing || !desktopApp?.rcSetActive) return;
+    const screenRef = r.screen;
+    const allowSeq = (r.rcAllowSeq || 0) + 1;
+    const globalSeq = ++globalRcAllowOwnerSeq;
+    r.rcAllowSeq = allowSeq;
     r.rcPendingIn = null;
     r.rcAllowing = true;
     r.rcAllowingUid = pending.fromUid;
+    r.rcAllowingSeq = allowSeq;
+    r.rcAllowingGlobalSeq = globalSeq;
+    r.rcAllowingScreen = screenRef;
     renderRcUi(r);
     const res = await desktopApp.rcSetActive({
       active: true,
-      sourceId: r.screen?.rcMeta?.sourceId || '',
-      displayId: r.screen?.rcMeta?.displayId || '',
+      sourceId: screenRef?.rcMeta?.sourceId || '',
+      displayId: screenRef?.rcMeta?.displayId || '',
     }).catch(() => ({ ok: false, reason: 'error' }));
-    const stillValid = Boolean(r.rcAllowing && r.rcAllowingUid === pending.fromUid);
+    const stillMine = Boolean(
+      r.rcAllowing &&
+      r.rcAllowingSeq === allowSeq &&
+      r.rcAllowingGlobalSeq === globalSeq &&
+      r.rcAllowingUid === pending.fromUid &&
+      r.rcAllowingScreen === screenRef
+    );
+    if (!stillMine) {
+      // Stale reply from a superseded/cancelled request: NEVER touch newer B's rcAllowing or blindly kill B.
+      if (res?.ok) {
+        if (res.sessionId != null) {
+          desktopApp.rcSetActive({ active: false, sessionId: res.sessionId }).catch(() => {});
+        } else if (globalSeq === globalRcAllowOwnerSeq && !room?.rcAllowing && room?.rcState?.role !== 'host') {
+          // Legacy exe without sessionId: stop only when cross-room global owner verifies NO newer B exists.
+          desktopApp.rcSetActive({ active: false }).catch(() => {});
+        }
+      }
+      return;
+    }
     r.rcAllowing = false;
     r.rcAllowingUid = 0;
-    if (!stillValid || room !== r || !r.joined || !r.screen?.published) {
-      desktopApp.rcSetActive({ active: false }).catch(() => {});
+    r.rcAllowingSeq = 0;
+    r.rcAllowingGlobalSeq = 0;
+    r.rcAllowingScreen = null;
+    if (room !== r || !r.joined || !r.screen?.published || r.screen !== screenRef) {
+      if (res?.ok) {
+        if (res.sessionId != null) {
+          desktopApp.rcSetActive({ active: false, sessionId: res.sessionId }).catch(() => {});
+        } else if (globalSeq === globalRcAllowOwnerSeq && !room?.rcAllowing && room?.rcState?.role !== 'host') {
+          desktopApp.rcSetActive({ active: false }).catch(() => {});
+        }
+      }
       renderRcUi(r);
       return;
     }
@@ -7493,7 +8565,7 @@ if ($('rcAllowBtn')) {
       renderRcUi(r);
       return;
     }
-    r.rcState = { role: 'host', peerUid: pending.fromUid, peerName: pending.fromName };
+    r.rcState = { role: 'host', peerUid: pending.fromUid, peerName: pending.fromName, sessionId: res.sessionId ?? null };
     sendRoomWs(r, { type: 'rc-response', toUid: pending.fromUid, accepted: true });
     if (res.shortcutRegistered === false) noteKey('rcHotkeyFailedNote');
     renderRcUi(r);
@@ -7821,6 +8893,19 @@ let stageDrawActive = false;
 let activeDrawStroke = null;
 const stageDrawStrokes = [];
 let stageDrawRaf = 0;
+let stageDrawShrinkTimer = null;
+
+function shrinkStageDrawCanvas() {
+  if (stageDrawShrinkTimer) {
+    clearTimeout(stageDrawShrinkTimer);
+    stageDrawShrinkTimer = null;
+  }
+  const canvas = $('stageDrawCanvas');
+  if (canvas && (canvas.width !== 1 || canvas.height !== 1)) {
+    canvas.width = 1;
+    canvas.height = 1;
+  }
+}
 
 function clearStageDrawings() {
   activeDrawStroke = null;
@@ -7834,9 +8919,7 @@ function clearStageDrawings() {
     cachedStageDrawVideo = null;
   }
   cachedStageDrawBox = null;
-  const canvas = $('stageDrawCanvas');
-  const ctx = canvas?.getContext?.('2d');
-  if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
+  shrinkStageDrawCanvas();
 }
 
 function currentStreamTargetUid() {
@@ -7874,10 +8957,17 @@ function getStageVideoDrawBox() {
   const canvas = $('stageDrawCanvas');
   const v = $('video')?.querySelector('video');
   if (!canvas || !v || !v.videoWidth || !v.videoHeight) {
+    if (cachedStageDrawVideo && cachedStageDrawVideo !== v) {
+      try { cachedStageDrawVideo.removeEventListener('resize', invalidateStageDrawBox); } catch {}
+      cachedStageDrawVideo = null;
+    }
     cachedStageDrawBox = null;
     return null;
   }
   if (cachedStageDrawVideo !== v) {
+    if (cachedStageDrawVideo) {
+      try { cachedStageDrawVideo.removeEventListener('resize', invalidateStageDrawBox); } catch {}
+    }
     cachedStageDrawVideo = v;
     cachedStageDrawBox = null;
     ensureStageDrawResizeObserver();
@@ -7927,7 +9017,17 @@ function scheduleStageDrawLoop() {
     const box = getStageVideoDrawBox();
     if (!box || !stageDrawStrokes.length) {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (!stageDrawShrinkTimer && (canvas.width > 1 || canvas.height > 1)) {
+        stageDrawShrinkTimer = setTimeout(() => {
+          stageDrawShrinkTimer = null;
+          if (!stageDrawStrokes.length) shrinkStageDrawCanvas();
+        }, 2500);
+      }
       return;
+    }
+    if (stageDrawShrinkTimer) {
+      clearTimeout(stageDrawShrinkTimer);
+      stageDrawShrinkTimer = null;
     }
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const needW = Math.round(box.cw * dpr);
@@ -8248,8 +9348,28 @@ if ($('stageDanmakuBtn')) {
 }
 
 // ---- Desktop Client Version Check, Auto-Updater & Version Badges ----
-const APP_VERSION = '2.1.0';
-const LATEST_DESKTOP_VERSION = '2.0.5';
+const APP_VERSION = '2.3.1';
+const LATEST_DESKTOP_VERSION = '2.3.1';
+const ACTIVE_ROOM_SNAP_KEY = 'startalk_active_room';
+let lastActiveRoomSnapAt = 0;
+function saveActiveRoomSnapshot(r, force = false) {
+  if (room !== r || !r?.joined || r.leaving || !r.roomCode) return;
+  const now = Date.now();
+  if (!force && now - lastActiveRoomSnapAt < 8000) return;
+  lastActiveRoomSnapAt = now;
+  try {
+    localStorage.setItem(ACTIVE_ROOM_SNAP_KEY, JSON.stringify({
+      code: String(r.roomCode),
+      mic: Boolean(r.micWanted && !r.serverMuted),
+      deaf: Boolean(r.deafened),
+      ts: now,
+    }));
+  } catch { clearActiveRoomSnapshot(); }
+}
+function clearActiveRoomSnapshot() {
+  lastActiveRoomSnapAt = 0;
+  try { localStorage.removeItem(ACTIVE_ROOM_SNAP_KEY); } catch {}
+}
 const WEB_APP_VERSION = APP_VERSION;
 if ($('brandVersion')) $('brandVersion').textContent = `v${APP_VERSION}`;
 (function renderVersionBadges() {
@@ -8532,3 +9652,38 @@ document.addEventListener('keydown', event => {
   if (event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
   event.preventDefault();
 });
+
+// One-shot crash-recovery auto-rejoin (triggered only when desktop main.cjs reloads with ?rejoin=1)
+(function checkCrashAutoRejoin() {
+  try {
+    const sp = new URLSearchParams(location.search);
+    if (sp.get('rejoin') !== '1') return;
+    sp.delete('rejoin');
+    const qs = sp.toString();
+    history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
+    const raw = localStorage.getItem(ACTIVE_ROOM_SNAP_KEY);
+    clearActiveRoomSnapshot();
+    if (!raw || room) return;
+    const snap = JSON.parse(raw);
+    const code = normalizeDigits(snap?.code || '');
+    const age = Date.now() - Number(snap?.ts || 0);
+    if (!isSixDigit(code) || age < 0 || age > 120000) return;
+    if (!trimmedNickname()) return;
+    legacyInvite = '';
+    setEntryMode('join');
+    if (roomCodeInput) {
+      roomCodeInput.value = formatRoomCode(code);
+      roomCodeInput.dispatchEvent(new Event('input'));
+    }
+    startMuted = !snap.mic;
+    startDeaf = Boolean(snap.deaf);
+    controls();
+    setTimeout(() => {
+      if (!room && !busy && canSubmitEntry()) {
+        lastNotice = { text: '應用已從異常中自動恢復，正在重連房間…' };
+        renderNotice();
+        action(join);
+      }
+    }, 350);
+  } catch {}
+})();

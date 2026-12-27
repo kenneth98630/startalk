@@ -8,7 +8,7 @@ import Foundation
 final class NativeAgoraVoiceManager: NSObject {
     private static let watcherUidBase: UInt = 100_000_000
 
-    private let audioQueue = DispatchQueue(label: "xyz.kenneth98630.startalk.nativeVoice", qos: .userInitiated)
+    private let audioQueue = DispatchQueue(label: "app.startalk.ios.nativeVoice", qos: .userInitiated)
     private var engine: AgoraRtcEngineKit?
     private var currentAppId: String = ""
     private var inChannel = false

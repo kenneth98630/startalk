@@ -11,4 +11,5 @@ contextBridge.exposeInMainWorld('stageOverlayApi', {
     ipcRenderer.on('stage-overlay:danmaku', h);
     return () => ipcRenderer.removeListener('stage-overlay:danmaku', h);
   },
+  notifyReady: () => ipcRenderer.send('tide:stage-overlay-ready'),
 });

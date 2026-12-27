@@ -1,8 +1,8 @@
-﻿const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('tideDesktop', {
   isElectron: true,
-  appVersion: '2.0.5',
+  appVersion: '2.3.1',
   webOrigin: (process.env.TIDE_SERVER_URL || 'http://127.0.0.1:8790').replace(/\/$/, ''),
   listSources: () => ipcRenderer.invoke('tide:list-sources'),
   prepareCapture: (id, audio) => ipcRenderer.invoke('tide:prepare-capture', { id, audio }),
@@ -16,9 +16,15 @@ contextBridge.exposeInMainWorld('tideDesktop', {
     return () => ipcRenderer.removeListener('mic:toggle', handler);
   },
   notifyRcRequest: fromName => ipcRenderer.send('tide:rc-notify', fromName),
+  stageOverlayReadyAck: true,
   setStageOverlay: payload => ipcRenderer.invoke('tide:stage-overlay-set', payload),
   pushStageOverlayDraw: data => ipcRenderer.send('tide:stage-overlay-draw', data),
   pushStageOverlayDanmaku: text => ipcRenderer.send('tide:stage-overlay-danmaku', text),
+  onStageOverlayInvalidated: cb => {
+    const handler = (_event, requestId) => cb(requestId);
+    ipcRenderer.on('stage-overlay:invalidated', handler);
+    return () => ipcRenderer.removeListener('stage-overlay:invalidated', handler);
+  },
   getAntiCheatStatus: () => ipcRenderer.invoke('tide:ac-status'),
   onAntiCheatStatus: cb => {
     const handler = (_event, blocked) => cb(Boolean(blocked));
@@ -33,14 +39,16 @@ contextBridge.exposeInMainWorld('tideDesktop', {
     return () => ipcRenderer.removeListener('rc:revoked', handler);
   },
   startAudioLoopback: payload => ipcRenderer.invoke('tide:audio-loopback-start', payload),
-  stopAudioLoopback: () => ipcRenderer.invoke('tide:audio-loopback-stop'),
+  stopAudioLoopback: payload => (payload === undefined
+    ? ipcRenderer.invoke('tide:audio-loopback-stop')
+    : ipcRenderer.invoke('tide:audio-loopback-stop', payload)),
   onAudioLoopbackChunk: cb => {
-    const handler = (_event, chunk) => cb(chunk);
+    const handler = (_event, chunk, sessionId) => cb(chunk, sessionId);
     ipcRenderer.on('audio:chunk', handler);
     return () => ipcRenderer.removeListener('audio:chunk', handler);
   },
   onAudioLoopbackEnded: cb => {
-    const handler = (_event, reason) => cb(reason);
+    const handler = (_event, reason, sessionId) => cb(reason, sessionId);
     ipcRenderer.on('audio:ended', handler);
     return () => ipcRenderer.removeListener('audio:ended', handler);
   },

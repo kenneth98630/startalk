@@ -9,29 +9,47 @@ let ytApiPromise = null;
 function loadYouTubeIframeApi() {
   if (window.YT?.Player) return Promise.resolve(window.YT);
   if (!ytApiPromise) {
-    ytApiPromise = new Promise((resolve, reject) => {
+    const p = new Promise((resolve, reject) => {
+      let settled = false;
       const prev = window.onYouTubeIframeAPIReady;
-      const timer = setTimeout(() => {
-        ytApiPromise = null;
-        reject(new Error('yt-api-timeout'));
-      }, 12000);
-      window.onYouTubeIframeAPIReady = () => {
+      const tag = document.createElement('script');
+      const cleanup = isError => {
         clearTimeout(timer);
+        tag.onerror = null;
+        if (window.onYouTubeIframeAPIReady === onReady) {
+          window.onYouTubeIframeAPIReady = prev;
+        }
+        if (isError) {
+          try { tag.remove(); } catch {}
+          if (ytApiPromise === p) ytApiPromise = null;
+        }
+      };
+      const settleOk = () => {
+        if (settled) return;
+        settled = true;
+        cleanup(false);
+        resolve(window.YT);
+      };
+      const settleErr = code => {
+        if (settled) return;
+        settled = true;
+        cleanup(true);
+        reject(new Error(code));
+      };
+      const onReady = () => {
         if (typeof prev === 'function') {
           try { prev(); } catch {}
         }
-        resolve(window.YT);
+        settleOk();
       };
-      const tag = document.createElement('script');
+      const timer = setTimeout(() => settleErr('yt-api-timeout'), 12000);
+      window.onYouTubeIframeAPIReady = onReady;
       tag.src = 'https://www.youtube.com/iframe_api';
       tag.async = true;
-      tag.onerror = () => {
-        clearTimeout(timer);
-        ytApiPromise = null;
-        reject(new Error('yt-api-failed'));
-      };
+      tag.onerror = () => settleErr('yt-api-failed');
       document.head.appendChild(tag);
     });
+    ytApiPromise = p;
   }
   return ytApiPromise;
 }
@@ -82,6 +100,7 @@ export function initMusicBot(ctx) {
   let clockSkewMs = 0;
 
   // Playback engine instances (lazy created, zero idle cost)
+  let playbackEpoch = 0;
   let activeTrackId = '';
   let activeProvider = '';
   let biliAudio = null;
@@ -108,7 +127,7 @@ export function initMusicBot(ctx) {
     return state.queue[state.currentIndex] || null;
   }
 
-  function expectedPosition() {
+  function expectedPosition(clamp = true) {
     const trk = currentTrack();
     if (!trk) return 0;
     const elapsed = state.playing
@@ -116,14 +135,16 @@ export function initMusicBot(ctx) {
       : 0;
     const raw = Math.max(0, (Number(state.position) || 0) + elapsed);
     const dur = Number(trk.duration || 0);
-    return dur > 0 ? Math.min(dur, raw) : raw;
+    return clamp && dur > 0 ? Math.min(dur, raw) : raw;
   }
 
   function effectiveVolume() {
     const r = getRoom();
     if (!r?.joined || r.deafened || r.serverDeafened || musicMuted) return 0;
     const master = typeof getMasterGain === 'function' ? Math.max(0, Math.min(1, Number(getMasterGain()))) : 1;
-    const duckMult = (musicDuckEnabled && isDucked) ? 0.42 : 1;
+    // The cross-origin iframe has no fractional volume control. Speech must
+    // never cross its mute threshold, since resuming means a full reload.
+    const duckMult = musicDuckEnabled && isDucked && activeProvider !== 'bilibili-embed' ? 0.42 : 1;
     return Math.max(0, Math.min(1, musicVol * master * duckMult));
   }
 
@@ -226,6 +247,7 @@ export function initMusicBot(ctx) {
   }
 
   function teardownEngines() {
+    playbackEpoch++;
     stopProgressTimer();
     if (duckTimer) { clearTimeout(duckTimer); duckTimer = null; }
     isDucked = false;
@@ -246,7 +268,10 @@ export function initMusicBot(ctx) {
         stopProgressTimer();
         return;
       }
-      updateProgressUI();
+      // Keep drift correction and end-of-track detection running even with the UI closed.
+      if (!document.hidden && !$('topVibePopover')?.hidden && !$('vibeTabMusic')?.hidden) {
+        updateProgressUI();
+      }
       if (!state.playing) return;
       // Gentle drift correction (>2.4s) so playback never stutters
       const target = expectedPosition();
@@ -256,7 +281,7 @@ export function initMusicBot(ctx) {
         }
       } else if (activeProvider === 'bilibili-embed') {
         const dur = Number(trk.duration || 0);
-        if (dur > 0 && target >= dur + 1.5 && activeTrackId === trk.id) {
+        if (dur > 0 && expectedPosition(false) >= dur + 1.5 && activeTrackId === trk.id) {
           sendWs({ type: 'music-cmd', action: 'track-ended', trackId: trk.id, playId: state.playId });
         }
       } else if (activeProvider === 'youtube' && ytPlayer && ytReady) {
@@ -273,10 +298,7 @@ export function initMusicBot(ctx) {
 
   function playBilibiliEmbed(trk, pos, shouldPlay) {
     destroyYtPlayer();
-    if (biliAudio) {
-      try { biliAudio.pause(); biliAudio.removeAttribute('src'); biliAudio.load(); } catch {}
-      biliAudio = null;
-    }
+    if (biliAudio) stopBiliAudio();
     activeProvider = 'bilibili-embed';
     inlineError = '';
     autoplayBlocked = false;
@@ -315,12 +337,25 @@ export function initMusicBot(ctx) {
     biliEmbedEl = host;
   }
 
-  async function playBilibiliTrack(trk, pos, shouldPlay) {
+  function startBiliAudio(audio) {
+    const epoch = playbackEpoch;
+    const settled = blocked => {
+      if (epoch !== playbackEpoch || audio !== biliAudio || !state.playing) return;
+      autoplayBlocked = blocked;
+      renderUI();
+    };
+    audio.play().then(() => settled(false), () => settled(true));
+  }
+
+  async function playBilibiliTrack(trk) {
     destroyYtPlayer();
+    stopBiliAudio();
+    const epoch = playbackEpoch;
     activeProvider = 'bilibili';
     const r = getRoom();
     if (!r?.session) return;
 
+    const current = () => epoch === playbackEpoch && getRoom() === r && r.joined && activeProvider === 'bilibili';
     let src = trk.streamUrl || '';
     if (!src && !trk.embedFallback && trk.url) {
       try {
@@ -328,6 +363,9 @@ export function initMusicBot(ctx) {
         if (res?.track?.streamUrl) src = res.track.streamUrl;
       } catch {}
     }
+    if (!current()) return;
+    const pos = expectedPosition();
+    const shouldPlay = state.playing;
     if (!src) {
       if (trk.bvid || trk.aid) {
         playBilibiliEmbed(trk, pos, shouldPlay);
@@ -350,31 +388,33 @@ export function initMusicBot(ctx) {
     const audio = biliAudio;
     const trackId = trk.id;
     audio.onended = () => {
-      if (activeTrackId === trackId && state.playing) {
+      if (current() && audio === biliAudio && state.playing) {
         sendWs({ type: 'music-cmd', action: 'track-ended', trackId, playId: state.playId });
       }
     };
     audio.onloadedmetadata = () => {
-      if (activeTrackId !== trackId) return;
+      if (!current() || audio !== biliAudio) return;
       const dur = Math.round(Number(audio.duration) || 0);
       if (dur > 0 && !trk.duration) {
         sendWs({ type: 'music-cmd', action: 'set-duration', trackId, duration: dur });
       }
     };
     audio.onerror = async () => {
-      if (activeTrackId !== trackId) return;
+      if (!current() || audio !== biliAudio) return;
       // Retry once with fresh signed Bilibili CDN URL in case cached URL expired
       if (biliRefreshTriedId !== trackId && trk.url && getRoom()?.session) {
         biliRefreshTriedId = trackId;
         try {
           const res = await apiFn('music/resolve', { url: trk.url, refreshOnly: true }, getRoom().session);
-          if (activeTrackId === trackId && res?.track?.streamUrl) {
+          if (!current() || audio !== biliAudio) return;
+          if (res?.track?.streamUrl) {
             trk.streamUrl = res.track.streamUrl;
-            playBilibiliTrack(trk, expectedPosition(), state.playing);
+            playBilibiliTrack(trk);
             return;
           }
         } catch {}
       }
+      if (!current() || audio !== biliAudio) return;
       // If direct audio failed (e.g. CDN expired or blocked), fall back seamlessly to official Bilibili embed player
       if (trk.bvid || trk.aid) {
         trk.streamUrl = '';
@@ -392,18 +432,12 @@ export function initMusicBot(ctx) {
     applyEffectiveVolume();
     if (pos > 0.5) {
       const applySeek = () => {
-        try { audio.currentTime = expectedPosition(); } catch {}
+        if (current() && audio === biliAudio) try { audio.currentTime = expectedPosition(); } catch {}
       };
       audio.addEventListener('loadedmetadata', applySeek, { once: true });
     }
     if (shouldPlay) {
-      audio.play().then(() => {
-        autoplayBlocked = false;
-        renderUI();
-      }).catch(() => {
-        autoplayBlocked = true;
-        renderUI();
-      });
+      startBiliAudio(audio);
     } else {
       audio.pause();
     }
@@ -415,7 +449,9 @@ export function initMusicBot(ctx) {
     inlineError = '';
     autoplayBlocked = false;
     const trackId = trk.id;
-    ytPendingLoad = { videoId: trk.videoId, startSeconds: Math.floor(pos), shouldPlay, trackId };
+    const epoch = playbackEpoch;
+    ytPendingLoad = { videoId: trk.videoId, trackId };
+    if (ytPlayer && !ytReady) return; // onReady consumes the latest request
 
     if (ytPlayer && ytReady) {
       try {
@@ -432,7 +468,8 @@ export function initMusicBot(ctx) {
 
     try {
       const YT = await loadYouTubeIframeApi();
-      if (activeTrackId !== trackId || activeProvider !== 'youtube') return;
+      if (epoch !== playbackEpoch || activeTrackId !== trackId || activeProvider !== 'youtube') return;
+      pos = expectedPosition();
       if (!ytMountEl) {
         ytMountEl = document.createElement('div');
         ytMountEl.id = 'musicYtHost';
@@ -452,7 +489,7 @@ export function initMusicBot(ctx) {
         height: '140',
         videoId: trk.videoId,
         playerVars: {
-          autoplay: shouldPlay ? 1 : 0,
+          autoplay: 0, // onReady checks current play/pause intent
           controls: 0,
           disablekb: 1,
           fs: 0,
@@ -464,7 +501,7 @@ export function initMusicBot(ctx) {
         },
         events: {
           onReady: ev => {
-            if (activeProvider !== 'youtube') return;
+            if (activeProvider !== 'youtube' || ytPlayer !== ev.target) return;
             ytReady = true;
             try {
               const iframe = ev.target.getIframe?.();
@@ -490,7 +527,9 @@ export function initMusicBot(ctx) {
             }
           },
           onStateChange: ev => {
-            if (activeProvider !== 'youtube') return;
+            if (activeProvider !== 'youtube' || ytPlayer !== ev.target) return;
+            const videoId = ev.target.getVideoData?.()?.video_id;
+            if (videoId && videoId !== currentTrack()?.videoId) return;
             const stCode = ev.data;
             if (stCode === 1) { // PLAYING
               clearTimeout(ytAutoplayWatch);
@@ -520,7 +559,7 @@ export function initMusicBot(ctx) {
             }
           },
           onError: ev => {
-            if (activeProvider !== 'youtube') return;
+            if (activeProvider !== 'youtube' || ytPlayer !== ev.target) return;
             const code = Number(ev?.data || 0);
             inlineError = (code === 101 || code === 150)
               ? tt('musicYtNoEmbed', '此 YouTube 影片禁止外部嵌入播放，請換一個連結')
@@ -530,7 +569,7 @@ export function initMusicBot(ctx) {
         },
       });
     } catch {
-      if (activeTrackId === trackId) {
+      if (epoch === playbackEpoch && activeTrackId === trackId) {
         inlineError = tt('musicYtErr', '無法載入 YouTube（需可存取 YouTube 的網路）');
         renderUI();
       }
@@ -546,13 +585,21 @@ export function initMusicBot(ctx) {
       return;
     }
 
-    ensureProgressTimer();
+    if (state.playing) ensureProgressTimer();
+    else stopProgressTimer();
     const pos = expectedPosition();
     const trackChanged = activeTrackId !== trk.id;
+    if (trackChanged || !state.playing) {
+      clearTimeout(duckTimer);
+      duckTimer = null;
+      isDucked = false;
+    }
     activeTrackId = trk.id;
 
     if (trackChanged) {
-      if (trk.provider === 'bilibili') playBilibiliTrack(trk, pos, state.playing);
+      playbackEpoch++;
+      biliRefreshTriedId = '';
+      if (trk.provider === 'bilibili') playBilibiliTrack(trk);
       else if (trk.provider === 'youtube') playYouTubeTrack(trk, pos, state.playing);
     } else if (trk.provider === 'bilibili' && activeProvider === 'bilibili-embed') {
       if (!state.playing) {
@@ -568,13 +615,7 @@ export function initMusicBot(ctx) {
         try { biliAudio.currentTime = pos; } catch {}
       }
       if (state.playing && biliAudio.paused) {
-        biliAudio.play().then(() => {
-          autoplayBlocked = false;
-          renderUI();
-        }).catch(() => {
-          autoplayBlocked = true;
-          renderUI();
-        });
+        startBiliAudio(biliAudio);
       } else if (!state.playing && !biliAudio.paused) {
         biliAudio.pause();
       }
@@ -616,19 +657,25 @@ export function initMusicBot(ctx) {
     const dur = Math.max(0, Number(trk.duration || 0));
     let pos = expectedPosition();
     if (activeProvider === 'bilibili' && biliAudio && biliAudio.readyState >= 1) {
-      pos = Number(biliAudio.currentTime || pos);
+      const current = Number(biliAudio.currentTime);
+      if (Number.isFinite(current) && current >= 0) pos = current;
     } else if (activeProvider === 'youtube' && ytPlayer && ytReady) {
       try {
         const ytPos = Number(ytPlayer.getCurrentTime?.());
         if (Number.isFinite(ytPos) && ytPos >= 0) pos = ytPos;
       } catch {}
     }
-    if (curEl) curEl.textContent = formatTime(pos);
-    if (durEl) durEl.textContent = dur > 0 ? formatTime(dur) : '--:--';
+    const elapsed = formatTime(pos);
+    const duration = dur > 0 ? formatTime(dur) : '--:--';
+    if (curEl && curEl.textContent !== elapsed) curEl.textContent = elapsed;
+    if (durEl && durEl.textContent !== duration) durEl.textContent = duration;
     if (seek && !seekingLocal) {
-      seek.max = String(dur > 0 ? dur : 100);
-      seek.value = String(dur > 0 ? Math.min(dur, Math.floor(pos)) : 0);
-      seek.disabled = !canControl() || dur <= 0;
+      const max = String(dur > 0 ? dur : 100);
+      const value = String(dur > 0 ? Math.min(dur, Math.floor(pos)) : 0);
+      const disabled = !canControl() || dur <= 0;
+      if (seek.max !== max) seek.max = max;
+      if (seek.value !== value) seek.value = value;
+      if (seek.disabled !== disabled) seek.disabled = disabled;
     }
   }
 
@@ -802,15 +849,17 @@ export function initMusicBot(ctx) {
     renderUI();
     try {
       const res = await apiFn('music/resolve', { url: raw }, r.session);
-      if (res?.track) {
+      if (getRoom() === r && r.joined && res?.track) {
         input.value = '';
         sendWs({ type: 'music-cmd', action: 'add', track: res.track });
       }
     } catch (err) {
-      inlineError = err?.message || tt('musicResolveErr', '連結解析失敗，請確認為有效 YouTube 或 B站 連結');
+      if (getRoom() === r) inlineError = err?.message || tt('musicResolveErr', '連結解析失敗，請確認為有效 YouTube 或 B站 連結');
     } finally {
-      resolving = false;
-      renderUI();
+      if (getRoom() === r) {
+        resolving = false;
+        renderUI();
+      }
     }
   }
 
@@ -912,7 +961,11 @@ export function initMusicBot(ctx) {
       duckChk.onchange = () => {
         musicDuckEnabled = Boolean(duckChk.checked);
         try { localStorage.setItem(MUSIC_DUCK_KEY, musicDuckEnabled ? '1' : '0'); } catch {}
-        if (!musicDuckEnabled) isDucked = false;
+        if (!musicDuckEnabled) {
+          clearTimeout(duckTimer);
+          duckTimer = null;
+          isDucked = false;
+        }
         applyEffectiveVolume();
       };
     }
@@ -931,8 +984,13 @@ export function initMusicBot(ctx) {
     renderUI();
   }
 
+  function needsSpeechLevels() {
+    return Boolean(musicDuckEnabled && state.playing && activeTrackId &&
+      activeProvider !== 'bilibili-embed' && effectiveVolume() > 0);
+  }
+
   function onSpeakingChanged(anySpeaking) {
-    if (!musicDuckEnabled || (!biliAudio && !ytPlayer)) return;
+    if (!needsSpeechLevels()) return;
     if (anySpeaking) {
       if (duckTimer) { clearTimeout(duckTimer); duckTimer = null; }
       if (!isDucked) {
@@ -981,6 +1039,7 @@ export function initMusicBot(ctx) {
   }
 
   function onLeaveRoom() {
+    resolving = false;
     state = { locked: false, queue: [], currentIndex: -1, playing: false, position: 0, updatedAt: 0, playId: 1, loopMode: 'list' };
     teardownEngines();
     renderUI();
@@ -991,6 +1050,7 @@ export function initMusicBot(ctx) {
     renderUI,
     handleWsMessage,
     onSpeakingChanged,
+    needsSpeechLevels,
     onVolumeOrDeafenChanged: () => applyEffectiveVolume(),
     onSpeakerChanged: () => applySpeakerSink(),
     onHostChanged: () => renderUI(),

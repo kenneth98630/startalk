@@ -7,7 +7,7 @@
 
 ---
 
-## Interface Preview (v1.4.0)
+## Interface Preview (v2.3.1)
 
 | Pastel Light Lobby | Monochrome Dark Lobby |
 | :---: | :---: |
@@ -23,7 +23,13 @@
 
 ---
 
-## 1. Features (v1.4.0)
+## 1. Features (v2.3.1)
+
+- **New v2.3.1 Redesigned UI & 18 Dual-State Anime Avatars**: Unified split-card lobby, full-width transparent topbar, 4-tier settings typography, and 18 built-in dual-state anime avatars (circular + pop-out stage portraits) with 12 built-in vector chat stickers across Pastel Light and Pure Graphite Dark themes.
+- **Local GTCRN AI Noise Suppression & Game Low-Resource Mode**: Runs neural speech enhancement locally in AudioWorklet WASM (auto-released when muted); includes **Game Low-Resource Mode** (pauses heavy effects & drops idle background screen-share to 5 FPS when unwatched) and **Background Audio-Only** mode for low-spec PCs.
+- **Discord-Style Live Network Health Indicator**: Always-visible topbar signal icon (green / amber / red / offline) with instant hover/tap breakdown of server RTT, media route RTT, jitter, and recent voice packet loss.
+- **Room-Synced Music Bot, Ambient Soundscapes & Interactive Spaces**: Paste YouTube or Bilibili links for room-synchronized playback with automatic voice ducking, toggleable ambient soundscapes, **2D Spatial Voice Seating**, and a shared **Tactical Board / Mini Gomoku** while waiting for matchmaking.
+- **Hardened Native Desktop & 147 Automated Tests**: Full session-scoped isolation for WASAPI per-window audio loopback, remote control (`rc-helper`), single-pass anti-cheat process scanner (`ac-watch`), GPU black-screen recovery, crash-recovery state sync, and 147 passing automated tests.
 
 - **New v1.4.0 iOS Native Hybrid Client (Free Apple ID Sideloadable)**: Keeps UI, chat, and screen-watching in `WKWebView` while offloading Agora voice to native Swift (`AgoraAudio_iOS` / `RtcBasic`) so you can **stay in voice chat while watching TikTok, YouTube, or Bilibili** without audio cutoff. Includes call/Siri/AirPods/background recovery; public builds prompt for your self-hosted server URL on every launch (zero hardcoded domains).
 - **Cross-Platform Quick Audio Device Switcher**: Right-click (desktop) or long-press (mobile) the Mic / Deafen buttons for both volume sliders and instant input/output switching (opens native iOS `AVRoutePickerView` & `availableInputs` on iPhone) without dropping microphone publish state.

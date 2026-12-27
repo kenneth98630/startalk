@@ -110,6 +110,81 @@ namespace StarTalkAudio {
     private const uint AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM = 0x80000000;
     private const uint AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY = 0x08000000;
     private const uint AUDCLNT_BUFFERFLAGS_SILENT = 0x00000002;
+    private const int AUDCLNT_S_BUFFER_EMPTY = 0x08890001;
+    private const int AUDCLNT_E_DEVICE_INVALIDATED = unchecked((int)0x88890004);
+
+    // Core capture-packet drain step: strictly Copy -> finally ReleaseBuffer (exactly once) -> Write.
+    // Separated into a pure helper so both production WASAPI loop and #if LOOPBACK_TEST_HARNESS exercise identical code.
+    internal enum PacketStepStatus {
+      Continue = 0,
+      Empty = 1,
+      DeviceInvalidated = 2,
+      CaptureError = 3,
+      WriteBroken = 4,
+    }
+
+    internal static PacketStepStatus DrainOnePacket(
+      IAudioCaptureClient capture,
+      Stream stdout,
+      ref byte[] buf,
+      ref byte[] silence
+    ) {
+      IntPtr dataPtr;
+      uint numFrames;
+      uint bufFlags;
+      ulong devPos;
+      ulong qpcPos;
+      int hr = capture.GetBuffer(out dataPtr, out numFrames, out bufFlags, out devPos, out qpcPos);
+      if (hr == AUDCLNT_S_BUFFER_EMPTY) {
+        return PacketStepStatus.Empty;
+      }
+      if (hr < 0) {
+        return hr == AUDCLNT_E_DEVICE_INVALIDATED
+          ? PacketStepStatus.DeviceInvalidated
+          : PacketStepStatus.CaptureError;
+      }
+
+      int byteCount = 0;
+      bool isSilent = false;
+      bool copySucceeded = false;
+      int releaseHr = 0;
+      try {
+        long rawBytes = (long)numFrames * 4L;
+        if (rawBytes > 0 && rawBytes <= int.MaxValue) {
+          byteCount = (int)rawBytes;
+          isSilent = (bufFlags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == IntPtr.Zero;
+          if (byteCount > buf.Length) {
+            buf = new byte[byteCount];
+            silence = new byte[byteCount];
+          }
+          if (!isSilent) {
+            Marshal.Copy(dataPtr, buf, 0, byteCount);
+          }
+        }
+        copySucceeded = true;
+      } finally {
+        releaseHr = capture.ReleaseBuffer(numFrames);
+      }
+
+      if (releaseHr < 0) {
+        return releaseHr == AUDCLNT_E_DEVICE_INVALIDATED
+          ? PacketStepStatus.DeviceInvalidated
+          : PacketStepStatus.CaptureError;
+      }
+      if (!copySucceeded || byteCount <= 0) {
+        return numFrames == 0 ? PacketStepStatus.Empty : PacketStepStatus.Continue;
+      }
+      try {
+        if (isSilent) {
+          stdout.Write(silence, 0, byteCount);
+        } else {
+          stdout.Write(buf, 0, byteCount);
+        }
+      } catch {
+        return PacketStepStatus.WriteBroken;
+      }
+      return PacketStepStatus.Continue;
+    }
 
     [DllImport("mmdevapi.dll", ExactSpelling = true, PreserveSig = true)]
     private static extern int ActivateAudioInterfaceAsync(
@@ -300,7 +375,6 @@ namespace StarTalkAudio {
         byte[] silence = new byte[48000 * 4];
         Stopwatch sw = Stopwatch.StartNew();
 
-        const int AUDCLNT_E_DEVICE_INVALIDATED = unchecked((int)0x88890004);
         var waitList = new System.Collections.Generic.List<IntPtr>();
         waitList.Add(hEvent);
         int parentIdx = -1;
@@ -319,42 +393,20 @@ namespace StarTalkAudio {
             break;
           }
 
+          bool writeBroken = false;
           while (packetFrames > 0) {
-            IntPtr dataPtr;
-            uint numFrames;
-            uint bufFlags;
-            ulong devPos;
-            ulong qpcPos;
-            hr = capture.GetBuffer(out dataPtr, out numFrames, out bufFlags, out devPos, out qpcPos);
-            if (hr < 0) {
-              if (hr == AUDCLNT_E_DEVICE_INVALIDATED) deviceInvalidated = true;
-              break;
-            }
-            try {
-              int byteCount = (int)(numFrames * 4);
-              if (byteCount > 0) {
-                if (byteCount > buf.Length) {
-                  buf = new byte[byteCount];
-                  silence = new byte[byteCount];
-                }
-                if ((bufFlags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || dataPtr == IntPtr.Zero) {
-                  stdout.Write(silence, 0, byteCount);
-                } else {
-                  Marshal.Copy(dataPtr, buf, 0, byteCount);
-                  stdout.Write(buf, 0, byteCount);
-                }
-              }
-            } catch {
-              capture.ReleaseBuffer(numFrames);
-              return 0;
-            }
-            capture.ReleaseBuffer(numFrames);
+            PacketStepStatus step = DrainOnePacket(capture, stdout, ref buf, ref silence);
+            if (step == PacketStepStatus.Empty) break;
+            if (step == PacketStepStatus.DeviceInvalidated) { deviceInvalidated = true; break; }
+            if (step == PacketStepStatus.CaptureError) break;
+            if (step == PacketStepStatus.WriteBroken) { writeBroken = true; break; }
             hr = capture.GetNextPacketSize(out packetFrames);
             if (hr < 0) {
               if (hr == AUDCLNT_E_DEVICE_INVALIDATED) deviceInvalidated = true;
               break;
             }
           }
+          if (writeBroken) return 0;
           if (deviceInvalidated) break;
           try { stdout.Flush(); } catch { break; }
         }
@@ -375,4 +427,161 @@ namespace StarTalkAudio {
       }
     }
   }
+
+#if LOOPBACK_TEST_HARNESS
+  // Zero-WASAPI unit test harness compiled ONLY with /define:LOOPBACK_TEST_HARNESS (never in production exe).
+  class FakeCaptureClient : IAudioCaptureClient {
+    public readonly System.Collections.Generic.List<string> Events = new System.Collections.Generic.List<string>();
+    public int NextGetHr = 0;
+    public uint NextFrames = 0;
+    public uint NextFlags = 0;
+    public IntPtr NextPtr = IntPtr.Zero;
+    public int NextReleaseHr = 0;
+    public int ReleaseCalls = 0;
+    public uint LastReleasedFrames = 0;
+
+    public int GetBuffer(out IntPtr ppData, out uint pNumFramesToRead, out uint pdwFlags, out ulong pu64DevicePosition, out ulong pu64QPCPosition) {
+      Events.Add("GetBuffer");
+      ppData = NextPtr;
+      pNumFramesToRead = NextFrames;
+      pdwFlags = NextFlags;
+      pu64DevicePosition = 0;
+      pu64QPCPosition = 0;
+      return NextGetHr;
+    }
+
+    public int ReleaseBuffer(uint NumFramesRead) {
+      ReleaseCalls++;
+      LastReleasedFrames = NumFramesRead;
+      Events.Add("ReleaseBuffer:" + NumFramesRead);
+      // Poison buffer right after ReleaseBuffer to prove Copy happened BEFORE ReleaseBuffer!
+      if (NextPtr != IntPtr.Zero && NextFrames > 0) {
+        byte[] poison = new byte[NextFrames * 4];
+        for (int i = 0; i < poison.Length; i++) poison[i] = 0xEE;
+        Marshal.Copy(poison, 0, NextPtr, poison.Length);
+      }
+      return NextReleaseHr;
+    }
+
+    public int GetNextPacketSize(out uint pNumFramesInNextPacket) {
+      pNumFramesInNextPacket = 0;
+      return 0;
+    }
+  }
+
+  class RecordingStream : MemoryStream {
+    public readonly System.Collections.Generic.List<string> Events;
+    public bool ThrowOnWrite = false;
+    public RecordingStream(System.Collections.Generic.List<string> events) { Events = events; }
+    public override void Write(byte[] buffer, int offset, int count) {
+      Events.Add("Write:" + count);
+      if (ThrowOnWrite) throw new IOException("broken-pipe");
+      base.Write(buffer, offset, count);
+    }
+  }
+
+  static class LoopbackHarnessMain {
+    static int Main(string[] args) {
+      byte[] buf = new byte[1920];
+      byte[] silence = new byte[1920];
+
+      // Case 1: Normal data -> Copy BEFORE ReleaseBuffer, ReleaseBuffer BEFORE Write, payload uncorrupted by post-release poison.
+      {
+        var cap = new FakeCaptureClient();
+        var rec = new RecordingStream(cap.Events);
+        byte[] sample = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+        IntPtr mem = Marshal.AllocHGlobal(sample.Length);
+        try {
+          Marshal.Copy(sample, 0, mem, sample.Length);
+          cap.NextPtr = mem;
+          cap.NextFrames = 2;
+          cap.NextFlags = 0;
+          var status = Program.DrainOnePacket(cap, rec, ref buf, ref silence);
+          if (status != Program.PacketStepStatus.Continue) { Console.Error.WriteLine("FAIL case1 status=" + status); return 1; }
+          if (cap.ReleaseCalls != 1) { Console.Error.WriteLine("FAIL case1 releaseCalls=" + cap.ReleaseCalls); return 1; }
+          string seq = string.Join(",", cap.Events.ToArray());
+          if (seq != "GetBuffer,ReleaseBuffer:2,Write:8") { Console.Error.WriteLine("FAIL case1 seq=" + seq); return 1; }
+          byte[] written = rec.ToArray();
+          for (int i = 0; i < sample.Length; i++) {
+            if (written[i] != sample[i]) { Console.Error.WriteLine("FAIL case1 byte[" + i + "]=" + written[i]); return 1; }
+          }
+        } finally {
+          Marshal.FreeHGlobal(mem);
+        }
+      }
+
+      // Case 2: AUDCLNT_S_BUFFER_EMPTY -> does not touch pointer, does not call ReleaseBuffer or Write.
+      {
+        var cap = new FakeCaptureClient();
+        var rec = new RecordingStream(cap.Events);
+        cap.NextGetHr = 0x08890001;
+        cap.NextPtr = new IntPtr(0x1234); // invalid non-null pointer must never be read
+        cap.NextFrames = 4;
+        var status = Program.DrainOnePacket(cap, rec, ref buf, ref silence);
+        if (status != Program.PacketStepStatus.Empty || cap.ReleaseCalls != 0 || rec.Length != 0) {
+          Console.Error.WriteLine("FAIL case2"); return 2;
+        }
+      }
+
+      // Case 3: 0 frames -> releases buffer(0) once, does not read pointer or write.
+      {
+        var cap = new FakeCaptureClient();
+        var rec = new RecordingStream(cap.Events);
+        cap.NextPtr = new IntPtr(0x1234);
+        cap.NextFrames = 0;
+        var status = Program.DrainOnePacket(cap, rec, ref buf, ref silence);
+        if (status != Program.PacketStepStatus.Empty || cap.ReleaseCalls != 1 || cap.LastReleasedFrames != 0 || rec.Length != 0) {
+          Console.Error.WriteLine("FAIL case3"); return 3;
+        }
+      }
+
+      // Case 4: SILENT flag -> does not read pointer, releases once, writes zero bytes.
+      {
+        var cap = new FakeCaptureClient();
+        var rec = new RecordingStream(cap.Events);
+        cap.NextPtr = IntPtr.Zero;
+        cap.NextFrames = 3;
+        cap.NextFlags = 0x00000002;
+        var status = Program.DrainOnePacket(cap, rec, ref buf, ref silence);
+        byte[] written = rec.ToArray();
+        if (status != Program.PacketStepStatus.Continue || cap.ReleaseCalls != 1 || written.Length != 12) {
+          Console.Error.WriteLine("FAIL case4"); return 4;
+        }
+        for (int i = 0; i < written.Length; i++) {
+          if (written[i] != 0) { Console.Error.WriteLine("FAIL case4 non-zero"); return 4; }
+        }
+      }
+
+      // Case 5: ReleaseBuffer returns AUDCLNT_E_DEVICE_INVALIDATED -> reports DeviceInvalidated and skips Write.
+      {
+        var cap = new FakeCaptureClient();
+        var rec = new RecordingStream(cap.Events);
+        cap.NextPtr = IntPtr.Zero;
+        cap.NextFrames = 2;
+        cap.NextFlags = 0x00000002;
+        cap.NextReleaseHr = unchecked((int)0x88890004);
+        var status = Program.DrainOnePacket(cap, rec, ref buf, ref silence);
+        if (status != Program.PacketStepStatus.DeviceInvalidated || cap.ReleaseCalls != 1 || rec.Length != 0) {
+          Console.Error.WriteLine("FAIL case5 status=" + status); return 5;
+        }
+      }
+
+      // Case 6: Broken pipe Write -> ReleaseBuffer already called exactly once before Write threw.
+      {
+        var cap = new FakeCaptureClient();
+        var rec = new RecordingStream(cap.Events) { ThrowOnWrite = true };
+        cap.NextPtr = IntPtr.Zero;
+        cap.NextFrames = 2;
+        cap.NextFlags = 0x00000002;
+        var status = Program.DrainOnePacket(cap, rec, ref buf, ref silence);
+        if (status != Program.PacketStepStatus.WriteBroken || cap.ReleaseCalls != 1) {
+          Console.Error.WriteLine("FAIL case6"); return 6;
+        }
+      }
+
+      Console.WriteLine("LOOPBACK_HARNESS_OK");
+      return 0;
+    }
+  }
+#endif
 }

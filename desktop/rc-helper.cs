@@ -54,6 +54,58 @@ namespace StarTalkRC {
     [DllImport("user32.dll")]
     static extern uint MapVirtualKey(uint uCode, uint uMapType);
 
+#if RC_TEST_HARNESS
+    static int testFailSendRemaining = 0;
+    static POINT testCursor = new POINT { X = 0, Y = 0 };
+    static long testNowMs = 0;
+    static long NowMs() { return testNowMs; }
+    static uint InjectInput(INPUT[] inputs) {
+      if (testFailSendRemaining > 0) {
+        testFailSendRemaining--;
+        Console.WriteLine("INJECT_FAIL|" + DescribeInput(inputs[0]));
+        Console.Out.Flush();
+        return 0;
+      }
+      if (inputs.Length > 0 && inputs[0].type == INPUT_MOUSE && (inputs[0].U.mi.dwFlags & MOUSEEVENTF_MOVE) != 0) {
+        // Approximate virtual desktop inverse for fake cursor tracking in harness
+        testCursor.X = (int)Math.Round((inputs[0].U.mi.dx / 65535.0) * 1919.0);
+        testCursor.Y = (int)Math.Round((inputs[0].U.mi.dy / 65535.0) * 1079.0);
+      }
+      Console.WriteLine("INJECT_OK|" + DescribeInput(inputs[0]));
+      Console.Out.Flush();
+      return (uint)inputs.Length;
+    }
+    static string DescribeInput(INPUT inp) {
+      if (inp.type == INPUT_KEYBOARD) {
+        bool up = (inp.U.ki.dwFlags & KEYEVENTF_KEYUP) != 0;
+        return "KEY|" + (up ? "UP" : "DOWN") + "|" + inp.U.ki.wVk;
+      }
+      return "MOUSE|" + inp.U.mi.dwFlags.ToString("X");
+    }
+    static bool QueryCursorPos(out POINT pt) { pt = testCursor; return true; }
+    static int QuerySystemMetrics(int idx) {
+      if (idx == 76 || idx == 77) return 0;
+      if (idx == 78) return 1920;
+      if (idx == 79) return 1080;
+      return 0;
+    }
+#else
+    static long NowMs() { return clock.ElapsedMilliseconds; }
+    static uint InjectInput(INPUT[] inputs) { return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))); }
+    static bool QueryCursorPos(out POINT pt) { return GetCursorPos(out pt); }
+    static int QuerySystemMetrics(int idx) { return GetSystemMetrics(idx); }
+#endif
+
+    static bool SendInputWithRetry(INPUT[] inputs, int maxAttempts = 3) {
+      for (int attempt = 0; attempt < maxAttempts; attempt++) {
+        if (InjectInput(inputs) > 0) return true;
+#if !RC_TEST_HARNESS
+        if (attempt + 1 < maxAttempts) Thread.Sleep(4);
+#endif
+      }
+      return false;
+    }
+
     [DllImport("user32.dll")]
     static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
 
@@ -107,10 +159,10 @@ namespace StarTalkRC {
     }
 
     static bool IsLocalUserControlling() {
-      long now = clock.ElapsedMilliseconds;
+      long now = NowMs();
       if (now < localYieldUntilMs) return true;
       POINT cur;
-      if (lastX != int.MinValue && GetCursorPos(out cur)) {
+      if (lastX != int.MinValue && QueryCursorPos(out cur)) {
         int dx = Math.Abs(cur.X - lastX);
         int dy = Math.Abs(cur.Y - lastY);
         if (dx > 12 || dy > 12) {
@@ -126,8 +178,8 @@ namespace StarTalkRC {
           lastY = int.MinValue;
           prevX = int.MinValue;
           prevY = int.MinValue;
-          ReleaseHeldButtonsLocked();
-          ReleaseHeldKeysLocked();
+          ReleaseHeldButtonsLocked(false);
+          ReleaseHeldKeysLocked(false);
           return true;
         }
       }
@@ -135,10 +187,10 @@ namespace StarTalkRC {
     }
 
     static void ToAbs(int px, int py, out int ax, out int ay, out int cx, out int cy) {
-      int vx = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
-      int vy = GetSystemMetrics(77); // SM_YVIRTUALSCREEN
-      int vw = Math.Max(1, GetSystemMetrics(78)); // SM_CXVIRTUALSCREEN
-      int vh = Math.Max(1, GetSystemMetrics(79)); // SM_CYVIRTUALSCREEN
+      int vx = QuerySystemMetrics(76); // SM_XVIRTUALSCREEN
+      int vy = QuerySystemMetrics(77); // SM_YVIRTUALSCREEN
+      int vw = Math.Max(1, QuerySystemMetrics(78)); // SM_CXVIRTUALSCREEN
+      int vh = Math.Max(1, QuerySystemMetrics(79)); // SM_CYVIRTUALSCREEN
       cx = Math.Max(vx, Math.Min(vx + vw - 1, px));
       cy = Math.Max(vy, Math.Min(vy + vh - 1, py));
       ax = (int)Math.Round(((cx - vx) * 65535.0) / Math.Max(1, vw - 1));
@@ -149,7 +201,7 @@ namespace StarTalkRC {
       int ax, ay, cx, cy;
       ToAbs(px, py, out ax, out ay, out cx, out cy);
       POINT before;
-      if (GetCursorPos(out before)) {
+      if (QueryCursorPos(out before)) {
         prevX = before.X;
         prevY = before.Y;
       } else {
@@ -161,7 +213,7 @@ namespace StarTalkRC {
       inp[0].U.mi.dx = ax;
       inp[0].U.mi.dy = ay;
       inp[0].U.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-      uint sent = SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+      uint sent = InjectInput(inp);
       if (sent == 0) {
         // UIPI blocked SendInput (e.g., over an elevated Admin window) — do NOT update lastX/lastY
         lastX = int.MinValue;
@@ -173,7 +225,7 @@ namespace StarTalkRC {
       // Record the intended clamped target coordinate so async SendInput delivery never false-triggers local yield.
       lastX = cx;
       lastY = cy;
-      lastSendMs = clock.ElapsedMilliseconds;
+      lastSendMs = NowMs();
       return true;
     }
 
@@ -193,13 +245,18 @@ namespace StarTalkRC {
         if (flag == 0) return;
 
         if (!down) {
-          // NEVER block MOUSEUP — always release held buttons cleanly
-          if (!heldButtons.Remove(button)) return;
-          if (!IsLocalUserControlling()) MoveRawLocked(px, py);
+          // Only release buttons this helper actually holds (never release local user's own button after yield!).
+          if (!heldButtons.Contains(button)) return;
+          bool localControlling = IsLocalUserControlling();
+          // Re-check after IsLocalUserControlling() because takeover calls ReleaseHeldButtonsLocked(false).
+          if (!heldButtons.Contains(button)) return;
+          if (!localControlling) MoveRawLocked(px, py);
           INPUT[] upInp = new INPUT[1];
           upInp[0].type = INPUT_MOUSE;
           upInp[0].U.mi.dwFlags = flag;
-          SendInput(1, upInp, Marshal.SizeOf(typeof(INPUT)));
+          if (SendInputWithRetry(upInp, 3)) {
+            heldButtons.Remove(button);
+          }
           return;
         }
 
@@ -208,7 +265,7 @@ namespace StarTalkRC {
         INPUT[] inp = new INPUT[1];
         inp[0].type = INPUT_MOUSE;
         inp[0].U.mi.dwFlags = flag;
-        if (SendInput(1, inp, Marshal.SizeOf(typeof(INPUT))) > 0) {
+        if (InjectInput(inp) > 0) {
           heldButtons.Add(button);
         }
       }
@@ -223,14 +280,14 @@ namespace StarTalkRC {
           inp[0].type = INPUT_MOUSE;
           inp[0].U.mi.mouseData = unchecked((uint)dy);
           inp[0].U.mi.dwFlags = MOUSEEVENTF_WHEEL;
-          SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+          InjectInput(inp);
         }
         if (dx != 0) {
           INPUT[] inp = new INPUT[1];
           inp[0].type = INPUT_MOUSE;
           inp[0].U.mi.mouseData = unchecked((uint)dx);
           inp[0].U.mi.dwFlags = MOUSEEVENTF_HWHEEL;
-          SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+          InjectInput(inp);
         }
       }
     }
@@ -252,20 +309,32 @@ namespace StarTalkRC {
           bool altHeld = heldKeys.Contains(0x12) || heldKeys.Contains(0xA4) || heldKeys.Contains(0xA5);
           if (vk == 0x2E && ctrlHeld && altHeld) return;
           if (vk == 0x4C && (heldKeys.Contains(0x5B) || heldKeys.Contains(0x5C))) return;
-          heldKeys.Add(vk);
-        } else {
-          // Always allow KEYUP even if local user moved mouse or modifiers changed
+          uint flags = IsExtended(vk) ? KEYEVENTF_EXTENDEDKEY : 0u;
+          ushort scan = (ushort)(MapVirtualKey(vk, 0) & 0xFFFF);
+          INPUT[] inp = new INPUT[1];
+          inp[0].type = INPUT_KEYBOARD;
+          inp[0].U.ki.wVk = vk;
+          inp[0].U.ki.wScan = scan;
+          inp[0].U.ki.dwFlags = flags;
+          // Record held key ONLY when SendInput actually succeeds!
+          if (InjectInput(inp) > 0) {
+            heldKeys.Add(vk);
+          }
+          return;
+        }
+
+        // Only release keys actually held by this helper (never release local user's own keys!).
+        if (!heldKeys.Contains(vk)) return;
+        uint upFlags = KEYEVENTF_KEYUP | (IsExtended(vk) ? KEYEVENTF_EXTENDEDKEY : 0u);
+        ushort upScan = (ushort)(MapVirtualKey(vk, 0) & 0xFFFF);
+        INPUT[] upInp = new INPUT[1];
+        upInp[0].type = INPUT_KEYBOARD;
+        upInp[0].U.ki.wVk = vk;
+        upInp[0].U.ki.wScan = upScan;
+        upInp[0].U.ki.dwFlags = upFlags;
+        if (SendInputWithRetry(upInp, 3)) {
           heldKeys.Remove(vk);
         }
-        uint flags = down ? 0u : KEYEVENTF_KEYUP;
-        if (IsExtended(vk)) flags |= KEYEVENTF_EXTENDEDKEY;
-        ushort scan = (ushort)(MapVirtualKey(vk, 0) & 0xFFFF);
-        INPUT[] inp = new INPUT[1];
-        inp[0].type = INPUT_KEYBOARD;
-        inp[0].U.ki.wVk = vk;
-        inp[0].U.ki.wScan = scan;
-        inp[0].U.ki.dwFlags = flags;
-        SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
       }
     }
 
@@ -282,29 +351,30 @@ namespace StarTalkRC {
             pair[1].type = INPUT_KEYBOARD; pair[1].U.ki.wScan = low; pair[1].U.ki.dwFlags = KEYEVENTF_UNICODE;
             pair[2].type = INPUT_KEYBOARD; pair[2].U.ki.wScan = ch; pair[2].U.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
             pair[3].type = INPUT_KEYBOARD; pair[3].U.ki.wScan = low; pair[3].U.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-            SendInput(4, pair, Marshal.SizeOf(typeof(INPUT)));
+            InjectInput(pair);
           } else {
             INPUT[] inp = new INPUT[2];
             inp[0].type = INPUT_KEYBOARD; inp[0].U.ki.wScan = ch; inp[0].U.ki.dwFlags = KEYEVENTF_UNICODE;
             inp[1].type = INPUT_KEYBOARD; inp[1].U.ki.wScan = ch; inp[1].U.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-            SendInput(2, inp, Marshal.SizeOf(typeof(INPUT)));
+            InjectInput(inp);
           }
         }
       }
     }
 
-    static void ReleaseHeldButtonsLocked() {
+    static void ReleaseHeldButtonsLocked(bool forceClear) {
       foreach (string btn in new List<string>(heldButtons)) {
         uint flag = btn == "left" ? MOUSEEVENTF_LEFTUP : (btn == "right" ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_MIDDLEUP);
         INPUT[] inp = new INPUT[1];
         inp[0].type = INPUT_MOUSE;
         inp[0].U.mi.dwFlags = flag;
-        SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+        if (SendInputWithRetry(inp, 3) || forceClear) {
+          heldButtons.Remove(btn);
+        }
       }
-      heldButtons.Clear();
     }
 
-    static void ReleaseHeldKeysLocked() {
+    static void ReleaseHeldKeysLocked(bool forceClear) {
       foreach (ushort vk in new List<ushort>(heldKeys)) {
         uint flags = KEYEVENTF_KEYUP | (IsExtended(vk) ? KEYEVENTF_EXTENDEDKEY : 0u);
         ushort scan = (ushort)(MapVirtualKey(vk, 0) & 0xFFFF);
@@ -313,21 +383,23 @@ namespace StarTalkRC {
         inp[0].U.ki.wVk = vk;
         inp[0].U.ki.wScan = scan;
         inp[0].U.ki.dwFlags = flags;
-        SendInput(1, inp, Marshal.SizeOf(typeof(INPUT)));
+        if (SendInputWithRetry(inp, 3) || forceClear) {
+          heldKeys.Remove(vk);
+        }
       }
-      heldKeys.Clear();
     }
 
-    static void ReleaseAll() {
+    static void ReleaseAll(bool finalShutdown = false) {
       lock (syncLock) {
-        ReleaseHeldKeysLocked();
-        ReleaseHeldButtonsLocked();
+        ReleaseHeldKeysLocked(finalShutdown);
+        ReleaseHeldButtonsLocked(finalShutdown);
         lastX = int.MinValue;
         lastY = int.MinValue;
         prevX = int.MinValue;
         prevY = int.MinValue;
         lastSendMs = 0;
-        localYieldUntilMs = 0;
+        // Preserve localYieldUntilMs on ordinary releaseAll so remote peers cannot bypass local takeover yield!
+        if (finalShutdown) localYieldUntilMs = 0;
       }
     }
 
@@ -417,13 +489,29 @@ namespace StarTalkRC {
                 Text(GetStr(ev, "text", ""));
                 break;
               case "releaseAll":
-                ReleaseAll();
+                ReleaseAll(false);
                 break;
+#if RC_TEST_HARNESS
+              case "_testFailNext":
+                testFailSendRemaining = GetInt(ev, "count", 1);
+                break;
+              case "_testSetCursor":
+                testCursor.X = GetInt(ev, "x", 0);
+                testCursor.Y = GetInt(ev, "y", 0);
+                break;
+              case "_testAdvanceMs":
+                testNowMs += GetInt(ev, "ms", 0);
+                break;
+              case "_testDump":
+                Console.WriteLine("STATE|keys=" + heldKeys.Count + "|btns=" + heldButtons.Count + "|yieldUntil=" + localYieldUntilMs + "|now=" + testNowMs);
+                Console.Out.Flush();
+                break;
+#endif
             }
           } catch {}
         }
       } finally {
-        ReleaseAll();
+        ReleaseAll(true);
       }
       return 0;
     }

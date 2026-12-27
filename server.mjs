@@ -381,6 +381,7 @@ async function route(owner, req, res) {
         sessions.set(id, { member, nickname, avatar, avatarBg, roomCode: code, channel: rm.channel, seen: Date.now(), lastSample: 0 });
         return json(res, {
           session: id,
+          chatWebSocket: false,
           member,
           nickname,
           avatar,
@@ -415,6 +416,7 @@ async function route(owner, req, res) {
         sessions.set(id, { member, nickname, avatar, avatarBg, roomCode, channel: targetChannel, seen: Date.now(), lastSample: 0 });
         return json(res, {
           session: id,
+          chatWebSocket: false,
           member,
           nickname,
           avatar,

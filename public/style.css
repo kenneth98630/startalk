@@ -11622,3 +11622,83 @@ html[data-theme] body.discord-shell[data-joined="true"] #stopShare[hidden],
 html[data-theme] body.discord-shell[data-joined="true"] #rightDrawer[hidden] {
   display: none !important;
 }
+
+/* Connection pill and transient mouse preview share the same readout. */
+#roomEngine #netSignal {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--pl-muted);
+  transition: color .18s ease;
+}
+#roomEngine #netSignal[data-state="good"] { color: #23b989; }
+#roomEngine #netSignal[data-state="fair"] { color: #e8a023; }
+#roomEngine #netSignal[data-state="bad"] { color: #f35b79; }
+#netSignal rect { transition: opacity .18s ease; }
+#netSignal[data-state="fair"] rect:last-child,
+#netSignal[data-state="bad"] rect:not(:first-child),
+#netSignal:is([data-state="offline"],[data-state="down"],[data-state="waiting"]) rect { opacity: .28; }
+#netSignal:not([data-state="offline"],[data-state="down"]) path { display: none; }
+html[data-theme] body.discord-shell[data-joined="true"] .app-bar #roomEngine:not([hidden]) { display: block !important; }
+#roomEngine .engine-popover {
+  width: min(272px, 94vw);
+  max-height: calc(100dvh - 82px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#netReadout {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: var(--pl-fg);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: start;
+  white-space: normal;
+}
+#roomEngine #netReadout { padding: 2px 3px 10px; border-bottom: 1px solid var(--pl-border-strong); }
+#netReadout strong { font-size: 14px; margin-bottom: 3px; }
+#netReadout div { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+#netReadout span { color: var(--pl-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#netReadout b { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; }
+#netReadout p { margin: 4px 0 0; color: var(--pl-muted); font-size: 11px; }
+#netReadout.net-peek {
+  position: fixed;
+  z-index: 1001;
+  box-sizing: border-box;
+  pointer-events: none;
+  width: min(254px, 94vw);
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: var(--pl-popover-bg);
+  border: 1px solid var(--pl-border-strong);
+  box-shadow: var(--pl-shadow);
+}
+@media (prefers-reduced-motion: no-preference) {
+  #netReadout.net-peek { animation: net-in .14s ease-out; }
+  @keyframes net-in { from { opacity: 0; transform: translateY(-3px); } }
+}
+@media (max-width: 440px) {
+  html[data-theme] body.discord-shell[data-joined="true"] #roomEngine .engine-pill #roomEngineBadge { display: none !important; }
+  html[data-theme] body.discord-shell[data-joined="true"] .app-bar #roomEngine .engine-pill { width: 38px !important; padding: 0 !important; }
+}
+
+
+@media (max-width: 400px) {
+  html[data-theme] body.discord-shell[data-joined="true"] .app-bar #topMoreWrap,
+  html[data-theme] body.discord-shell[data-joined="true"] .app-bar #toggleChat { margin-inline: 0 !important; }
+}
+@media (max-width: 350px) {
+  html[data-theme] body.discord-shell[data-joined="true"] .app-bar .app-location { display: none !important; }
+  html[data-theme] body.discord-shell[data-joined="true"] .app-bar .app-bar-inner {
+    justify-content: space-between !important;
+    gap: 2px !important;
+    padding-inline: 6px !important;
+  }
+}
+@media (max-width: 740px), (max-height: 540px) and (orientation: landscape) {
+  html[data-theme] body.discord-shell[data-joined="true"] .app-bar #roomEngine .engine-popover {
+    top: calc(env(safe-area-inset-top) + 56px) !important;
+    max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 94px) !important;
+  }
+}
