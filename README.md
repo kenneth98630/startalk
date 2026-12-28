@@ -1,15 +1,15 @@
 <p align="right"><strong>English</strong> | <a href="./README.zh-TW.md">繁體中文</a> | <a href="./README.zh-CN.md">简体中文</a></p>
 
-# StarTalk (星語) — Private Voice, 1080p60 Screen Share & Real-Time Chat Room
+# StarTalk (星語) — Private Voice, 1080p60 Screen Share & Hangout Room
 
-> A lightweight, self-hosted private voice & screen-sharing room powered by **Cloudflare Workers + Durable Objects**.  
-> **No VPS or external database required** — deploy in 5 minutes, configure engines via the built-in web UI, and hot-switch between **Cloudflare SFU**, **WebRTC P2P + TURN**, and **Agora RTC** without leaving the room.
+> A lightweight, self-hosted private voice, 1080p60 screen-sharing, and hangout room built on **Cloudflare Workers + Durable Objects** (zero VPS, zero external database).  
+> Deploy in 5 minutes, configure engines in the browser via `/setup.html`, and hot-switch between **Cloudflare SFU**, **WebRTC P2P + TURN**, and **Agora RTC** without leaving the room.
 
 ---
 
-## Interface Preview (v2.3.1)
+## Interface Preview (`v2.3.1`)
 
-| Pastel Light Lobby | Monochrome Dark Lobby |
+| Pastel Light Lobby | Pure Graphite Dark Lobby |
 | :---: | :---: |
 | ![StarTalk Light Lobby](./docs/screenshots/lobby-light.jpg) | ![StarTalk Dark Lobby](./docs/screenshots/lobby-dark.jpg) |
 
@@ -17,62 +17,66 @@
 | :---: | :---: |
 | ![StarTalk Voice Room & Chat](./docs/screenshots/room-chat-dark.jpg) | ![StarTalk Screen-Share Stage](./docs/screenshots/room-stage-light.jpg) |
 
-| Full-Page Audio/Video Settings & Mic Test | Mobile 2-Row Topbar & 16:9 Stage |
+| Full-Page Settings, AI Denoise & Mic Test | Mobile Compact Topbar & 16:9 Stage |
 | :---: | :---: |
 | ![StarTalk Settings](./docs/screenshots/settings-dark.jpg) | <img src="./docs/screenshots/mobile-room-dark.jpg" alt="StarTalk Mobile Live Stage" width="240" /> |
 
 ---
 
-## 1. Features (v2.3.1)
+## 1. Key Features
 
-- **New v2.3.1 Redesigned UI & 18 Dual-State Anime Avatars**: Unified split-card lobby, full-width transparent topbar, 4-tier settings typography, and 18 built-in dual-state anime avatars (circular + pop-out stage portraits) with 12 built-in vector chat stickers across Pastel Light and Pure Graphite Dark themes.
-- **Local GTCRN AI Noise Suppression & Game Low-Resource Mode**: Runs neural speech enhancement locally in AudioWorklet WASM (auto-released when muted); includes **Game Low-Resource Mode** (pauses heavy effects & drops idle background screen-share to 5 FPS when unwatched) and **Background Audio-Only** mode for low-spec PCs.
-- **Discord-Style Live Network Health Indicator**: Always-visible topbar signal icon (green / amber / red / offline) with instant hover/tap breakdown of server RTT, media route RTT, jitter, and recent voice packet loss.
-- **Room-Synced Music Bot, Ambient Soundscapes & Interactive Spaces**: Paste YouTube or Bilibili links for room-synchronized playback with automatic voice ducking, toggleable ambient soundscapes, **2D Spatial Voice Seating**, and a shared **Tactical Board / Mini Gomoku** while waiting for matchmaking.
-- **Hardened Native Desktop & 147 Automated Tests**: Full session-scoped isolation for WASAPI per-window audio loopback, remote control (`rc-helper`), single-pass anti-cheat process scanner (`ac-watch`), GPU black-screen recovery, crash-recovery state sync, and 147 passing automated tests.
+### Voice, Audio & AI Noise Suppression
+- **Three Hot-Switchable Media Engines**: Pick on room creation or let the host hot-switch mid-call without dropping chat:
+  - **Cloudflare SFU (`cf`)**: Free **1,000 GB/month** tier; publisher uploads one stream for all viewers.
+  - **WebRTC P2P + TURN (`p2p`)**: Ultra-low latency mesh for 2–4 people with fixed-slot transceiver reuse, on-demand stream subscription, and Cloudflare TURN fallback.
+  - **Agora RTC (`agora`, optional)**: Free **10,000 minutes/month** regional edge fallback for challenging cross-network routes; SDK is lazy-loaded on demand.
+- **Local GTCRN AI Deep Noise Suppression**: Runs neural speech enhancement locally in AudioWorklet WASM to strip keyboard clicks and background noise, automatically releasing resources when muted.
+- **Discord-Style Network Signal Indicator**: Always-visible topbar signal icon (green / amber / red / offline) with hover or tap breakdown of server RTT, media route RTT, voice jitter, and recent packet loss.
+- **Fast Audio Control & Mic Test**: Split bottom Mic / Deafen pills with dedicated dropdown arrows (plus right-click / long-press) for instant volume sliders and input/output switching; built-in loopback mic test in Settings auto-mutes room voice while testing.
 
-- **New v1.4.0 iOS Native Hybrid Client (Free Apple ID Sideloadable)**: Keeps UI, chat, and screen-watching in `WKWebView` while offloading Agora voice to native Swift (`AgoraAudio_iOS` / `RtcBasic`) so you can **stay in voice chat while watching TikTok, YouTube, or Bilibili** without audio cutoff. Includes call/Siri/AirPods/background recovery; public builds prompt for your self-hosted server URL on every launch (zero hardcoded domains).
-- **Cross-Platform Quick Audio Device Switcher**: Right-click (desktop) or long-press (mobile) the Mic / Deafen buttons for both volume sliders and instant input/output switching (opens native iOS `AVRoutePickerView` & `availableInputs` on iPhone) without dropping microphone publish state.
-- **Host Moderation & Chat Upgrades**: Host right-click **Server Mute / Server Deafen** (persists across reconnects), **12 built-in anime avatar presets**, chat **Reply quoting**, and image stickers in host desktop danmaku overlays.
-- **Full-Platform v1.4.0 Performance & Stability Overhaul**:
-  - **Web & Worker**: On-demand lazy-loading of the 1.63 MB Agora SDK, non-blocking fonts, mobile GPU blur cleanup, 3-second Wi-Fi/5G half-open reconnect & ICE Restart, 8 SQLite secondary indexes, and throttled 60Hz remote-control/laser-pen state persistence.
-  - **Windows Desktop**: Persistent native C# anti-cheat watcher (`ac-watch.exe` via `CreateToolhelp32Snapshot`, eliminating 1.5s `tasklist.exe` micro-stutters in games), incremental DOM-diff voice overlay, idle 4K Canvas VRAM release, and automatic DoH fallback.
-- **Dual-Theme UI & Custom SFX**: Pastel Light and Monochrome Graphite Dark modes with bidirectional drawer/popover transitions, monochrome Sound Lab waveform, custom Web Audio SFX, and a universal `100dvh` mobile layout with single-row remote-control bar placed cleanly below the 16:9 stream.
+### 1080p60 Screen Sharing & Gaming Performance
+- **4-Stream Multi-View & Hardware Encoding**: Watch up to 4 concurrent screen shares (480p–1080p60, H.264 hardware encoding preferred) with independent audio focus, hover-to-expand, **live viewer avatars badge**, **Picture-in-Picture**, **cursor-centered zoom (1×–4×)**, **1-click clipboard screenshot**, and **15-second highlight clip buffer**.
+- **Game Low-Resource Mode & Background Audio-Only**: Built for low-spec PCs gaming while in voice chat — pauses heavy visual effects, reduces background sampling, drops unwatched P2P background capture to 5 FPS, and optionally parks incoming video decode while keeping voice and stream audio active.
+- **Adaptive Quality & Viewer Tools**: Optional weak-network auto quality step-down/recovery, multi-color live **laser pen annotations**, floating **named danmaku**, and **Remote Control** with host approval, IME input, mobile quick keys, and instant `Ctrl+Alt+Backspace` abort.
 
-- **Three Interchangeable WebRTC Engines (selectable on room creation & hot-switchable in-room by host)**:
-  - **Cloudflare SFU (`cf`)**: Free **1,000 GB/month** tier; publisher uploads once regardless of viewer count.
-  - **WebRTC P2P + TURN (`p2p`)**: Ultra-low latency direct mesh for 2–4 people with on-demand stream subscription and Cloudflare TURN fallback.
-  - **Agora RTC (`agora`, optional)**: Free **10,000 minutes/month** regional edge fallback for challenging networks.
-- **4-Stream Multi-View Grid & On-Demand Watching**: Watch up to 4 concurrent screen shares side-by-side (auto-centered 3-stream layout) with independent per-tile audio focus and hover-to-expand.
-- **Discord-Style Mic Test & Quick Volume Popovers**: Built-in loopback mic test with live level meter (auto-mutes room mic while testing); right-click or long-press the bottom Mic / Deafen pills for frosted volume sliders.
-- **Resilient Sessions & iOS PWA Polish**: Same-device `clientId` takeover (preserves host status with `4009` anti-reconnect loop), 65s WebSocket heartbeat zombie pruning, and iOS Safari/PWA Web Audio `GainNode` volume control & background keep-alive.
-- **Remote Control**: Viewers can request remote control of the host's screen (with explicit host approval), supporting mouse/keyboard input, IME text input, and mobile quick-key controls. Hosts can instantly abort anytime with `Ctrl+Alt+Backspace`.
-- **WASAPI Per-Window Audio Isolation (Windows Desktop)**: Capture audio from **only the shared game or application window** (isolating voice chat and other apps), complete with stream audio gain control.
-- **Live Laser Pen & Named Danmaku Overlay**: Viewers can draw multi-color laser pointer annotations on the stream (right-click / long-press to switch colors) and send named floating danmaku—optionally rendered as a click-through overlay directly on the host's desktop.
-- **Anti-Cheat Safe Mode**: Automatically detects active anti-cheat games and pauses remote control, click-through desktop overlays, and per-process audio hooks so gaming stays safe; automatically resumes once the game closes.
-- **Viewer & Voice Controls**: 480p–1080p60 presets, **Picture-in-Picture (PiP)**, **cursor-centered mouse wheel zoom** (1x–4x with drag-to-pan), Fit/Fill toggle, **1-click screenshot to clipboard**, and **Global Mic Toggle Hotkey**.
-- **Host Controls & Real-Time Chat**: 6-digit invite codes, one-click direct invite links, **Lock/Unlock Room**, **Kick Member**, and **Close Room**; WebSocket text chat with `@mention` autocomplete, 12 built-in vector stickers, drag-and-drop / paste image & file sharing (up to 10 MB), and full-screen image lightbox.
-- **Built-in Visual Setup Wizard (`/setup.html`)**: Configure Cloudflare SFU, TURN, and Agora credentials directly in your browser—no manual secret commands needed.
+### Hangout Spaces, Music & Chat
+- **Room-Synced Music Bot & Ambient Soundscapes**: Paste YouTube or Bilibili links for room-synchronized listening (queue persisted in SQLite across Worker hibernation) with **automatic voice ducking**, plus toggleable ambient soundscapes.
+- **2D Spatial Voice & Mini-Games**: Switch into **2D Spatial Seating** (drag avatars for stereo distance attenuation & shout mode) or open the shared **Tactical Board / Mini Gomoku** while waiting for matchmaking.
+- **Cross-Device Handoff**: Generate a 30-second silent handoff token to move your active session seamlessly between PC and phone.
+- **Rich Real-Time Chat**: WebSocket chat with `@mention` autocomplete, **reply quoting**, 12 built-in vector stickers, drag/paste image & file uploads (up to 10 MB with atomic staging and lightbox preview), and windowed rendering for long sessions.
+- **Dual-Theme Design & Avatars**: Pastel Light and Pure Graphite Dark themes, unified split-card lobby, full-width seamless topbar, **18 dual-state anime avatar presets** (circular + pop-out portraits), custom avatar upload, and Web Audio UI sound effects.
+
+### Cross-Platform Clients & Native Safety
+- **Windows Desktop (`desktop/`, Electron)**:
+  - **WASAPI Per-Window Audio Isolation (`audio-loopback.exe`)**: Captures audio only from the shared game/app window (isolating voice chat) with fail-closed privacy protection so system audio never leaks on failure.
+  - **Single-Pass Anti-Cheat Safe Mode (`ac-watch.exe`)**: Persistent native process scanner (`CreateToolhelp32Snapshot`) that detects anti-cheat games without micro-stutters, automatically pausing remote control, desktop overlays, and per-process audio hooks while also reporting foreground game presence.
+  - **Sandboxed Desktop Overlays & GPU Recovery**: Click-through desktop voice HUD and danmaku/laser overlay with deterministic ready ACK and crash self-recovery, global mic hotkey, and automatic GPU black-screen recovery.
+- **iOS Native Hybrid Client (`ios/`, Free Apple ID Sideloadable)**: Keeps UI, chat, and screen watching in `WKWebView` while running Agora voice natively in Swift (`AgoraAudio_iOS` / `RtcBasic`) so voice stays alive while browsing TikTok, YouTube, or Bilibili. Public builds prompt for your server URL on launch (zero hardcoded domains).
+- **Android Client (`android/`)** & **Mobile PWA**: Responsive `100dvh` mobile layout with compact topbar and native audio route switching.
+
+### Architecture, Moderation & Reliability
+- **Host Controls & Resilient Sessions**: 6-digit invite codes, one-click invite links, **Lock Room**, **Server Mute / Server Deafen** (persisted across reconnects), **Kick Member**, and **Close Room**; same-device `clientId` takeover, crash-recovery state sync, and 3-second network switch self-healing.
+- **Built-in Visual Setup Wizard (`/setup.html`)** & **147 Automated Tests**: Configure Cloudflare SFU, TURN, and Agora credentials in your browser; backed by 147 automated tests covering Worker SQLite storage, RTC races, native C# helpers, and long-session memory bounds.
 
 ---
 
 ## System Architecture
 
 ```mermaid
-%%{init: {'flowchart': {'htmlLabels': false, 'nodeSpacing': 36, 'rankSpacing': 54, 'padding': 16}}}%%
+%%{init: {'flowchart': {'htmlLabels': false, 'nodeSpacing': 34, 'rankSpacing': 50, 'padding': 16}}}%%
 flowchart TB
   subgraph Clients["Cross-Platform Clients"]
     direction LR
-    WEB["Web / Mobile PWA\nES Modules · 100dvh\n4-Stream Multi-View"]
-    WIN["Windows Desktop\nElectron · WASAPI Loopback\nrc-helper · ac-watch\nSandboxed Overlays"]
+    WEB["Web / Mobile PWA\nNative ESM · GTCRN AI WASM\n4-Stream · Music · 2D Spatial"]
+    WIN["Windows Desktop (Electron)\nrc-controller · loopback-controller\nstage-overlay · ac-watch"]
     IOS["iOS Native Hybrid\nWKWebView UI & Watch\nNative AgoraAudio_iOS\nBackground Voice Mix"]
   end
 
   subgraph Edge["Cloudflare Edge"]
     direction TB
-    WORKER["Cloudflare Worker\nStatic Assets · Token API\n/setup.html Wizard"]
-    DO["Durable Object: RoomHub\nWS Hibernation\nSignaling · Chat · RC"]
-    SQLITE[("Embedded SQLite\nRooms · Sessions · Mod\nMessages · 10MB Files")]
+    WORKER["Cloudflare Worker\nStatic Assets · Token & Proxy API\n/setup.html Setup Wizard"]
+    DO["Durable Object: RoomHub\nWS Hibernation · Session Cache\nSignaling · Chat · Music · RC"]
+    SQLITE[("Embedded SQLite\nRooms · Sessions · Mod · Music\nMessages · Atomic 10MB Files")]
     WORKER --> DO
     DO <--> SQLITE
   end
@@ -80,7 +84,7 @@ flowchart TB
   subgraph Media["Hot-Switchable Media Engines"]
     direction TB
     SFU["Cloudflare Calls SFU\n1,000 GB/mo Free\nMulti-Viewer Stream"]
-    P2P["WebRTC P2P + TURN\nUltra-Low Latency\nOn-Demand Subscribe"]
+    P2P["WebRTC P2P + TURN\nFixed-Slot Reuse · On-Demand\nLow-Latency Mesh"]
     AGORA["Agora RTC (Optional)\n10,000 min/mo Free\niOS Native Voice"]
   end
 
@@ -96,16 +100,15 @@ flowchart TB
 
 ---
 
-## 2. Deployment Guide (Pick Either Option)
+## 2. Quick Deployment
 
-### Option A (Recommended): Deploy to Cloudflare Workers (24/7 Cloud Hosting)
+### Option A (Recommended): Deploy to Cloudflare Workers (24/7 Cloud)
 
 #### Prerequisites
 1. A free [Cloudflare account](https://dash.cloudflare.com/sign-up).
-2. [Node.js (v20+ recommended)](https://nodejs.org/) installed on your computer.
+2. [Node.js v22+](https://nodejs.org/) installed locally.
 
 #### Step 1: Clone & Deploy
-Run these commands in your terminal:
 ```bash
 git clone https://github.com/kenneth98630/startalk.git
 cd startalk
@@ -113,72 +116,66 @@ npm install
 npx wrangler login
 npx wrangler deploy
 ```
-> Wrangler will open your browser to authorize Cloudflare, then print your live HTTPS URL (e.g., `https://startalk.<your-subdomain>.workers.dev`).
+> Wrangler opens your browser for authorization and outputs your live HTTPS URL (e.g. `https://startalk.<your-subdomain>.workers.dev`).
 
-#### Step 2: Configure Engine Credentials (`/setup.html`, Optional but Recommended)
-You can create a P2P room immediately after deploying with **no password required**. To enable **Cloudflare SFU** (multi-viewer streaming) and **Cloudflare TURN** (mobile / cross-network P2P), open `https://<your-worker>.workers.dev/setup.html` (or click **"Setup"** from the lobby):
+#### Step 2: Configure Engines via `/setup.html` (Recommended)
+You can create a P2P room immediately after deployment with no password required. To unlock **Cloudflare SFU** and **Cloudflare TURN**, open `https://<your-worker>.workers.dev/setup.html`:
 
-1. **Cloudflare SFU (Recommended · 1,000 GB/month free)**:
-   - Open [Cloudflare Dashboard](https://dash.cloudflare.com) → **Realtime → Calls** → click **Create**.
-   - Paste `App ID` and `App Secret` into section 1.
-2. **Cloudflare TURN (Recommended for P2P across NAT/mobile)**:
-   - In the same **Realtime** menu → **TURN** → click **Create**.
-   - Paste `TURN Key ID` and `API Token` into section 2.
-3. **Agora RTC (Optional)**:
-   - Create a project in [Agora Console](https://console.agora.io) with App Certificate enabled and paste the 32-char hex `App ID` and `App Certificate` into section 3, or leave blank.
-4. Click **Save**, then return to `/`!
+1. **Cloudflare SFU (Recommended · 1,000 GB/mo free)**: Cloudflare Dashboard → **Realtime → Calls → Create** → paste `App ID` & `App Secret`.
+2. **Cloudflare TURN (Recommended for mobile / NAT P2P)**: **Realtime → TURN → Create** → paste `TURN Key ID` & `API Token`.
+3. **Agora RTC (Optional)**: Create a project in [Agora Console](https://console.agora.io) with App Certificate enabled and paste `App ID` & `App Certificate`, or leave blank.
+4. Click **Save** and return to `/`.
 
-*(Prefer CLI secrets? You can also set `CF_SFU_APP_ID`, `CF_SFU_APP_SECRET`, `CF_TURN_KEY_ID`, `CF_TURN_KEY_SECRET`, `AGORA_APP_ID`, and `AGORA_APP_CERTIFICATE` via `npx wrangler secret put <KEY>`.)*
+*(Optional CLI secrets via `npx wrangler secret put <KEY>`: `CF_SFU_APP_ID`, `CF_SFU_APP_SECRET`, `CF_TURN_KEY_ID`, `CF_TURN_KEY_SECRET`, `AGORA_APP_ID`, `AGORA_APP_CERTIFICATE`, `HOST_PIN` for host room-creation password, and `BILI_SESSDATA` for higher-quality Bilibili music streams.)*
 
 #### Step 3: Create a Room & Invite Friends
-1. Switch to **Create Room**, enter a nickname, pick a route, and click **Create & Join**.
-2. Click the `#123456` room badge in the top bar → **Copy Link**, and send it to your friends.
-3. Need to switch routes mid-call? As host, click the engine pill in the top bar to hot-switch between `SFU`, `P2P`, and `Agora` without disconnecting chat or closing the room.
+1. Switch to **Create Room**, enter a nickname, pick an avatar & route, and click **Create & Join**.
+2. Click the `#123456` invite badge in the top bar → **Copy Link** to invite friends directly.
+3. Need to switch routes mid-call? As host, click the topbar signal/engine pill to hot-switch between `SFU`, `P2P`, and `Agora`.
+
+For a full walkthrough of in-room controls and settings, see **[GUIDE.md](./GUIDE.md)**.
 
 ---
 
-### Option B (Zero-Account Local Mode): One-Click Windows Launch + Free Public Link
+### Option B (Zero-Account Local Mode): Windows One-Click + Free Quick Tunnel
 
-Want to try it without registering any Cloudflare account?
-
-1. Install [Node.js](https://nodejs.org/) and `cloudflared` (free quick tunnel, no login required):
+1. Install [Node.js v22+](https://nodejs.org/) and `cloudflared`:
    ```powershell
    winget install Cloudflare.cloudflared
    ```
-2. Double-click **`Start-Room.cmd`** in the project root (it auto-runs `npm install` on first launch and opens `http://127.0.0.1:8790`).
-3. Wait 3–5 seconds for the terminal to print `https://xxxx.trycloudflare.com`.
-4. Create a room and click **Copy Link** — StarTalk will automatically copy the public HTTPS tunnel link so phones and friends can join right away!
+2. Double-click **`Start-Room.cmd`** in the project root (opens `http://127.0.0.1:8790` and prints a temporary `https://xxxx.trycloudflare.com` public link).
+3. Create a room and click **Copy Link** to share the public HTTPS link.
 
-> Note: Option B stops when you close your terminal or PC. Use **Option A** for 24/7 availability.
+> Note: Option B stops when your terminal closes. Use **Option A** for 24/7 hosting.
 
 ---
 
 ## 3. FAQ
 
-- **Why can't my phone see P2P video or connect to my PC?**  
-  Configure **Cloudflare TURN** in `/setup.html` (STUN-only P2P often cannot traverse mobile carrier NATs).
-- **How do I bind my own custom domain?**  
-  In Cloudflare Dashboard → **Workers & Pages** → `startalk` → **Settings → Domains & Routes → Add → Custom Domain**. No code edits needed.
-- **How do I run unit tests?**  
+- **Why can't my phone connect or see video in P2P mode?**  
+  Configure **Cloudflare TURN** in `/setup.html` so mobile carrier NATs can relay WebRTC traffic.
+- **How do I bind a custom domain?**  
+  Cloudflare Dashboard → **Workers & Pages** → `startalk` → **Settings → Domains & Routes → Add → Custom Domain**. No code edits required.
+- **How do I run the automated test suite (147 tests)?**  
   ```bash
   npm test
   ```
 
 ---
 
-## 4. Optional: Desktop (.exe), iOS (.ipa) & Android Clients
+## 4. Building Desktop (.exe), iOS (.ipa) & Android Clients
 
 - **Windows Desktop (Electron, `desktop/`)**:
   ```bash
   cd desktop
   npm install
   set TIDE_SERVER_URL=https://your-worker.workers.dev && npm start
-  # Or build portable Windows .exe (bundles rc-helper, audio-loopback & ac-watch):
+  # Build portable Windows .exe (auto-compiles rc-helper, audio-loopback & ac-watch):
   npm run build
   ```
 - **iOS Native Hybrid Client (`ios/`, Free Apple ID Compatible)**:
-  - Run **Actions → Build iOS Unsigned IPA → Run workflow** ([build-ios-ipa.yml](./.github/workflows/build-ios-ipa.yml)) to compile an unsigned `.ipa` (or download from GitHub Releases).
-  - Leaving `server_url` blank builds the open-source mode that prompts for your server URL on launch; providing your own `https://...` URL bakes it in.
-  - Sideload with **Sideloadly**, **AltStore**, or **SideStore** using a free personal Apple ID (zero paid entitlements, single Bundle ID).
+  - Run **Actions → Build iOS Unsigned IPA → Run workflow** ([build-ios-ipa.yml](./.github/workflows/build-ios-ipa.yml)) to compile an unsigned `.ipa`.
+  - Leave `server_url` empty for the open-source prompt-on-launch mode, or pass your own `https://...` URL to bake it in.
+  - Sideload via **Sideloadly**, **AltStore**, or **SideStore** with a free personal Apple ID (single Bundle ID, zero paid entitlements).
 - **Android (`android/`)**:
   Update `ROOM_URL` in `android/src/app/startalk/client/MainActivity.java` to your deployed HTTPS URL and build with the Android SDK.
