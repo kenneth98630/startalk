@@ -63,8 +63,23 @@ function formatTime(sec) {
   return `${m}:${String(r).padStart(2, '0')}`;
 }
 
+function detectReadOnlyAudioVolume() {
+  try {
+    const ua = navigator.userAgent || '';
+    if (/iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && Number(navigator.maxTouchPoints) > 1)) {
+      return true;
+    }
+    const probe = document.createElement('audio');
+    if (probe && 'volume' in probe) {
+      probe.volume = 0.5;
+      if (Math.abs(probe.volume - 0.5) > 0.05) return true;
+    }
+  } catch {}
+  return false;
+}
+
 export function initMusicBot(ctx) {
-  const { getRoom, sendWs, isHost, apiFn, getMasterGain, getSpeakerId, onActiveChange, t: tr } = ctx;
+  const { getRoom, sendWs, isHost, apiFn, getAudioContext, getMasterGain, getSpeakerId, onActiveChange, t: tr } = ctx;
   const $ = id => document.getElementById(id);
   const tt = (key, fallback, vars) => {
     try {
@@ -86,6 +101,8 @@ export function initMusicBot(ctx) {
     if (rd !== null) musicDuckEnabled = rd !== '0';
   } catch {}
 
+  const readOnlyNativeVol = detectReadOnlyAudioVolume();
+
   // Room-synced state mirror
   let state = {
     locked: false,
@@ -98,29 +115,43 @@ export function initMusicBot(ctx) {
     loopMode: 'list',
   };
   let clockSkewMs = 0;
+  let roomEpoch = 0;
 
   // Playback engine instances (lazy created, zero idle cost)
   let playbackEpoch = 0;
   let activeTrackId = '';
   let activeProvider = '';
   let biliAudio = null;
+  let biliGainBridge = null; // { audio, ctx, src, gain } — only created when native .volume is read-only & same-origin/CORS
+  let biliCorsFallback = false;
   let biliEmbedEl = null;
   let biliEmbedSrc = '';
   let biliEmbedStartedPos = 0;
   let biliEmbedStartedAt = 0;
   let biliRefreshTriedId = '';
   let ytPlayer = null;
+  let ytPlayerEpoch = 0;
   let ytReady = false;
   let ytPendingLoad = null;
   let ytMountEl = null;
   let ytAutoplayWatch = null;
   let progressTimer = null;
   let duckTimer = null;
+  let volSaveTimer = null;
+  let nearEndRetryTimer = null;
   let isDucked = false;
   let autoplayBlocked = false;
   let inlineError = '';
   let resolving = false;
-  let seekingLocal = false;
+
+  // Authoritative seek state machine: dragGesture (local UI) separated from seekPending (in-flight WS)
+  let dragGesture = null; // { roomEpoch, trackId, basePlayId, changed, endTimer }
+  let gestureCancelled = false;
+  let seekPending = null; // { roomEpoch, trackId, basePlayId, requestId, target, timer }
+  let seekQueuedTarget = null; // { trackId, target }
+  let seekSeq = 0;
+  let lastAppliedPlayId = 0;
+  let pendingPlayerSeek = null; // { epoch, pos, playId }
 
   function currentTrack() {
     if (state.currentIndex < 0 || state.currentIndex >= state.queue.length) return null;
@@ -148,17 +179,82 @@ export function initMusicBot(ctx) {
     return Math.max(0, Math.min(1, musicVol * master * duckMult));
   }
 
+  function disconnectBiliGainBridge() {
+    const bridge = biliGainBridge;
+    biliGainBridge = null;
+    if (!bridge) return;
+    try { bridge.src?.disconnect?.(); } catch {}
+    try { bridge.gain?.disconnect?.(); } catch {}
+    // Never close the shared AudioContext.
+  }
+
+  function isSameOriginUrl(urlStr) {
+    try {
+      const u = new URL(urlStr, location.href);
+      return u.origin === location.origin;
+    } catch {
+      return false;
+    }
+  }
+
+  function ensureBiliGainBridge(audio, fullUrl) {
+    if (!readOnlyNativeVol || biliCorsFallback || !audio || !isSameOriginUrl(fullUrl)) return { ok: false, poisoned: false };
+    if (biliGainBridge && biliGainBridge.audio === audio) {
+      if (biliGainBridge.ctx?.state === 'closed') {
+        disconnectBiliGainBridge();
+      } else {
+        return { ok: true, poisoned: false };
+      }
+    }
+    const ac = typeof getAudioContext === 'function' ? getAudioContext() : null;
+    if (!ac || ac.state === 'closed' || typeof ac.createMediaElementSource !== 'function') {
+      return { ok: false, poisoned: false };
+    }
+    let src = null;
+    let gain = null;
+    try {
+      src = ac.createMediaElementSource(audio);
+      gain = ac.createGain();
+      gain.gain.value = effectiveVolume();
+      src.connect(gain);
+      gain.connect(ac.destination);
+      try { audio.volume = 1; } catch {} // avoid double gain multiplication
+      biliGainBridge = { audio, ctx: ac, src, gain };
+      return { ok: true, poisoned: false };
+    } catch {
+      try { src?.disconnect?.(); } catch {}
+      try { gain?.disconnect?.(); } catch {}
+      // Once createMediaElementSource bound the element, it must never be reused as a native element.
+      return { ok: false, poisoned: Boolean(src) };
+    }
+  }
+
   function applyEffectiveVolume() {
     const v = effectiveVolume();
+    const isSilent = v <= 0.001;
     if (biliAudio) {
-      try {
-        biliAudio.volume = v;
-        biliAudio.muted = v <= 0.001;
-      } catch {}
+      if (biliGainBridge && biliGainBridge.audio === biliAudio && biliGainBridge.ctx?.state !== 'closed') {
+        try { biliAudio.volume = 1; } catch {}
+        try { biliAudio.muted = isSilent; } catch {}
+        try {
+          const ac = biliGainBridge.ctx;
+          const now = ac.currentTime;
+          biliGainBridge.gain.gain.cancelScheduledValues(now);
+          if (isSilent) {
+            biliGainBridge.gain.gain.setValueAtTime(0, now);
+          } else {
+            if (ac.state === 'suspended') ac.resume().catch(() => {});
+            biliGainBridge.gain.gain.setTargetAtTime(v, now, 0.02);
+          }
+        } catch {}
+      } else {
+        try { biliAudio.volume = v; } catch {}
+        try { biliAudio.muted = isSilent; } catch {}
+      }
     }
     if (activeProvider === 'bilibili-embed') {
       const trk = currentTrack();
-      if (v <= 0.001 || !state.playing) {
+      if (isSilent || !state.playing) {
         stopBiliEmbed();
       } else if (trk && !biliEmbedEl) {
         playBilibiliEmbed(trk, expectedPosition(), true);
@@ -182,6 +278,33 @@ export function initMusicBot(ctx) {
     try { biliAudio.setSinkId(sink).catch(() => {}); } catch {}
   }
 
+  function clearDragGesture() {
+    if (dragGesture?.endTimer) clearTimeout(dragGesture.endTimer);
+    dragGesture = null;
+  }
+
+  function invalidateDragGesture() {
+    if (!dragGesture) return;
+    if (dragGesture.endTimer) { clearTimeout(dragGesture.endTimer); dragGesture.endTimer = null; }
+    dragGesture.invalidated = true;
+  }
+
+  function clearSeekPending() {
+    if (seekPending?.timer) clearTimeout(seekPending.timer);
+    seekPending = null;
+  }
+
+  function isSeekLocked() {
+    return Boolean((dragGesture && !dragGesture.invalidated) || seekPending);
+  }
+
+  function clearNearEndRetry() {
+    if (nearEndRetryTimer) {
+      clearTimeout(nearEndRetryTimer);
+      nearEndRetryTimer = null;
+    }
+  }
+
   function stopBiliEmbed() {
     biliEmbedSrc = '';
     biliEmbedStartedPos = 0;
@@ -196,7 +319,9 @@ export function initMusicBot(ctx) {
   }
 
   function stopBiliAudio() {
+    clearNearEndRetry();
     stopBiliEmbed();
+    disconnectBiliGainBridge();
     if (!biliAudio) return;
     try {
       biliAudio.onended = null;
@@ -210,6 +335,7 @@ export function initMusicBot(ctx) {
   }
 
   function destroyYtPlayer() {
+    ytPlayerEpoch++;
     clearTimeout(ytAutoplayWatch);
     ytAutoplayWatch = null;
     ytReady = false;
@@ -249,6 +375,12 @@ export function initMusicBot(ctx) {
   function teardownEngines() {
     playbackEpoch++;
     stopProgressTimer();
+    clearNearEndRetry();
+    clearDragGesture();
+    clearSeekPending();
+    seekQueuedTarget = null;
+    pendingPlayerSeek = null;
+    lastAppliedPlayId = 0;
     if (duckTimer) { clearTimeout(duckTimer); duckTimer = null; }
     isDucked = false;
     activeTrackId = '';
@@ -260,6 +392,26 @@ export function initMusicBot(ctx) {
     onActiveChange?.();
   }
 
+  function reportTrackEnded(trackId, playId) {
+    const trk = currentTrack();
+    if (!trk || trk.id !== trackId || !state.playing || state.playId !== playId) return;
+    sendWs({ type: 'music-cmd', action: 'track-ended', trackId, playId });
+    // Near-end seek guard: if a listener ends within Worker's 2s debounce window before dur-1.5, re-verify once cleanly.
+    clearNearEndRetry();
+    const waitMs = Math.max(0, 2100 - Math.max(0, (Date.now() + clockSkewMs) - (state.updatedAt || 0)));
+    if (waitMs > 0 && waitMs <= 2200) {
+      const epoch = playbackEpoch;
+      nearEndRetryTimer = setTimeout(() => {
+        nearEndRetryTimer = null;
+        if (epoch !== playbackEpoch) return;
+        const cur = currentTrack();
+        if (cur && cur.id === trackId && state.playing && state.playId === playId) {
+          sendWs({ type: 'music-cmd', action: 'track-ended', trackId, playId });
+        }
+      }, waitMs);
+    }
+  }
+
   function ensureProgressTimer() {
     if (progressTimer) return;
     progressTimer = setInterval(() => {
@@ -268,12 +420,12 @@ export function initMusicBot(ctx) {
         stopProgressTimer();
         return;
       }
-      // Keep drift correction and end-of-track detection running even with the UI closed.
+      // Do not overwrite slider/time or run drift correction while dragging or awaiting a seek ack.
+      if (isSeekLocked()) return;
       if (!document.hidden && !$('topVibePopover')?.hidden && !$('vibeTabMusic')?.hidden) {
         updateProgressUI();
       }
       if (!state.playing) return;
-      // Gentle drift correction (>2.4s) so playback never stutters
       const target = expectedPosition();
       if (activeProvider === 'bilibili' && biliAudio && !biliAudio.paused && biliAudio.readyState >= 2) {
         if (Math.abs((biliAudio.currentTime || 0) - target) > 2.4) {
@@ -282,7 +434,7 @@ export function initMusicBot(ctx) {
       } else if (activeProvider === 'bilibili-embed') {
         const dur = Number(trk.duration || 0);
         if (dur > 0 && expectedPosition(false) >= dur + 1.5 && activeTrackId === trk.id) {
-          sendWs({ type: 'music-cmd', action: 'track-ended', trackId: trk.id, playId: state.playId });
+          reportTrackEnded(trk.id, state.playId);
         }
       } else if (activeProvider === 'youtube' && ytPlayer && ytReady) {
         try {
@@ -296,7 +448,7 @@ export function initMusicBot(ctx) {
     }, 1000);
   }
 
-  function playBilibiliEmbed(trk, pos, shouldPlay) {
+  function playBilibiliEmbed(trk, pos, shouldPlay, forceReload = false) {
     destroyYtPlayer();
     if (biliAudio) stopBiliAudio();
     activeProvider = 'bilibili-embed';
@@ -305,6 +457,7 @@ export function initMusicBot(ctx) {
 
     if (!shouldPlay || effectiveVolume() <= 0.001) {
       stopBiliEmbed();
+      renderLocalVolumeUI();
       return;
     }
     const idParam = trk.bvid
@@ -317,7 +470,7 @@ export function initMusicBot(ctx) {
     }
     const startSec = Math.max(0, Math.floor(Number(pos) || 0));
     const url = `https://player.bilibili.com/player.html?${idParam}&page=${trk.page || 1}&danmaku=0&autoplay=1&t=${startSec}`;
-    if (biliEmbedEl && biliEmbedSrc === url) return;
+    if (!forceReload && biliEmbedEl && biliEmbedSrc === url) return;
     stopBiliEmbed();
     biliEmbedSrc = url;
     biliEmbedStartedPos = startSec;
@@ -335,6 +488,7 @@ export function initMusicBot(ctx) {
     host.appendChild(ifr);
     document.body.appendChild(host);
     biliEmbedEl = host;
+    renderLocalVolumeUI();
   }
 
   function startBiliAudio(audio) {
@@ -344,6 +498,9 @@ export function initMusicBot(ctx) {
       autoplayBlocked = blocked;
       renderUI();
     };
+    if (biliGainBridge && biliGainBridge.ctx?.state === 'suspended') {
+      biliGainBridge.ctx.resume().catch(() => {});
+    }
     audio.play().then(() => settled(false), () => settled(true));
   }
 
@@ -369,6 +526,8 @@ export function initMusicBot(ctx) {
     if (!src) {
       if (trk.bvid || trk.aid) {
         playBilibiliEmbed(trk, pos, shouldPlay);
+        lastAppliedPlayId = state.playId;
+        renderUI();
         return;
       }
       inlineError = tt('musicBiliStreamErr', '無法載入 B站 音訊串流');
@@ -378,29 +537,51 @@ export function initMusicBot(ctx) {
     stopBiliEmbed();
 
     const fullUrl = src + (src.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(r.session);
+    const useCorsGain = readOnlyNativeVol && !biliCorsFallback && isSameOriginUrl(fullUrl);
     if (!biliAudio) {
       biliAudio = document.createElement('audio');
       biliAudio.preload = 'auto';
       biliAudio.playsInline = true;
       biliAudio.setAttribute('playsinline', '');
+      if (useCorsGain) biliAudio.crossOrigin = 'anonymous';
       applySpeakerSink();
     }
     const audio = biliAudio;
     const trackId = trk.id;
     audio.onended = () => {
       if (current() && audio === biliAudio && state.playing) {
-        sendWs({ type: 'music-cmd', action: 'track-ended', trackId, playId: state.playId });
+        reportTrackEnded(trackId, state.playId);
       }
     };
     audio.onloadedmetadata = () => {
       if (!current() || audio !== biliAudio) return;
       const dur = Math.round(Number(audio.duration) || 0);
-      if (dur > 0 && !trk.duration) {
+      if (dur > 0 && !trk.duration && canControl()) {
         sendWs({ type: 'music-cmd', action: 'set-duration', trackId, duration: dur });
       }
+      if (pendingPlayerSeek && pendingPlayerSeek.epoch === epoch) {
+        const target = pendingPlayerSeek.pos;
+        const pid = pendingPlayerSeek.playId;
+        pendingPlayerSeek = null;
+        try { audio.currentTime = target; } catch {}
+        lastAppliedPlayId = pid;
+      } else {
+        const curPos = expectedPosition();
+        if (curPos > 0.5) {
+          try { audio.currentTime = curPos; } catch {}
+        }
+        lastAppliedPlayId = state.playId;
+      }
+      updateProgressUI();
     };
     audio.onerror = async () => {
       if (!current() || audio !== biliAudio) return;
+      // If crossOrigin caused load failure on read-only volume path, retry once cleanly with a fresh element without crossOrigin.
+      if (useCorsGain && !biliCorsFallback) {
+        biliCorsFallback = true;
+        playBilibiliTrack(trk);
+        return;
+      }
       // Retry once with fresh signed Bilibili CDN URL in case cached URL expired
       if (biliRefreshTriedId !== trackId && trk.url && getRoom()?.session) {
         biliRefreshTriedId = trackId;
@@ -415,11 +596,12 @@ export function initMusicBot(ctx) {
         } catch {}
       }
       if (!current() || audio !== biliAudio) return;
-      // If direct audio failed (e.g. CDN expired or blocked), fall back seamlessly to official Bilibili embed player
       if (trk.bvid || trk.aid) {
         trk.streamUrl = '';
         trk.embedFallback = true;
         playBilibiliEmbed(trk, expectedPosition(), state.playing);
+        lastAppliedPlayId = state.playId;
+        renderUI();
         return;
       }
       inlineError = tt('musicPlayFailed', '音訊載入失敗，可切下一首或重新點歌');
@@ -428,19 +610,24 @@ export function initMusicBot(ctx) {
 
     inlineError = '';
     autoplayBlocked = false;
+    pendingPlayerSeek = { epoch, pos, playId: state.playId };
     audio.src = fullUrl;
-    applyEffectiveVolume();
-    if (pos > 0.5) {
-      const applySeek = () => {
-        if (current() && audio === biliAudio) try { audio.currentTime = expectedPosition(); } catch {}
-      };
-      audio.addEventListener('loadedmetadata', applySeek, { once: true });
+    if (useCorsGain) {
+      const bridgeRes = ensureBiliGainBridge(audio, fullUrl);
+      if (bridgeRes.poisoned) {
+        // Element was bound to a MediaElementAudioSourceNode before failing; discard and rebuild cleanly without crossOrigin.
+        biliCorsFallback = true;
+        playBilibiliTrack(trk);
+        return;
+      }
     }
+    applyEffectiveVolume();
     if (shouldPlay) {
       startBiliAudio(audio);
     } else {
       audio.pause();
     }
+    renderLocalVolumeUI();
   }
 
   async function playYouTubeTrack(trk, pos, shouldPlay) {
@@ -451,7 +638,8 @@ export function initMusicBot(ctx) {
     const trackId = trk.id;
     const epoch = playbackEpoch;
     ytPendingLoad = { videoId: trk.videoId, trackId };
-    if (ytPlayer && !ytReady) return; // onReady consumes the latest request
+    pendingPlayerSeek = { epoch, pos, playId: state.playId };
+    if (ytPlayer && !ytReady) return;
 
     if (ytPlayer && ytReady) {
       try {
@@ -461,7 +649,10 @@ export function initMusicBot(ctx) {
         } else {
           ytPlayer.cueVideoById({ videoId: trk.videoId, startSeconds: pos });
         }
+        lastAppliedPlayId = state.playId;
+        pendingPlayerSeek = null;
         applyEffectiveVolume();
+        renderLocalVolumeUI();
         return;
       } catch {}
     }
@@ -484,12 +675,13 @@ export function initMusicBot(ctx) {
         ytPlayer = null;
       }
       ytReady = false;
+      const myPlayerEpoch = ++ytPlayerEpoch;
       ytPlayer = new YT.Player('musicYtPlayerMount', {
         width: '220',
         height: '140',
         videoId: trk.videoId,
         playerVars: {
-          autoplay: 0, // onReady checks current play/pause intent
+          autoplay: 0,
           controls: 0,
           disablekb: 1,
           fs: 0,
@@ -501,7 +693,7 @@ export function initMusicBot(ctx) {
         },
         events: {
           onReady: ev => {
-            if (activeProvider !== 'youtube' || ytPlayer !== ev.target) return;
+            if (activeProvider !== 'youtube' || ytPlayer !== ev.target || myPlayerEpoch !== ytPlayerEpoch) return;
             ytReady = true;
             try {
               const iframe = ev.target.getIframe?.();
@@ -512,36 +704,46 @@ export function initMusicBot(ctx) {
             } catch {}
             applyEffectiveVolume();
             const pending = ytPendingLoad;
-            if (pending && pending.trackId === activeTrackId) {
-              const targetPos = expectedPosition();
+            const cur = currentTrack();
+            const queuedSeek = pendingPlayerSeek && pendingPlayerSeek.epoch === playbackEpoch ? pendingPlayerSeek : null;
+            pendingPlayerSeek = null;
+            if (pending && cur && pending.trackId === cur.id) {
+              const targetPos = queuedSeek ? queuedSeek.pos : expectedPosition();
               if (pending.videoId !== trk.videoId) {
-                if (state.playing) ev.target.loadVideoById({ videoId: pending.videoId, startSeconds: targetPos });
-                else ev.target.cueVideoById({ videoId: pending.videoId, startSeconds: targetPos });
+                if (state.playing) {
+                  ev.target.loadVideoById({ videoId: pending.videoId, startSeconds: targetPos });
+                  armYtAutoplayWatchdog(cur.id);
+                } else {
+                  ev.target.cueVideoById({ videoId: pending.videoId, startSeconds: targetPos });
+                }
               } else if (state.playing) {
-                if (targetPos > 1) ev.target.seekTo?.(targetPos, true);
+                if (targetPos > 0.5 || queuedSeek) ev.target.seekTo?.(targetPos, true);
                 ev.target.playVideo?.();
-                armYtAutoplayWatchdog(activeTrackId);
+                armYtAutoplayWatchdog(cur.id);
               } else {
+                if (queuedSeek) ev.target.seekTo?.(targetPos, true);
                 ev.target.pauseVideo?.();
               }
+              lastAppliedPlayId = queuedSeek ? queuedSeek.playId : state.playId;
             }
           },
           onStateChange: ev => {
-            if (activeProvider !== 'youtube' || ytPlayer !== ev.target) return;
+            if (activeProvider !== 'youtube' || ytPlayer !== ev.target || myPlayerEpoch !== ytPlayerEpoch) return;
+            const cur = currentTrack();
+            if (!cur || cur.provider !== 'youtube') return;
             const videoId = ev.target.getVideoData?.()?.video_id;
-            if (videoId && videoId !== currentTrack()?.videoId) return;
+            if (videoId && videoId !== cur.videoId) return;
             const stCode = ev.data;
             if (stCode === 1) { // PLAYING
               clearTimeout(ytAutoplayWatch);
               autoplayBlocked = false;
               inlineError = '';
               applyEffectiveVolume();
-              const cur = currentTrack();
               const dur = Math.round(Number(ev.target.getDuration?.() || 0));
               const vdata = ev.target.getVideoData?.() || {};
-              const needDur = cur && dur > 0 && !cur.duration;
-              const needTitle = cur && vdata.title && cur.title.startsWith('YouTube (');
-              if (needDur || needTitle) {
+              const needDur = dur > 0 && !cur.duration;
+              const needTitle = Boolean(vdata.title && cur.title.startsWith('YouTube ('));
+              if ((needDur || needTitle) && canControl()) {
                 sendWs({
                   type: 'music-cmd',
                   action: 'set-meta',
@@ -552,14 +754,13 @@ export function initMusicBot(ctx) {
               }
               renderUI();
             } else if (stCode === 0) { // ENDED
-              const cur = currentTrack();
-              if (cur && state.playing) {
-                sendWs({ type: 'music-cmd', action: 'track-ended', trackId: cur.id, playId: state.playId });
+              if (state.playing) {
+                reportTrackEnded(cur.id, state.playId);
               }
             }
           },
           onError: ev => {
-            if (activeProvider !== 'youtube' || ytPlayer !== ev.target) return;
+            if (activeProvider !== 'youtube' || ytPlayer !== ev.target || myPlayerEpoch !== ytPlayerEpoch) return;
             const code = Number(ev?.data || 0);
             inlineError = (code === 101 || code === 150)
               ? tt('musicYtNoEmbed', '此 YouTube 影片禁止外部嵌入播放，請換一個連結')
@@ -576,7 +777,7 @@ export function initMusicBot(ctx) {
     }
   }
 
-  function syncPlaybackToState() {
+  function syncPlaybackToState(meta = null) {
     const r = getRoom();
     const trk = currentTrack();
     if (!r?.joined || !trk) {
@@ -589,49 +790,77 @@ export function initMusicBot(ctx) {
     else stopProgressTimer();
     const pos = expectedPosition();
     const trackChanged = activeTrackId !== trk.id;
+    const isAuthoritativeSeek = Boolean(meta?.cause === 'seek');
     if (trackChanged || !state.playing) {
       clearTimeout(duckTimer);
       duckTimer = null;
       isDucked = false;
+    }
+    if (trackChanged) {
+      clearNearEndRetry();
+      biliCorsFallback = false;
     }
     activeTrackId = trk.id;
 
     if (trackChanged) {
       playbackEpoch++;
       biliRefreshTriedId = '';
+      lastAppliedPlayId = 0;
+      pendingPlayerSeek = null;
       if (trk.provider === 'bilibili') playBilibiliTrack(trk);
       else if (trk.provider === 'youtube') playYouTubeTrack(trk, pos, state.playing);
     } else if (trk.provider === 'bilibili' && activeProvider === 'bilibili-embed') {
       if (!state.playing) {
         stopBiliEmbed();
+        lastAppliedPlayId = state.playId;
       } else {
         const estEmbedPos = biliEmbedEl ? (biliEmbedStartedPos + Math.max(0, (Date.now() - biliEmbedStartedAt) / 1000)) : -999;
-        if (!biliEmbedEl || Math.abs(estEmbedPos - pos) > 3.5) {
-          playBilibiliEmbed(trk, pos, true);
+        const needReload = isAuthoritativeSeek
+          ? (state.playId !== lastAppliedPlayId)
+          : (!biliEmbedEl || Math.abs(estEmbedPos - pos) > 3.5);
+        if (needReload) {
+          playBilibiliEmbed(trk, pos, true, isAuthoritativeSeek);
         }
+        lastAppliedPlayId = state.playId;
       }
     } else if (trk.provider === 'bilibili' && biliAudio) {
-      if ((biliAudio.ended || Math.abs((biliAudio.currentTime || 0) - pos) > 1.8) && biliAudio.readyState >= 1) {
-        try { biliAudio.currentTime = pos; } catch {}
+      const needForceSeek = isAuthoritativeSeek && state.playId !== lastAppliedPlayId;
+      if (biliAudio.readyState >= 1) {
+        if (needForceSeek || biliAudio.ended || Math.abs((biliAudio.currentTime || 0) - pos) > 1.8) {
+          try { biliAudio.currentTime = pos; } catch {}
+        }
+        lastAppliedPlayId = state.playId;
+        pendingPlayerSeek = null;
+      } else if (needForceSeek) {
+        pendingPlayerSeek = { epoch: playbackEpoch, pos, playId: state.playId };
       }
       if (state.playing && biliAudio.paused) {
         startBiliAudio(biliAudio);
       } else if (!state.playing && !biliAudio.paused) {
         biliAudio.pause();
       }
-    } else if (trk.provider === 'youtube' && ytPlayer && ytReady) {
-      try {
-        const ytSt = ytPlayer.getPlayerState?.();
-        const cur = Number(ytPlayer.getCurrentTime?.() || 0);
-        if (ytSt === 0 || Math.abs(cur - pos) > 2.0) ytPlayer.seekTo?.(pos, true);
-        if (state.playing) {
-          ytPlayer.playVideo?.();
-          armYtAutoplayWatchdog(trk.id);
-        } else {
-          clearTimeout(ytAutoplayWatch);
-          ytPlayer.pauseVideo?.();
-        }
-      } catch {}
+    } else if (trk.provider === 'youtube' && ytPlayer) {
+      const needForceSeek = isAuthoritativeSeek && state.playId !== lastAppliedPlayId;
+      if (ytReady) {
+        try {
+          const ytSt = ytPlayer.getPlayerState?.();
+          const cur = Number(ytPlayer.getCurrentTime?.() || 0);
+          if (needForceSeek || ytSt === 0 || Math.abs(cur - pos) > 2.0) {
+            ytPlayer.seekTo?.(pos, true);
+          }
+          lastAppliedPlayId = state.playId;
+          pendingPlayerSeek = null;
+          if (state.playing) {
+            ytPlayer.playVideo?.();
+            armYtAutoplayWatchdog(trk.id);
+          } else {
+            clearTimeout(ytAutoplayWatch);
+            ytPlayer.pauseVideo?.();
+          }
+        } catch {}
+      } else if (needForceSeek) {
+        pendingPlayerSeek = { epoch: playbackEpoch, pos, playId: state.playId };
+      }
     }
 
     applyEffectiveVolume();
@@ -641,6 +870,82 @@ export function initMusicBot(ctx) {
 
   function canControl() {
     return !state.locked || Boolean(isHost?.());
+  }
+
+  function commitSeek(rawPos, gestureTrackId = '', gestureBasePlayId = null) {
+    const trk = currentTrack();
+    if (!trk || !canControl() || (gestureTrackId && gestureTrackId !== trk.id)) {
+      clearSeekPending();
+      updateProgressUI();
+      return;
+    }
+    const dur = Math.max(0, Number(trk.duration || 0));
+    if (dur <= 0) {
+      clearSeekPending();
+      updateProgressUI();
+      return;
+    }
+    const target = Math.max(0, Math.min(dur, Math.round(Number(rawPos) || 0)));
+    const useBasePlayId = Number.isInteger(Number(gestureBasePlayId)) && Number(gestureBasePlayId) > 0
+      ? Number(gestureBasePlayId)
+      : state.playId;
+    if (seekPending) {
+      seekQueuedTarget = { trackId: trk.id, target, basePlayId: useBasePlayId };
+      return;
+    }
+    seekQueuedTarget = null;
+    const requestId = `sk_${++seekSeq}_${Date.now().toString(36)}`;
+    const myEpoch = roomEpoch;
+    const timer = setTimeout(() => {
+      if (seekPending && seekPending.requestId === requestId && myEpoch === roomEpoch) {
+        clearSeekPending();
+        seekQueuedTarget = null;
+        updateProgressUI();
+      }
+    }, 2200);
+    seekPending = {
+      roomEpoch: myEpoch,
+      trackId: trk.id,
+      basePlayId: useBasePlayId,
+      requestId,
+      target,
+      timer,
+    };
+    const ok = sendWs({
+      type: 'music-cmd',
+      action: 'seek',
+      trackId: trk.id,
+      basePlayId: useBasePlayId,
+      requestId,
+      position: target,
+    });
+    if (ok === false) {
+      clearSeekPending();
+      seekQueuedTarget = null;
+      updateProgressUI();
+    } else if ($('musicTimeCur')) {
+      $('musicTimeCur').textContent = formatTime(target);
+    }
+  }
+
+  function renderLocalVolumeUI() {
+    const volRange = $('musicVolRange');
+    const pct = Math.round(musicVol * 100);
+    if (volRange && volRange.value !== String(pct)) volRange.value = String(pct);
+    if ($('musicVolVal')) $('musicVolVal').textContent = `${pct}%`;
+    const muteBtn = $('musicMuteBtn');
+    if (muteBtn) {
+      muteBtn.setAttribute('aria-pressed', String(musicMuted));
+      const useEl = muteBtn.querySelector('use');
+      if (useEl) useEl.setAttribute('href', musicMuted ? '#i-volume-off' : '#i-volume');
+    }
+    const duckChk = $('musicDuckToggle');
+    if (duckChk) duckChk.checked = musicDuckEnabled;
+    const embedNote = $('musicEmbedNote');
+    if (embedNote) {
+      const isEmbed = activeProvider === 'bilibili-embed' && Boolean(currentTrack());
+      embedNote.hidden = !isEmbed;
+    }
   }
 
   function updateProgressUI() {
@@ -655,6 +960,15 @@ export function initMusicBot(ctx) {
       return;
     }
     const dur = Math.max(0, Number(trk.duration || 0));
+    const duration = dur > 0 ? formatTime(dur) : '--:--';
+    if (durEl && durEl.textContent !== duration) durEl.textContent = duration;
+    if (isSeekLocked()) {
+      if (seek) {
+        const disabled = !canControl() || dur <= 0;
+        if (seek.disabled !== disabled) seek.disabled = disabled;
+      }
+      return;
+    }
     let pos = expectedPosition();
     if (activeProvider === 'bilibili' && biliAudio && biliAudio.readyState >= 1) {
       const current = Number(biliAudio.currentTime);
@@ -666,10 +980,8 @@ export function initMusicBot(ctx) {
       } catch {}
     }
     const elapsed = formatTime(pos);
-    const duration = dur > 0 ? formatTime(dur) : '--:--';
     if (curEl && curEl.textContent !== elapsed) curEl.textContent = elapsed;
-    if (durEl && durEl.textContent !== duration) durEl.textContent = duration;
-    if (seek && !seekingLocal) {
+    if (seek) {
       const max = String(dur > 0 ? dur : 100);
       const value = String(dur > 0 ? Math.min(dur, Math.floor(pos)) : 0);
       const disabled = !canControl() || dur <= 0;
@@ -684,7 +996,6 @@ export function initMusicBot(ctx) {
     const ctrlOk = canControl();
     const trk = currentTrack();
 
-    // Input & lock UI
     const input = $('musicUrlInput');
     const addBtn = $('musicAddBtn');
     if (input) input.disabled = !ctrlOk || resolving;
@@ -705,7 +1016,6 @@ export function initMusicBot(ctx) {
     const lockNotice = $('musicLockNotice');
     if (lockNotice) lockNotice.hidden = !(state.locked && !hostOk);
 
-    // Inline status / unlock / error banner
     const unlockBtn = $('musicUnlockAudioBtn');
     if (unlockBtn) unlockBtn.hidden = !autoplayBlocked;
     const errEl = $('musicErrorText');
@@ -714,7 +1024,6 @@ export function initMusicBot(ctx) {
       errEl.textContent = inlineError;
     }
 
-    // Now Playing Card
     const emptyEl = $('musicEmptyState');
     const nowCard = $('musicNowCard');
     if (emptyEl) emptyEl.hidden = Boolean(trk);
@@ -762,21 +1071,8 @@ export function initMusicBot(ctx) {
       }
     }
     updateProgressUI();
+    renderLocalVolumeUI();
 
-    // Local volume / mute / duck controls (always enabled for every member)
-    const volRange = $('musicVolRange');
-    if (volRange) volRange.value = String(Math.round(musicVol * 100));
-    if ($('musicVolVal')) $('musicVolVal').textContent = `${Math.round(musicVol * 100)}%`;
-    const muteBtn = $('musicMuteBtn');
-    if (muteBtn) {
-      muteBtn.setAttribute('aria-pressed', String(musicMuted));
-      const useEl = muteBtn.querySelector('use');
-      if (useEl) useEl.setAttribute('href', musicMuted ? '#i-volume-off' : '#i-volume');
-    }
-    const duckChk = $('musicDuckToggle');
-    if (duckChk) duckChk.checked = musicDuckEnabled;
-
-    // Queue list
     const qHead = $('musicQueueHead');
     const qList = $('musicQueueList');
     const qClear = $('musicClearBtn');
@@ -863,6 +1159,15 @@ export function initMusicBot(ctx) {
     }
   }
 
+  function persistMusicVolSoon(immediate = false) {
+    if (volSaveTimer) { clearTimeout(volSaveTimer); volSaveTimer = null; }
+    const write = () => {
+      try { localStorage.setItem(MUSIC_VOL_KEY, String(musicVol)); } catch {}
+    };
+    if (immediate) write();
+    else volSaveTimer = setTimeout(write, 250);
+  }
+
   function bindUI() {
     const form = $('musicAddForm');
     if (form && !form.dataset.bound) {
@@ -917,18 +1222,82 @@ export function initMusicBot(ctx) {
     const seek = $('musicSeekRange');
     if (seek && !seek.dataset.bound) {
       seek.dataset.bound = '1';
-      seek.onpointerdown = () => { seekingLocal = true; };
-      const endSeekDrag = () => { seekingLocal = false; };
-      seek.onpointerup = endSeekDrag;
-      seek.onpointercancel = endSeekDrag;
-      seek.onblur = endSeekDrag;
+      const startFreshGesture = () => {
+        const cur = currentTrack();
+        if (seek.disabled || !canControl() || !cur) return;
+        clearDragGesture();
+        dragGesture = {
+          roomEpoch,
+          trackId: cur.id,
+          basePlayId: state.playId,
+          changed: false,
+          invalidated: false,
+          endTimer: null,
+        };
+      };
+      const scheduleGestureRelease = () => {
+        // Release uncommitted or invalidated gesture once the pointer/key interaction finishes (never touches seekPending).
+        if (!dragGesture) return;
+        const g = dragGesture;
+        if (g.endTimer) clearTimeout(g.endTimer);
+        g.endTimer = setTimeout(() => {
+          if (dragGesture === g) {
+            clearDragGesture();
+            updateProgressUI();
+          }
+        }, 80);
+      };
+      seek.onpointerdown = startFreshGesture;
+      seek.onpointerup = scheduleGestureRelease;
+      seek.onlostpointercapture = scheduleGestureRelease;
+      seek.onkeydown = e => {
+        if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
+          if (!dragGesture || dragGesture.invalidated) startFreshGesture();
+          else if (dragGesture.endTimer) { clearTimeout(dragGesture.endTimer); dragGesture.endTimer = null; }
+        }
+      };
+      seek.onkeyup = e => {
+        if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
+          scheduleGestureRelease();
+        }
+      };
+      const cancelDrag = () => {
+        if (dragGesture) {
+          invalidateDragGesture();
+          scheduleGestureRelease();
+          updateProgressUI();
+        }
+      };
+      seek.onpointercancel = cancelDrag;
+      seek.onblur = cancelDrag;
       seek.oninput = () => {
-        if ($('musicTimeCur')) $('musicTimeCur').textContent = formatTime(seek.value);
+        if (dragGesture?.invalidated) {
+          // Stale pointer/key still moving after track change or lock: do NOT re-arm on the new track!
+          updateProgressUI();
+          return;
+        }
+        if (!dragGesture) {
+          // Assistive / pointer-less direct input starts a gesture cleanly.
+          startFreshGesture();
+        } else if (dragGesture.endTimer) {
+          clearTimeout(dragGesture.endTimer);
+          dragGesture.endTimer = null;
+        }
+        if (dragGesture && !dragGesture.invalidated) {
+          dragGesture.changed = true;
+          if ($('musicTimeCur')) $('musicTimeCur').textContent = formatTime(seek.value);
+        }
       };
       seek.onchange = () => {
-        seekingLocal = false;
-        if (!canControl()) return;
-        sendWs({ type: 'music-cmd', action: 'seek', position: Number(seek.value) || 0 });
+        const g = dragGesture;
+        clearDragGesture();
+        const cur = currentTrack();
+        if (g && (g.invalidated || g.roomEpoch !== roomEpoch || !cur || g.trackId !== cur.id)) {
+          // Track changed, cancelled, or room left mid-drag: discard stale change!
+          updateProgressUI();
+          return;
+        }
+        commitSeek(seek.value, g?.trackId || cur?.id || '', g?.basePlayId ?? state.playId);
       };
     }
     const volRange = $('musicVolRange');
@@ -940,10 +1309,12 @@ export function initMusicBot(ctx) {
           musicMuted = false;
           try { localStorage.setItem(MUSIC_MUTE_KEY, '0'); } catch {}
         }
-        try { localStorage.setItem(MUSIC_VOL_KEY, String(musicVol)); } catch {}
-        if ($('musicVolVal')) $('musicVolVal').textContent = `${Math.round(musicVol * 100)}%`;
+        persistMusicVolSoon(false);
+        renderLocalVolumeUI();
         applyEffectiveVolume();
-        renderUI();
+      };
+      volRange.onchange = () => {
+        persistMusicVolSoon(true);
       };
     }
     if ($('musicMuteBtn') && !$('musicMuteBtn').dataset.bound) {
@@ -952,7 +1323,7 @@ export function initMusicBot(ctx) {
         musicMuted = !musicMuted;
         try { localStorage.setItem(MUSIC_MUTE_KEY, musicMuted ? '1' : '0'); } catch {}
         applyEffectiveVolume();
-        renderUI();
+        renderLocalVolumeUI();
       };
     }
     const duckChk = $('musicDuckToggle');
@@ -973,6 +1344,9 @@ export function initMusicBot(ctx) {
       $('musicUnlockAudioBtn').dataset.bound = '1';
       $('musicUnlockAudioBtn').onclick = () => {
         autoplayBlocked = false;
+        if (biliGainBridge && biliGainBridge.ctx?.state === 'suspended') {
+          biliGainBridge.ctx.resume().catch(() => {});
+        }
         if (activeProvider === 'bilibili' && biliAudio) {
           biliAudio.play().catch(() => {});
         } else if (activeProvider === 'youtube' && ytPlayer && ytReady) {
@@ -1022,11 +1396,45 @@ export function initMusicBot(ctx) {
         playId: Number(msg.state.playId) || 1,
         loopMode: ['list', 'one', 'off'].includes(msg.state.loopMode) ? msg.state.loopMode : 'list',
       };
-      syncPlaybackToState();
+      const cur = currentTrack();
+      if (dragGesture && !dragGesture.invalidated && (!cur || cur.id !== dragGesture.trackId || !canControl())) {
+        invalidateDragGesture();
+      }
+      if (seekPending) {
+        const selfUid = Number(getRoom()?.uid || 0);
+        const byMatches = !msg.by || !selfUid || Number(msg.by) === selfUid;
+        const matchedOwnSuccess = Boolean(!msg.stale && msg.cause === 'seek' && msg.requestId && msg.requestId === seekPending.requestId && byMatches);
+        const matchedStale = Boolean(msg.stale && msg.requestId && msg.requestId === seekPending.requestId);
+        const invalidated = !cur || cur.id !== seekPending.trackId || !canControl();
+        if (matchedOwnSuccess || matchedStale || invalidated) {
+          // Only our own successful ACK advances an active second gesture's basePlayId and permits queued resend; stale never auto-resends!
+          if (matchedOwnSuccess && dragGesture && !dragGesture.invalidated && dragGesture.trackId === cur?.id) {
+            dragGesture.basePlayId = state.playId;
+          }
+          const queued = (matchedOwnSuccess && seekQueuedTarget && seekQueuedTarget.trackId === cur?.id)
+            ? seekQueuedTarget
+            : null;
+          seekQueuedTarget = null;
+          clearSeekPending();
+          syncPlaybackToState(msg);
+          if (queued !== null && (!dragGesture || dragGesture.invalidated)) {
+            commitSeek(queued.target, cur?.id || '', state.playId);
+          }
+          return true;
+        }
+      }
+      syncPlaybackToState(msg);
       return true;
     }
     if (msg.type === 'music-denied') {
-      inlineError = tt('musicLockedDenied', '房主已鎖定點歌台，目前僅房主可操作');
+      if (seekPending && (!msg.requestId || msg.requestId === seekPending.requestId)) {
+        clearSeekPending();
+        seekQueuedTarget = null;
+      }
+      if (!canControl()) invalidateDragGesture();
+      inlineError = msg.code === 'RATE_LIMITED'
+        ? tt('musicRateLimited', '操作過於頻繁，請稍後再試')
+        : tt('musicLockedDenied', '房主已鎖定點歌台，目前僅房主可操作');
       renderUI();
       return true;
     }
@@ -1038,8 +1446,19 @@ export function initMusicBot(ctx) {
     return false;
   }
 
+  function onWsDisconnected() {
+    if (seekPending || dragGesture) {
+      invalidateDragGesture();
+      clearSeekPending();
+      seekQueuedTarget = null;
+      updateProgressUI();
+    }
+  }
+
   function onLeaveRoom() {
+    roomEpoch++;
     resolving = false;
+    if (volSaveTimer) { clearTimeout(volSaveTimer); volSaveTimer = null; }
     state = { locked: false, queue: [], currentIndex: -1, playing: false, position: 0, updatedAt: 0, playId: 1, loopMode: 'list' };
     teardownEngines();
     renderUI();
@@ -1054,6 +1473,7 @@ export function initMusicBot(ctx) {
     onVolumeOrDeafenChanged: () => applyEffectiveVolume(),
     onSpeakerChanged: () => applySpeakerSink(),
     onHostChanged: () => renderUI(),
+    onWsDisconnected,
     onLeaveRoom,
     isActive: () => Boolean(state.playing && currentTrack()),
   };

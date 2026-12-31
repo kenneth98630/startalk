@@ -1,5 +1,5 @@
-import { t, translateServerError, applyTranslations, bindLanguageSelect } from '/i18n.js?v=126';
-import { initVibeModule } from '/vibe.js?v=131';
+import { t, translateServerError, applyTranslations, bindLanguageSelect } from '/i18n.js?v=129';
+import { initVibeModule } from '/vibe.js?v=132';
 import { initSpacesModule } from '/spaces.js?v=113';
 import { attachAiDenoiseChain } from '/ai-denoise.js?v=111';
 import {
@@ -10,7 +10,7 @@ import {
   wrapLocalAudioTrack,
   resumeAudioEngine,
   suspendOrCloseMeterCtx,
-} from '/webrtc-rtc.js?v=130';
+} from '/webrtc-rtc.js?v=133';
 
 let audioCtx = null;
 function getAudioContext() {
@@ -806,6 +806,8 @@ function updateRoomEngineUI(r) {
     return;
   }
   renderNetwork(r);
+  const repair = $('reconnectVoice');
+  if (repair) repair.disabled = busy || Boolean(r.switchingEngine || r.retryEngine || r.leaving || r.rebuildingMic);
   const eng = r.engine || 'cf';
   wrap.dataset.engine = eng;
   if ($('roomEngineBadge')) {
@@ -1373,12 +1375,12 @@ function controls() {
   $('optAdaptiveVideo').disabled = uiBusy;
   $('optModeSelect').disabled = uiBusy;
   $('leave').disabled = uiBusy;
-  $('mic').disabled = !joined || uiBusy;
+  $('mic').disabled = !joined || uiBusy || Boolean(r?.voiceRepairFailed);
   $('deafen').disabled = !joined || uiBusy;
   if ($('micMenuBtn')) $('micMenuBtn').disabled = !joined || uiBusy;
   if ($('deafenMenuBtn')) $('deafenMenuBtn').disabled = !joined || uiBusy;
   $('share').hidden = !canShare;
-  $('share').disabled = !joined || uiBusy || !canShare;
+  $('share').disabled = !joined || uiBusy || !canShare || Boolean(r?.voiceRepairFailed);
   if ($('stopShare')) {
     $('stopShare').hidden = !joined || !r?.screen;
     $('stopShare').disabled = uiBusy;
@@ -2590,7 +2592,8 @@ function schedule(r) {
 function bind(r, client, screen) {
   // applyEngineSwitch bumps r.voiceEpoch, retiring every handler bound here.
   const epoch = r.voiceEpoch || 0;
-  const stale = () => room !== r || (r.voiceEpoch || 0) !== epoch;
+  const stale = () => room !== r || r.leaving || (screen
+    ? r.screen?.client !== client : (r.voiceEpoch || 0) !== epoch || r.client !== client);
   const refresh = async expired => {
     if (stale() || (screen ? r.screen?.client !== client : r.client !== client)) return;
     try {
@@ -2615,7 +2618,21 @@ function bind(r, client, screen) {
       } else {
         await client.renewToken(tkt.token);
       }
-    } catch (e) { if (room === r && !stale()) noteKey('noteRenewFailed', { detail: message(e) }); }
+    } catch (e) {
+      if (room === r && !stale()) {
+        noteKey('noteRenewFailed', { detail: message(e) });
+        if (expired || client.connectionState === 'DISCONNECTED') {
+          clearTimeout(r.agoraRetryTimer);
+          r.agoraRetryTimer = setTimeout(() => {
+            if (!stale() && r.joined && r.engine === 'agora' && !r.switchingEngine) {
+              ensureAgoraConnected(r).catch(err => {
+                if (err?.serverCode === 'SESSION_EXPIRED') handleSessionExpired(r);
+              });
+            }
+          }, 2500);
+        }
+      }
+    }
   };
   client.on('token-privilege-will-expire', () => refresh(false));
   client.on('token-privilege-did-expire', () => refresh(true));
@@ -2919,6 +2936,129 @@ function isAudioReadError(err) {
 
 let activeMicGainNode = null;
 let activeMicGainCtx = null;
+const liveMicWraps = new Set();
+
+function canInjectMicAudio() {
+  const r = room;
+  const mic = r?.mic;
+  return Boolean(
+    r?.joined &&
+    !r.leaving &&
+    !r.switchingEngine &&
+    !r.rebuildingMic &&
+    r.micWanted &&
+    !r.serverMuted &&
+    !micTestState &&
+    mic &&
+    !mic.muted &&
+    !mic._closed &&
+    mic._injectComp &&
+    mic._gainCtx &&
+    mic._gainCtx.state !== 'closed' &&
+    mic._injectComp.context === mic._gainCtx
+  );
+}
+
+function hasActiveMicInject() {
+  for (const w of liveMicWraps) {
+    if (w?._injectSources?.size > 0) return true;
+  }
+  return Boolean(room?.mic?._injectSources?.size > 0);
+}
+
+function stopInjectedMicAudio(targetTrack = null) {
+  const targets = targetTrack ? [targetTrack] : [...liveMicWraps];
+  if (!targetTrack && room?.mic && !liveMicWraps.has(room.mic)) targets.push(room.mic);
+  let stoppedAny = false;
+  for (const track of targets) {
+    const sources = track?._injectSources;
+    if (!sources || !sources.size) continue;
+    for (const entry of sources) {
+      stoppedAny = true;
+      try { entry.src.onended = null; } catch {}
+      try { entry.src.stop(); } catch {}
+      try { entry.src.disconnect(); } catch {}
+      try { entry.gain.disconnect(); } catch {}
+    }
+    sources.clear();
+  }
+  if (stoppedAny && typeof vibeMod !== 'undefined') vibeMod?.onMicInjectChanged?.();
+}
+
+function updateInjectedMicGain(gainVal) {
+  const linear = Number(gainVal);
+  if (!Number.isFinite(linear) || linear <= 0.001) {
+    stopInjectedMicAudio();
+    return;
+  }
+  const clamped = Math.max(0, Math.min(1, linear));
+  const targets = [...liveMicWraps];
+  if (room?.mic && !liveMicWraps.has(room.mic)) targets.push(room.mic);
+  for (const track of targets) {
+    const sources = track?._injectSources;
+    const ctx = track?._gainCtx;
+    if (!sources || !sources.size) continue;
+    for (const entry of sources) {
+      try {
+        const gp = entry.gain?.gain;
+        if (!gp) continue;
+        if (ctx && ctx.state !== 'closed' && typeof gp.setTargetAtTime === 'function') {
+          gp.cancelScheduledValues?.(ctx.currentTime);
+          gp.setTargetAtTime(clamped, ctx.currentTime, 0.02);
+        } else {
+          gp.value = clamped;
+        }
+      } catch {}
+    }
+  }
+}
+
+function injectMicPcm16(pcmBuf, sampleRate = 24000, gainVal = 0.7) {
+  if (!canInjectMicAudio() || !pcmBuf) return false;
+  const byteLen = pcmBuf.byteLength || 0;
+  if (byteLen < 960 || byteLen > 720000 || (byteLen % 2) !== 0) return false;
+  const linear = Number(gainVal);
+  if (!Number.isFinite(linear) || linear <= 0.001) return false;
+  const clampedGain = Math.max(0, Math.min(1, linear));
+  const track = room.mic;
+  const ctx = track._gainCtx;
+  const comp = track._injectComp;
+  const sources = track._injectSources;
+  if (!ctx || !comp || !sources || comp.context !== ctx || ctx.state === 'closed') return false;
+  try {
+    if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+      ctx.resume().catch(() => {});
+    }
+    while (sources.size >= 3) {
+      const oldest = sources.values().next().value;
+      if (!oldest) break;
+      sources.delete(oldest);
+      try { oldest.src.onended = null; oldest.src.stop(); oldest.src.disconnect(); oldest.gain.disconnect(); } catch {}
+    }
+    const int16 = new Int16Array(pcmBuf);
+    const audioBuf = ctx.createBuffer(1, int16.length, sampleRate);
+    const ch = audioBuf.getChannelData(0);
+    for (let i = 0; i < int16.length; i++) ch[i] = int16[i] / 32768;
+    const src = ctx.createBufferSource();
+    src.buffer = audioBuf;
+    const gain = ctx.createGain();
+    gain.gain.value = clampedGain;
+    src.connect(gain);
+    gain.connect(comp);
+    const entry = { src, gain };
+    sources.add(entry);
+    src.onended = () => {
+      sources.delete(entry);
+      try { src.disconnect(); gain.disconnect(); } catch {}
+      if (typeof vibeMod !== 'undefined') vibeMod?.onMicInjectChanged?.();
+    };
+    src.start(0);
+    if (typeof vibeMod !== 'undefined') vibeMod?.onMicInjectChanged?.();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function applyLiveMicGain() {
   const val = Math.max(0, Math.min(200, Number(prefs.micGain ?? 100)));
@@ -3020,7 +3160,11 @@ async function wrapMicAudioWithGain(engine, audioTrack) {
       : wrapLocalAudioTrack(outTrack);
     wrapped._rawTrack = raw;
     wrapped._gainCtx = ctx;
+    wrapped._injectComp = comp;
+    wrapped._injectSources = new Set();
+    wrapped._closed = false;
     wrapped._aiDenoiseActive = Boolean(aiChain?.aiActive);
+    liveMicWraps.add(wrapped);
     const onRawIssue = () => {
       if (closed) return;
       scheduleLocalMicRecovery(room);
@@ -3033,6 +3177,7 @@ async function wrapMicAudioWithGain(engine, audioTrack) {
     wrapped.setMuted = async muted => {
       const m = Boolean(muted);
       isMicMuted = m;
+      if (m) stopInjectedMicAudio(wrapped);
       try { raw.enabled = !m; } catch {}
       // Do not call Agora MicrophoneAudioTrack.setMuted(true) when wrapped in WebAudio, as Agora SDK may recreate the underlying track and detach MediaStreamAudioSourceNode.
       if (engine !== 'agora') {
@@ -3051,6 +3196,9 @@ async function wrapMicAudioWithGain(engine, audioTrack) {
     wrapped.close = () => {
       if (closed) return;
       closed = true;
+      wrapped._closed = true;
+      stopInjectedMicAudio(wrapped);
+      liveMicWraps.delete(wrapped);
       try {
         raw.removeEventListener('ended', onRawIssue);
       } catch {}
@@ -3094,11 +3242,15 @@ async function createMicTrackForEngine(engine) {
 
 async function createScreenTrackForEngine(engine, opts, audioMode) {
   const spec = { encoderConfig: opts.encoderConfig, optimizationMode: opts.optimizationMode };
-  if (engine !== 'agora') return createLocalScreenTracks(spec, audioMode);
+  if (engine !== 'agora') return createLocalScreenTracks({ ...spec, prepareVideoOnly: opts.prepareVideoOnly }, audioMode);
   try {
     return await sdk.createScreenVideoTrack(spec, audioMode);
   } catch (err) {
     if (audioMode === 'disable' || !isAudioReadError(err)) throw err;
+    if (desktopApp?.isElectron && opts.prepareVideoOnly) {
+      if (!await opts.prepareVideoOnly()) throw err;
+      return sdk.createScreenVideoTrack(spec, 'disable');
+    }
     try {
       const enc = spec.encoderConfig || { width: 1280, height: 720, frameRate: 30 };
       const w = enc.width?.ideal || enc.width || 1280;
@@ -3126,6 +3278,7 @@ async function createScreenTrackForEngine(engine, opts, audioMode) {
             const ca = sdk.createCustomAudioTrack({ mediaStreamTrack: aTrack, encoderConfig: 'high_quality_stereo' });
             return [cv, ca];
           }
+          try { aTrack?.stop(); } catch {}
           return cv;
         }
         stream.getTracks().forEach(tr => { try { tr.stop(); } catch {} });
@@ -3142,6 +3295,7 @@ async function createScreenTrackForEngine(engine, opts, audioMode) {
 async function teardownVoice(r) {
   const oldClient = r.client;
   const oldMic = r.mic;
+  if (typeof stopInjectedMicAudio === 'function') stopInjectedMicAudio(oldMic);
   const epoch = r.engineEpoch;
   r.mic = null;
   clearInterval(r.vadTimer);
@@ -3177,7 +3331,8 @@ async function teardownVoice(r) {
 
 // Hot-swaps the room's transport in place. Hosts call it after POST /api/engine;
 // everyone else calls it from the broadcast `engine-changed` message.
-async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false) {
+async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false,
+  repair = forceSame && r?.engine === nextEngine, restoreMuted = null) {
   if (!r?.joined || room !== r) return false;
   if (!VALID_ENGINES.includes(nextEngine)) return false;
   const previousEngine = r.engine || 'agora';
@@ -3193,7 +3348,13 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false) 
   // Acquire the switch lock SYNCHRONOUSLY before any `await` so concurrent WS `engine-changed`
   // + HTTP `/api/engine` responses can NEVER spawn two Agora clients and trigger UID_CONFLICT.
   r.switchingEngine = nextEngine;
-  const wasMicMuted = Boolean(r.mic?.muted) && !micTestState?.pausedRoomMic;
+  const wasMicMuted = restoreMuted ?? (Boolean(r.mic?.muted) && !micTestState?.pausedRoomMic);
+  const retained = repair && r.screen?.published ? r.screen : null;
+  r.ghostMissCount = 0;
+  r.ghostPeerKey = '';
+  r.agoraStalledAt = 0;
+  r.absentSocket = null;
+  r.voiceSamples = null;
   noteKey('engineSwitchingNote', { name: engineFullLabel(nextEngine) });
   controls();
 
@@ -3202,8 +3363,8 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false) 
   try {
     await stopMicTest(false);
     if (room !== r || !r.joined) return false;
-    if (r.screen) await stopScreen(r, false);
-    if (room !== r) return false;
+    if (r.screen && !retained) await stopScreen(r, false);
+    if (room !== r || r.leaving) return false;
     // Bumping the epoch silences every handler still bound to the old client,
     // so its teardown events cannot chime or repaint anything.
     r.voiceEpoch = (r.voiceEpoch || 0) + 1;
@@ -3236,7 +3397,28 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false) 
     } else {
       await client.join(appId, channel, token, uid);
     }
-    if (room !== r) { try { await client.leave(); } catch {} try { window.iosApp?.voiceLeave?.(); } catch {} return false; }
+    if (room !== r || r.leaving || !r.joined) { try { await client.leave(); } catch {} return false; }
+
+    // Agora's screen transport is independent. WebRTC screen clients belong to the old
+    // voice PC. Re-publish the existing capture on its replacement without reopening the picker.
+    if (retained && r.screen === retained && nextEngine !== 'agora') {
+      try {
+        const child = createRtcClientForEngine(r, nextEngine, true);
+        retained.client = child;
+        bind(r, child, true);
+        await child.join('', channel, '', Number(uid) + 1);
+        if (room === r && !r.leaving && r.screen === retained) {
+          await child.publish([retained.video, retained.audio].filter(Boolean));
+        }
+        if (room !== r || r.leaving || r.screen !== retained) await child.leave();
+      } catch (err) {
+        if (room === r && r.screen === retained) {
+          await stopScreen(r, false).catch(() => {});
+          noteError(err);
+        }
+      }
+      if (room !== r || r.leaving) return false;
+    }
 
     if (r.micWanted && !r.serverMuted) {
       if (isNativeAgoraVoice(r)) {
@@ -3297,11 +3479,14 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false) 
   r.pendingEngine = null;
 
   if (!failure) {
+    r.voiceRepairFailed = false;
     if (!r.chatWs) connectChat(r, true);
+    else if (r.engine !== 'agora' && r.chatWs.readyState === 1) r.client?.reannounce?.();
     schedule(r);
     refreshMembers(r);
     sfx.joinRoom();
     if (!forceSame) noteKey('engineSwitchedNote', { name: engineFullLabel(nextEngine) });
+    else if (repair && typeof lastNotice !== 'undefined' && lastNotice?.key === 'engineSwitchingNote') noteKey('voiceRejoined');
     controls();
     if (queued && queued !== r.engine) applyEngineSwitch(r, queued, 0).catch(() => {});
     return true;
@@ -3314,9 +3499,15 @@ async function applyEngineSwitch(r, nextEngine, attempt = 0, forceSame = false) 
     r.retryEngine = nextEngine;
     await new Promise(resolve => setTimeout(resolve, 750));
     if (room !== r || !r.joined || r.leaving || r.engineEpoch !== epoch) return false;
-    return applyEngineSwitch(r, nextEngine, 1, true);
+    return applyEngineSwitch(r, nextEngine, 1, true, repair, wasMicMuted);
   }
   if (room === r && !r.leaving && r.engineEpoch === epoch) {
+    if (repair) {
+      // A failed local repair is not a request to relinquish the room/host session.
+      if (retained && nextEngine !== 'agora' && r.screen === retained) await stopScreen(r, false).catch(() => {});
+      if (room === r) { r.voiceRepairFailed = true; controls(); noteKey('voiceRepairFailed'); }
+      return false;
+    }
     await leave().catch(() => {});
     if (!room) noteError(failure);
   }
@@ -3492,6 +3683,7 @@ async function rebuildLiveMic() {
   }
   r.rebuildingMic = true;
   const prev = r.mic;
+  if (typeof stopInjectedMicAudio === 'function') stopInjectedMicAudio(prev);
   const client = r.client;
   const valid = () => canReplaceMic(r, client, prev);
   const prevGainNode = activeMicGainNode;
@@ -3550,7 +3742,10 @@ async function applySelfModerationState(r, nextMuted, nextDeafened, notify = tru
   const prevDeafened = Boolean(r.serverDeafened);
   r.serverMuted = Boolean(nextMuted);
   r.serverDeafened = Boolean(nextDeafened);
-  if (r.serverMuted) r.micWanted = false;
+  if (r.serverMuted) {
+    r.micWanted = false;
+    if (typeof vibeMod !== 'undefined') vibeMod?.onServerMuted?.();
+  }
   if (r.serverDeafened) {
     r.deafened = true;
     if (!prevDeafened && notify) sfx.deafen();
@@ -3562,6 +3757,7 @@ async function applySelfModerationState(r, nextMuted, nextDeafened, notify = tru
 
   if (r.serverMuted && r.mic) {
     const track = r.mic;
+    if (typeof stopInjectedMicAudio === 'function') stopInjectedMicAudio(track);
     r.mic = null;
     r.speaking.delete(r.uid);
     try { if (!track._native) await r.client.unpublish(track); } catch {}
@@ -3592,7 +3788,8 @@ async function microphone() {
   const client = r.client;
   const turningOff = r.mic;
   if (turningOff) {
-    // Commit the user's choice before any asynchronous audio shutdown.
+    // Commit the user's choice and stop any mic-injected SFX before any async shutdown.
+    if (typeof stopInjectedMicAudio === 'function') stopInjectedMicAudio(turningOff);
     r.micWanted = false;
     saveActiveRoomSnapshot(r, true);
   }
@@ -3810,7 +4007,8 @@ async function stopScreen(r, playSound = true) {
   clearDesktopStageOverlay(r);
   sendRcReady(r, false);
   if (rendering === s.video) video(null);
-  s.video.close(); s.audio?.close();
+  try { s.video?.close(); } catch {}
+  try { s.audio?.close(); } catch {}
   try { await s.client.leave(); } finally {
     if (playSound && wasPublished && room === r) sfx.streamOff();
     if (r.myStreamViewers) r.myStreamViewers.clear();
@@ -3997,6 +4195,7 @@ async function createDesktopLoopbackAudioTrack(engine, sourceId, isolateWindow) 
   let unsubEnd = null;
   let workletUrl = '';
   let wrapped = null;
+  let outputTrack = null;
   let deviceRetries = 0;
   let restartTimer = null;
   const earlyEndedById = new Map(); // sessionId -> reason (bounded)
@@ -4051,6 +4250,16 @@ async function createDesktopLoopbackAudioTrack(engine, sourceId, isolateWindow) 
     const isOwnOrMounting = !room?.screen?.audio || room.screen.audio === wrapped;
     if (!wrapped || !isOwnOrMounting) return;
     // Auto-restart WASAPI loopback on audio device switch (AUDCLNT_E_DEVICE_INVALIDATED) without dropping WebRTC track.
+    const giveUp = () => {
+      if (phase === 'closed') return;
+      if (room?.screen?.audio === wrapped) {
+        const screen = room.screen;
+        screen.audio = null;
+        try { Promise.resolve(screen.client?.unpublish?.([wrapped])).catch(() => {}); } catch {}
+      }
+      try { wrapped.close(); } catch {}
+      if (ownerGen === localLoopbackOwnerGen) noteKey('audioLoopbackLostNote');
+    };
     if (reason === 'device-invalidated' && deviceRetries < 3 && desktopApp.startAudioLoopback) {
       deviceRetries += 1;
       const expectedPreviousId = isLegacy ? null : activeSessionId;
@@ -4078,13 +4287,11 @@ async function createDesktopLoopbackAudioTrack(engine, sourceId, isolateWindow) 
         phase = 'ready';
         earlyEndedById.clear();
         earlyEndedLegacyReason = null;
-        if (retryRes?.reason !== 'stale-retry') {
-          noteKey('audioLoopbackLostNote');
-        }
+        giveUp();
       }, 450);
       return;
     }
-    noteKey('audioLoopbackLostNote');
+    giveUp();
   };
 
   try {
@@ -4259,7 +4466,7 @@ async function createDesktopLoopbackAudioTrack(engine, sourceId, isolateWindow) 
     node.connect(gain);
     comp.connect(dest);
 
-    const msTrack = dest.stream.getAudioTracks()[0];
+    const msTrack = outputTrack = dest.stream.getAudioTracks()[0];
     if (!msTrack) throw new Error('no-dest-track');
 
     wrapped = engine === 'agora'
@@ -4281,13 +4488,16 @@ async function createDesktopLoopbackAudioTrack(engine, sourceId, isolateWindow) 
       try { origClose(); } catch {}
     };
 
+    wrapped._loopbackEnded = () => phase === 'closed';
     phase = 'ready';
     // Replay any ended event that arrived during the startAudioLoopback -> worklet setup await window.
     replayBufferedEnded();
 
     return wrapped;
   } catch (err) {
-    console.warn('[StarTalk] process loopback unavailable, falling back to system loopback:', err?.message || err);
+    console.warn('[StarTalk] process loopback unavailable:', err?.name || 'error');
+    try { outputTrack?.stop(); } catch {}
+    try { node?.disconnect(); } catch {}
     phase = 'closed';
     clearTimeout(restartTimer);
     if (activeLoopbackCtx === ctx) {
@@ -4465,7 +4675,16 @@ async function chooseElectronSource() {
 
 async function share() {
   const r = room;
-  const engine = r?.engine || 'agora';
+  if (!r?.joined || r.leaving || r.capturePending || r.switchingEngine || r.retryEngine || r.voiceRepairFailed) return;
+  r.capturePending = true;
+  try { return await captureAndPublish(r); }
+  finally { r.capturePending = false; }
+}
+
+async function captureAndPublish(r) {
+  const epoch = r.engineEpoch;
+  const engine = r.engine || 'agora';
+  const valid = () => room === r && r.joined && !r.leaving && !r.switchingEngine && r.engineEpoch === epoch && r.engine === engine;
   const switching = Boolean(r.screen);
   const isElectronPicker = Boolean(desktopApp?.isElectron && desktopApp.listSources && desktopApp.prepareCapture);
   let audioMode = 'auto';
@@ -4476,7 +4695,7 @@ async function share() {
   let requestedQuality = shareQuality;
   if (isElectronPicker) {
     const picked = await chooseElectronSource();
-    if (!picked || room !== r || !r.joined || r.engine !== engine) return;
+    if (!picked || !valid()) return;
     if (picked.quality && Object.hasOwn(shareProfiles, picked.quality)) {
       requestedQuality = picked.quality;
     }
@@ -4490,13 +4709,13 @@ async function share() {
     if (switching) {
       await stopScreen(r, false);
       if (engine === 'agora') await new Promise(res => setTimeout(res, 120));
-      if (room !== r || !r.joined || r.engine !== engine) return;
+      if (!valid()) return;
     }
     // Fail-closed privacy: evaluate per-window isolation request independently of whether startAudioLoopback exists.
     isolateRequested = Boolean(picked.audio && picked.kind === 'window' && picked.isolateAudio);
     if (picked.audio && desktopApp.startAudioLoopback) {
       customAudio = await createDesktopLoopbackAudioTrack(engine, picked.id, isolateRequested);
-      if (room !== r || !r.joined || r.engine !== engine) {
+      if (!valid()) {
         try { customAudio?.close(); } catch {}
         return;
       }
@@ -4507,7 +4726,7 @@ async function share() {
     const useNativeLoopback = Boolean(picked.audio && !isolateRequested && !customAudio);
     try {
       const prepared = await desktopApp.prepareCapture(picked.id, useNativeLoopback);
-      if (prepared === false || room !== r || !r.joined || r.engine !== engine) {
+      if (prepared === false || !valid()) {
         try { customAudio?.close(); } catch {}
         return;
       }
@@ -4522,6 +4741,11 @@ async function share() {
   let result;
   try {
     const capturePromise = createScreenTrackForEngine(engine, {
+      prepareVideoOnly: isElectronPicker ? async () => {
+        if (!valid()) return false;
+        const ok = await desktopApp.prepareCapture(rcMeta.sourceId, false);
+        return ok !== false && valid();
+      } : undefined,
       encoderConfig: shareEncoding(requestedQuality),
       optimizationMode: prefs.optMode,
     }, audioMode);
@@ -4584,7 +4808,8 @@ async function share() {
     if (a && a !== customAudio) {
       try { a.close(); } catch {}
     }
-    a = customAudio;
+    a = customAudio._loopbackEnded?.() ? null : customAudio;
+    if (!a && isolateRequested) isolateFallback = true;
   } else if (isolateRequested) {
     // Privacy guard: never publish an unintended non-isolated system audio track when window isolation was requested.
     if (a) {
@@ -4594,7 +4819,7 @@ async function share() {
   } else if (a) {
     a = await wrapScreenAudioWithGain(engine, a);
   }
-  if (room !== r || !r.joined || r.engine !== engine) {
+  if (!valid()) {
     try { v?.close(); } catch {}
     try { a?.close(); } catch {}
     return;
@@ -4602,17 +4827,24 @@ async function share() {
   if (!isElectronPicker && switching && r.screen) {
     await stopScreen(r, false);
     await new Promise(res => setTimeout(res, 120));
-    if (room !== r || !r.joined || r.engine !== engine) {
+    if (!valid()) {
       try { v?.close(); } catch {}
       try { a?.close(); } catch {}
       return;
     }
   }
-  const s = { client: createRtcClientForEngine(r, engine, true), video: v, audio: a, activeCodec, rcMeta };
-  r.screen = s; bind(r, s.client, true);
-  updateCodecHint();
-  v.on('track-ended', () => { if (r.screen === s) stopScreen(r).catch(e => noteError(e)); });
+  let s;
   try {
+    if (!valid() || !v) {
+      try { v?.close(); } catch {}
+      try { a?.close(); } catch {}
+      return;
+    }
+    s = { client: createRtcClientForEngine(r, engine, true), video: v, audio: a, activeCodec, rcMeta };
+    r.screen = s;
+    bind(r, s.client, true);
+    updateCodecHint();
+    v.on('track-ended', () => { if (r.screen === s) stopScreen(r).catch(e => noteError(e)); });
     // Only Agora needs a signed screen ticket; cf/p2p publish over the voice pipe.
     let appId = '';
     let channel = r.channel;
@@ -4628,7 +4860,7 @@ async function share() {
     if (r.screen !== s) return;
     await s.client.join(appId, channel, token, uid);
     if (r.screen !== s) { await s.client.leave(); return; }
-    await s.client.publish(a ? [v, a] : [v]);
+    await s.client.publish(s.audio ? [v, s.audio] : [v]);
     if (room !== r || r.leaving || r.screen !== s || r.engine !== engine) return;
     s.published = true;
     if (shareQuality !== requestedQuality) {
@@ -4657,18 +4889,27 @@ async function share() {
     clearDesktopStageOverlay(r);
     sfx.streamOn();
     updateStreamViewersUI(r);
-    if (a) {
+    if (s.audio) {
       noteKey('noteShareWithAudio');
     } else if (isolateFallback) {
       noteKey('pickerIsolateFallbackNote');
     } else if (v?._audioFailReason && v._audioFailReason !== 'no-audio-track') {
-      noteError(new Error(`${t('noteShareNoAudio')} (${v._audioFailReason})`));
+      const audioErr = new Error(`${t('noteShareNoAudio')} (${v._audioFailReason})`);
+      audioErr._isScreenShare = true;
+      noteError(audioErr);
     } else {
       noteKey(isElectronPicker ? 'noteShareNoAudio' : 'noteShareNoAudioWeb');
     }
     schedule(r);
     measure(r);
-  } catch (e) { if (r.screen === s) await stopScreen(r); throw e; }
+  } catch (e) {
+    if (s && r.screen === s) await stopScreen(r).catch(() => {});
+    else if (!s) {
+      try { v?.close(); } catch {}
+      try { a?.close(); } catch {}
+    }
+    throw e;
+  }
 }
 
 const finite = n => Number.isFinite(n) ? n : null;
@@ -4752,23 +4993,26 @@ async function handleSessionExpired(r) {
 function networkSnapshot(r, now) {
   const state = r.client?.connectionState;
   const offline = navigator.onLine === false || r.chatWs?.readyState !== WebSocket.OPEN;
-  const down = state === 'DISCONNECTED' || state === 'RECONNECTING';
+  const down = r.voiceRepairFailed || state === 'DISCONNECTED' || state === 'RECONNECTING';
   const waiting = r.switchingEngine || state === 'CONNECTING';
   const timedOut = !offline && (r.netTimeout || (r.probe && now - r.probe.at >= 4000));
   const service = !offline && !timedOut && now - r.netAt < 14000 ? r.netMs : null;
   const sample = r.netMedia;
   const media = !offline && !down && !waiting && sample && sample.epoch === r.engineEpoch &&
     now - sample.at < 20000 ? sample : null;
-  const rtt = Math.max(service ?? 0, media?.rtt ?? 0);
+  const hasMediaRtt = Number.isFinite(media?.rtt);
+  const mediaRtt = hasMediaRtt ? media.rtt : 0;
+  const serviceRtt = service ?? 0;
   const jitter = media?.jitter ?? 0;
   const loss = media?.loss ?? 0;
+  const p2pStalled = Boolean(r.engine === 'p2p' && media?.peerUid && !hasMediaRtt && (media.relayForced || media.iceState === 'failed'));
   let level = 'good';
   if (offline) level = 'offline';
   else if (waiting) level = 'waiting';
-  else if (down) level = 'down';
-  else if (timedOut || rtt >= 250 || jitter >= 60 || loss >= 5) level = 'bad';
-  else if (rtt >= 120 || jitter >= 30 || loss >= 2) level = 'fair';
-  else if (service == null && media?.rtt == null) level = 'waiting';
+  else if (down || p2pStalled) level = 'down';
+  else if (timedOut || (hasMediaRtt ? mediaRtt >= 250 : serviceRtt >= 500) || jitter >= 60 || loss >= 5) level = 'bad';
+  else if ((hasMediaRtt ? (mediaRtt >= 120 || serviceRtt >= 800) : serviceRtt >= 120) || jitter >= 30 || loss >= 2) level = 'fair';
+  else if (service == null && !hasMediaRtt) level = 'waiting';
   return { level, service, timedOut, media };
 }
 
@@ -4821,11 +5065,29 @@ function renderNetwork(r) {
   const ms = n => Number.isFinite(n) ? Math.round(n) + ' ms' : '—';
   put('netStatus', status);
   put('netService', timedOut ? t('netTimeout') : ms(service));
-  put('netRoute', media?.peerUid ? 'P2P ↔ ' + displayName(r, media.peerUid) : t('netMedia') + ' · ' + engineShortLabel(r.engine));
+  put('netRoute', media?.peerUid ? ('P2P' + (media.relayed ? ' (TURN)' : '') + ' ↔ ' + displayName(r, media.peerUid)) : t('netMedia') + ' · ' + engineShortLabel(r.engine));
   put('netMedia', ms(media?.rtt));
   put('netJitter', ms(media?.jitter));
   put('netLoss', Number.isFinite(media?.loss) ? Number(media.loss.toFixed(1)) + '%' : '—');
-  put('netHint', t(r.engine === 'p2p' ? 'netP2p' : 'netRelay'));
+  let hintKey = r.engine === 'p2p' ? 'netP2p' : 'netRelay';
+  let hintExtra = '';
+  if (r.engine === 'p2p') {
+    const live = r.client?.getRTCStats?.() || media;
+    const hasPeer = Boolean(live?.peerUid || media?.peerUid);
+    const hasRtt = Number.isFinite(media?.rtt);
+    if (hasPeer && !hasRtt) {
+      hintKey = live.hasTurn === false ? 'netP2pNoTurn' : (live.relayForced ? 'netP2pRelaying' : 'netP2pConnecting');
+      const parts = [];
+      if (live.turnStatus) parts.push('TURN:' + live.turnStatus);
+      parts.push('L:' + (live.localCands || 'none'));
+      parts.push('R:' + (live.remoteCands || 'none'));
+      if (live.iceState) parts.push(live.iceState);
+      hintExtra = ' [' + parts.join(' · ') + ']';
+    } else if (media?.relayed) {
+      hintKey = 'netP2pTurnHint';
+    }
+  }
+  put('netHint', t(hintKey) + hintExtra);
 }
 
 function bindNetworkPreview() {
@@ -4896,6 +5158,9 @@ function measure(r) {
     } else {
       probeRoom(r, inspecting ? 1800 : 6000);
     }
+  } else if (r.chatWs?.readyState === WebSocket.OPEN && navigator.onLine !== false) {
+    // Keep server WS heartbeat safely under the 95s TTL even when Chromium throttles background intervals.
+    probeRoom(r, 25000);
   }
   if (r.measuring) { r.measureAgain = true; return; }
   r.measuring = true;
@@ -4909,6 +5174,80 @@ function measure(r) {
   });
 }
 
+function reconcileGhostPeers(r, res, now = Date.now()) {
+  if (!r || room !== r || !r.joined || r.leaving || r.switchingEngine || r.retryEngine || !r.client) return;
+  if (!Array.isArray(res?.onlineUids)) return;
+  const selfUid = Number(r.uid);
+  const rtc = r.engine !== 'agora' && Array.isArray(res.rtcOnlineUids) ? new Set(res.rtcOnlineUids.map(Number)) : null;
+  const users = new Set((r.client.remoteUsers || []).map(u => Number(u.uid)));
+  const missing = res.onlineUids.map(Number).filter(uid => Number.isFinite(uid) && uid > 0 &&
+    uid !== selfUid && !isScreen(uid) && !isIgnoredRemoteUid(r, uid) && (!rtc || rtc.has(uid)) && !users.has(uid));
+  // A socket may still say OPEN long after the server has retired it. Require two
+  // fresh samples on the same socket before replacing just the signalling channel.
+  const ws = r.chatWs;
+  if (ws?.readyState === WebSocket.OPEN && !res.onlineUids.some(id => Number(id) === selfUid)) {
+    const prev = r.absentSocket;
+    if (prev?.ws === ws && now - prev.at >= 12000 && now - prev.at <= 90000 &&
+        (!r.socketHealedAt || now - r.socketHealedAt >= 45000)) {
+      r.absentSocket = null;
+      r.socketHealedAt = now;
+      r.ghostMissCount = 0;
+      connectChat(r, true);
+      return;
+    }
+    if (prev?.ws !== ws || now - prev.at > 90000) r.absentSocket = { ws, at: now };
+  } else r.absentSocket = null;
+  // Agora can stay RECONNECTING even with a populated cached roster.
+  const stalled = r.engine === 'agora' && ['DISCONNECTED','RECONNECTING'].includes(r.client.connectionState);
+  if (!stalled) r.agoraStalledAt = 0;
+  else if (!r.agoraStalledAt) r.agoraStalledAt = now;
+  if (stalled && now - r.agoraStalledAt >= 30000) missing.push(selfUid);
+  const selfMissing = rtc && !rtc.has(selfUid);
+  if (selfMissing && r.chatWs?.readyState === WebSocket.OPEN) r.client.reannounce?.();
+  if (r.engine !== 'agora' && r.chatWs?.readyState !== WebSocket.OPEN) {
+    r.ghostMissCount = 0;
+    if (!r.chatRetry && (!r.chatWs || r.chatWs.readyState >= 2)) connectChat(r, true);
+    return;
+  }
+  const key = r.engine + ':' + missing.sort((a,b) => a-b).join(',');
+  if (r.ghostPeerKey !== key || now - r.ghostSince > 90000) r.ghostMissCount = 0;
+  r.ghostPeerKey = key;
+  if (!missing.length) { r.ghostMissCount = 0; return; }
+  if (!r.ghostMissCount) {
+    r.ghostMissCount = 1;
+    r.ghostSince = now;
+    if (r.engine === 'agora') ensureAgoraConnected(r).catch(() => {});
+    else if (!selfMissing) r.client.reannounce?.();
+    return;
+  }
+  // Detailed metrics may poll every second. Require sustained absence of the SAME peers.
+  if (now - r.ghostSince < 12000 || (r.lastGhostHealAt && now - r.lastGhostHealAt < 45000)) return;
+  if (r.rebuildingMic || r.agoraRejoinPromise || r.capturePending || (typeof busy !== 'undefined' && busy)) return;
+  r.lastGhostHealAt = now;
+  r.ghostMissCount = 0;
+  if (r.screen && r.engine !== 'agora') {
+    r.client.reannounce?.();
+    r.client.recoverConnection?.(true);
+    return;
+  }
+  applyEngineSwitch(r, r.engine, 0, true).catch(() => {});
+}
+
+async function reconnectVoice(r) {
+  if (!r?.joined || room !== r || r.leaving || r.switchingEngine || r.retryEngine || r.rebuildingMic || r.capturePending) return;
+  closeDetailsPopover($('roomEngine'));
+  if (r.engine !== 'agora' && r.chatWs?.readyState !== WebSocket.OPEN) {
+    if (!r.chatWs || r.chatWs.readyState >= 2) connectChat(r, true);
+  }
+  if (r.screen && r.client && r.engine !== 'agora') {
+    r.client.reannounce?.();
+    await r.client.recoverConnection?.(true);
+    if (room === r && !r.leaving) noteKey('voiceRepairSent');
+    return;
+  }
+  await applyEngineSwitch(r, r.engine, 0, true);
+}
+
 async function collectMetrics(r) {
   const epoch = r.engineEpoch;
   saveActiveRoomSnapshot(r);
@@ -4917,6 +5256,7 @@ async function collectMetrics(r) {
   const detailsOpen = Boolean($('quality')?.open);
   const qualityOpen = Boolean(detailsOpen || $('roomEngine')?.open || r.netPeek);
   if (document.hidden || (prefs.gameMode && roomInBackground() && !qualityOpen)) {
+    r.voiceSamples = null;
     if (adapt) await r.client.refreshStats(0);
     if (room !== r || r.leaving || r.switchingEngine || epoch !== r.engineEpoch) return;
     // Still send a lightweight 45s HTTP keepalive while minimized/in-game so sessions never expire during WS hiccups.
@@ -4928,6 +5268,8 @@ async function collectMetrics(r) {
         r.reportFailed = false;
         if (room === r && epoch === r.engineEpoch && r.joined && res?.engine && VALID_ENGINES.includes(res.engine) && r.engine !== res.engine && !r.switchingEngine) {
           applyEngineSwitch(r, res.engine).catch(() => {});
+        } else if (room === r && epoch === r.engineEpoch && typeof reconcileGhostPeers === 'function') {
+          reconcileGhostPeers(r, res);
         }
       }).catch(err => {
         if (err?.serverCode === 'SESSION_EXPIRED' && room === r) handleSessionExpired(r);
@@ -4956,11 +5298,16 @@ async function collectMetrics(r) {
   const selected = shown;
   // The signal popover describes one P2P route. Only the full statistics
   // panel needs to sample every voice peer for room-wide loss and jitter.
-  if (client.refreshStats) await client.refreshStats(watching, detailsOpen);
+  // Occasionally cover the other microphones even while watching one peer.
+  const auditAll = r.engine === 'p2p' && client.remoteUsers?.filter(u => !isScreen(u.uid) && u.audioTrack).length > 1 &&
+    (!r.lastVoiceAudit || Date.now() - r.lastVoiceAudit >= 12000);
+  if (auditAll) r.lastVoiceAudit = Date.now();
+  if (client.refreshStats) await client.refreshStats(watching, detailsOpen || Boolean(auditAll));
   if (room !== r || r.leaving || r.switchingEngine || epoch !== r.engineEpoch ||
       client !== r.client || screen !== r.screen || selected !== shown) return;
   const remote = watching ? client.getRemoteVideoStats()[watching] : null;
   const voice = Object.entries(client.getRemoteAudioStats()).filter(([uid]) => !isScreen(uid));
+  observeVoicePackets(r, voice);
   const voiceMax = key => {
     const samples = voice.map(([, s]) => s[key]).filter(Number.isFinite);
     return samples.length ? Math.max(...samples) : null;
@@ -4996,6 +5343,12 @@ async function collectMetrics(r) {
     at: Date.now(), epoch, peerUid, rtt: data.edgeRttMs,
     loss: peerUid ? finite(route?.lossPercent) : data.voiceLoss,
     jitter: peerUid ? finite(route?.jitterMs) : data.voiceJitter,
+    ...(r.engine === 'p2p' ? {
+      relayed: Boolean(rtc?.relayed),
+      relayForced: Boolean(rtc?.relayForced),
+      hasTurn: rtc?.hasTurn !== false,
+      iceState: rtc?.iceState || '',
+    } : {}),
   };
   metrics(data);
   if (!r.sending && (!idleReport || !r.lastSampleAt || Date.now() - r.lastSampleAt >= 15000)) {
@@ -5003,8 +5356,12 @@ async function collectMetrics(r) {
     r.sending = true;
     api('sample', data, r.session).then(res => {
       r.reportFailed = false;
-      if (room === r && epoch === r.engineEpoch && r.joined && res?.engine && VALID_ENGINES.includes(res.engine) && r.engine !== res.engine && !r.switchingEngine) {
-        applyEngineSwitch(r, res.engine).catch(() => {});
+      if (room === r && epoch === r.engineEpoch && r.joined && !r.leaving && !r.switchingEngine) {
+        if (res?.engine && VALID_ENGINES.includes(res.engine) && r.engine !== res.engine) {
+          applyEngineSwitch(r, res.engine).catch(() => {});
+        } else if (typeof reconcileGhostPeers === 'function') {
+          reconcileGhostPeers(r, res);
+        }
       }
     }).catch(err => {
       if (err?.serverCode === 'SESSION_EXPIRED' && room === r) {
@@ -5014,6 +5371,37 @@ async function collectMetrics(r) {
       if (!r.reportFailed && room === r) noteKey('noteSampleFailed');
       r.reportFailed = true;
     }).finally(() => { r.sending = false; });
+  }
+}
+
+// Use receiver packet counters, never speech volume. Only nudge a continuously subscribed
+// microphone; a paused/deafened listener, recycled SSRC or a sleeping tab resets the baseline.
+function observeVoicePackets(r, voice, now = Date.now()) {
+  if (r.deafened || r.serverDeafened || r.engine === 'agora' || !r.client || r.leaving || r.switchingEngine) {
+    r.voiceSamples = null;
+    return;
+  }
+  const previous = r.voiceSamples;
+  const next = r.voiceSamples = new Map();
+  for (const [uid, sample] of previous || []) {
+    if (now - sample.at <= 22000 && r.client.remoteUsers?.some(u => Number(u.uid) === uid && u.hasAudio && u.audioTrack === sample.track)) next.set(uid, sample);
+  }
+  for (const [key, stats] of voice) {
+    const uid = Number(key);
+    const u = r.client.remoteUsers?.find(user => Number(user.uid) === uid);
+    if (!u?.hasAudio || !u.audioTrack || !Number.isFinite(stats?.packetsReceived) ||
+        !stats.streamId || !stats.measuredAt || now - stats.measuredAt > 5000) continue;
+    const prev = previous?.get(uid);
+    const same = prev && prev.track === u.audioTrack && prev.id === stats.streamId &&
+      stats.measuredAt > prev.at && stats.measuredAt - prev.at <= 22000 && prev.count === stats.packetsReceived;
+    const sample = { track: u.audioTrack, id: stats.streamId, count: stats.packetsReceived,
+      at: stats.measuredAt, since: same ? prev.since : stats.measuredAt };
+    next.set(uid, sample);
+    if (now - sample.since < 30000 || (r.lastPacketRepair && now - r.lastPacketRepair < 90000)) continue;
+    if (r.chatWs?.readyState !== WebSocket.OPEN || r.client.connectionState === 'RECONNECTING') continue;
+    r.lastPacketRepair = now;
+    r.client.reannounce?.();
+    r.client.recoverConnection?.(true, uid);
   }
 }
 
@@ -6047,6 +6435,7 @@ window.addEventListener('online', () => {
 });
 bindDetailsCloseAnimation($('roomInvite'), '.invite-popover');
 bindDetailsCloseAnimation($('roomEngine'), '.engine-popover');
+$('reconnectVoice').onclick = () => action(() => reconnectVoice(room));
 const hideNetworkPreview = bindNetworkPreview();
 document.addEventListener('click', e => {
   const inv = $('roomInvite');
@@ -6720,9 +7109,22 @@ function updateMentionAutocomplete() {
 
 let pendingReply = null;
 const AGY_STICKER_NAME_MAP = new Map([
-  ['hi', 'Hi'], ['love', 'Love'], ['lol', 'LOL'], ['cry', 'Cry'],
-  ['angry', 'Angry'], ['gg', 'GG'], ['shock', 'Shock'], ['sleep', 'Sleep'],
-  ['cheer', 'Cheer'], ['peek', 'Peek'], ['dizzy', 'Dizzy'], ['star', 'Star'],
+  ['01', '元氣招手'], ['02', '閉眼大笑'], ['03', '咧嘴露齒'], ['04', '禮貌微笑'],
+  ['05', '滿地打滾'], ['06', '汗顏苦笑'], ['07', '天使純良'], ['08', '單眼眨眼'],
+  ['09', '調皮吐舌'], ['10', '流口水'], ['11', '雙眼愛心'], ['12', '飛吻比心'],
+  ['13', '幸福被寵'], ['14', '從容裝酷'], ['15', '歪嘴壞笑'], ['16', '面癱無語'],
+  ['17', '大翻白眼'], ['18', '斜嘴角糾結'], ['19', '驚恐倒吸涼氣'], ['20', '痛苦抓狂'],
+  ['21', '垂頭喪氣'], ['22', '紅臉暴怒'], ['23', '傲嬌噴氣'], ['24', '嘴巴貼亂碼'],
+  ['25', '崩潰大哭'], ['26', '軟萌委屈'], ['27', '含淚微笑'], ['28', '休眠待機'],
+  ['29', '大打哈欠'], ['30', '震驚呆滯'], ['31', '目瞪口呆'], ['32', '腦洞大開'],
+  ['33', '深度思考'], ['34', '單邊挑眉'], ['35', '單片眼鏡'], ['36', '蚊香眼'],
+  ['37', '虛線隱身'], ['38', '融化一灘'], ['39', '長嘆一口氣'], ['40', '雙眼放星'],
+  ['41', '雙頰爆紅'], ['42', '齜牙咧嘴'], ['43', '大小眼發癲'], ['44', '捂嘴噗嗤'],
+  ['45', '食指抵唇'], ['46', '噁心反胃'], ['47', '見錢眼開'], ['48', '歡慶派對'],
+  ['49', '微醺恍惚'], ['50', '熱到融化'], ['51', '冷到結冰'], ['52', '舉手敬禮'],
+  ['53', '指縫偷看'], ['54', '左右狂晃'], ['55', '張臂求抱'], ['56', '上下顛倒'],
+  ['57', '負傷病號'], ['58', '搖頭搖手'], ['59', '上下點頭'], ['60', '皮諾曹長鼻'],
+  ['61', '大鬍子假面'], ['62', '極客學霸'], ['63', '雙子宇航'], ['64', '極光孿星'],
 ]);
 
 function formatReplySnippet(msg) {
@@ -7399,6 +7801,7 @@ function handleChatClose(r, ws, ev) {
   if (room !== r || r.leaving) return;
   resetNetwork(r);
   renderNetwork(r);
+  if (typeof vibeMod !== 'undefined') vibeMod?.onWsDisconnected?.();
   if (Array.isArray(r.wsQueue) && r.wsQueue.length) {
     r.wsQueue = r.wsQueue.filter(m => !['rtc-signal', 'stage-draw', 'rc-input'].includes(m?.type));
   }
@@ -7715,13 +8118,28 @@ if ($('stagePipBtn')) {
 }
 
 const AGY_STICKERS = [
-  ['hi', 'Hi'], ['love', 'Love'], ['lol', 'LOL'], ['cry', 'Cry'],
-  ['angry', 'Angry'], ['gg', 'GG'], ['shock', 'Shock'], ['sleep', 'Sleep'],
-  ['cheer', 'Cheer'], ['peek', 'Peek'], ['dizzy', 'Dizzy'], ['star', 'Star'],
+  ['01', '元氣招手'], ['02', '閉眼大笑'], ['03', '咧嘴露齒'], ['04', '禮貌微笑'],
+  ['05', '滿地打滾'], ['06', '汗顏苦笑'], ['07', '天使純良'], ['08', '單眼眨眼'],
+  ['09', '調皮吐舌'], ['10', '流口水'], ['11', '雙眼愛心'], ['12', '飛吻比心'],
+  ['13', '幸福被寵'], ['14', '從容裝酷'], ['15', '歪嘴壞笑'], ['16', '面癱無語'],
+  ['17', '大翻白眼'], ['18', '斜嘴角糾結'], ['19', '驚恐倒吸涼氣'], ['20', '痛苦抓狂'],
+  ['21', '垂頭喪氣'], ['22', '紅臉暴怒'], ['23', '傲嬌噴氣'], ['24', '嘴巴貼亂碼'],
+  ['25', '崩潰大哭'], ['26', '軟萌委屈'], ['27', '含淚微笑'], ['28', '休眠待機'],
+  ['29', '大打哈欠'], ['30', '震驚呆滯'], ['31', '目瞪口呆'], ['32', '腦洞大開'],
+  ['33', '深度思考'], ['34', '單邊挑眉'], ['35', '單片眼鏡'], ['36', '蚊香眼'],
+  ['37', '虛線隱身'], ['38', '融化一灘'], ['39', '長嘆一口氣'], ['40', '雙眼放星'],
+  ['41', '雙頰爆紅'], ['42', '齜牙咧嘴'], ['43', '大小眼發癲'], ['44', '捂嘴噗嗤'],
+  ['45', '食指抵唇'], ['46', '噁心反胃'], ['47', '見錢眼開'], ['48', '歡慶派對'],
+  ['49', '微醺恍惚'], ['50', '熱到融化'], ['51', '冷到結冰'], ['52', '舉手敬禮'],
+  ['53', '指縫偷看'], ['54', '左右狂晃'], ['55', '張臂求抱'], ['56', '上下顛倒'],
+  ['57', '負傷病號'], ['58', '搖頭搖手'], ['59', '上下點頭'], ['60', '皮諾曹長鼻'],
+  ['61', '大鬍子假面'], ['62', '極客學霸'], ['63', '雙子宇航'], ['64', '極光孿星'],
 ];
-const LEGACY_STICKER_SET = new Set(AGY_STICKERS.map(([id]) => id));
-function resolveStickerSrc(rawId) {
+const AGY_STICKER_SET = new Set(AGY_STICKERS.map(([id]) => id));
+const LEGACY_STICKER_SET = new Set(['hi', 'love', 'lol', 'cry', 'angry', 'gg', 'shock', 'sleep', 'cheer', 'peek', 'dizzy', 'star']);
+function resolveStickerSrc(rawId, thumb = false) {
   const id = String(rawId || '').toLowerCase();
+  if (AGY_STICKER_SET.has(id)) return thumb ? `/stickers/thumb/${id}.webp` : `/stickers/${id}.png`;
   if (LEGACY_STICKER_SET.has(id)) return `/stickers/${id}.svg`;
   return '';
 }
@@ -7732,14 +8150,21 @@ const vibeMod = initVibeModule({
     try {
       if (room?.chatWs?.readyState === WebSocket.OPEN) {
         room.chatWs.send(JSON.stringify(payload));
+        return true;
       }
     } catch {}
+    return false;
   },
   isHost: () => Boolean(room?.joined && isRoomHost(room)),
   apiFn: api,
   getAudioContext: () => getAudioContext(),
   getMasterGain: () => Math.max(0, Math.min(100, Number(prefs.outputGain ?? 100))) / 100,
   getSpeakerId: () => prefs.speakerId || '',
+  injectMicPcm16,
+  canInjectMic: canInjectMicAudio,
+  stopInjectedMicAudio,
+  updateInjectedMicGain,
+  hasActiveMicInject,
   t,
   getStickerList: () => AGY_STICKERS.map(([id, label]) => ({ id, label, src: resolveStickerSrc(id, true) })),
   noteText: (txt) => {
@@ -9348,7 +9773,7 @@ if ($('stageDanmakuBtn')) {
 }
 
 // ---- Desktop Client Version Check, Auto-Updater & Version Badges ----
-const APP_VERSION = '2.3.1';
+const APP_VERSION = '2.3.2';
 const LATEST_DESKTOP_VERSION = '2.3.1';
 const ACTIVE_ROOM_SNAP_KEY = 'startalk_active_room';
 let lastActiveRoomSnapAt = 0;

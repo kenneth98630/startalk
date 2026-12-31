@@ -15,6 +15,7 @@ function createAudioLoopbackController(deps) {
     onEnded,
     chunkBytes = DEFAULT_CHUNK_BYTES,
     readyTimeoutMs = DEFAULT_READY_TIMEOUT_MS,
+    exitTimeoutMs = 800,
   } = deps;
 
   let sessionSeq = 0;
@@ -22,6 +23,35 @@ function createAudioLoopbackController(deps) {
   let current = null; // { sessionId, child, isolated, ready, settled, finish, timer, pcmCarry }
   let pendingIsolatedGen = 0; // non-zero while an isolated start is awaiting AC/spawn before child is created
   let retryableEndedSessionId = null; // ONLY set on unexpected code===20 device-invalidated of the active session
+
+  // kill() requests termination. WASAPI is not free until the Windows process actually exits.
+  let retiring = null;
+  function retireChild(child) {
+    if (!child || child.exitCode != null || child.signalCode != null || retiring?.child === child) return;
+    const waiters = new Set();
+    retiring = { child, waiters };
+    const done = () => {
+      child.removeListener('exit', done);
+      child.removeListener('close', done);
+      if (retiring?.child === child) retiring = null;
+      for (const wake of waiters) wake(true);
+    };
+    child.once('exit', done);
+    child.once('close', done);
+    killChild(child);
+  }
+
+  function waitForRelease(prev) {
+    return new Promise(resolve => {
+      const wake = ok => {
+        clearTimeout(timer);
+        prev.waiters.delete(wake);
+        resolve(ok);
+      };
+      const timer = setTimeout(() => wake(false), exitTimeoutMs);
+      prev.waiters.add(wake);
+    });
+  }
 
   function killChild(child) {
     if (!child || child.killed || child.exitCode !== null) return;
@@ -39,7 +69,7 @@ function createAudioLoopbackController(deps) {
       if (!prev.settled && prev.finish) {
         prev.finish({ ok: false, reason: reasonForPending });
       }
-      killChild(prev.child);
+      retireChild(prev.child);
     }
     return prev;
   }
@@ -128,7 +158,9 @@ function createAudioLoopbackController(deps) {
       // Isolated mode is subject to anti-cheat enforcement from the pending phase onward.
       pendingIsolatedGen = myGen;
       ensureAntiCheatPoll?.();
-      const blocked = await checkAndApplyAntiCheat();
+      let blocked;
+      try { blocked = await checkAndApplyAntiCheat(); }
+      catch { blocked = true; }
       if (myGen !== startGen) {
         if (pendingIsolatedGen === myGen) pendingIsolatedGen = 0;
         return { ok: false, reason: 'cancelled' };
@@ -137,6 +169,16 @@ function createAudioLoopbackController(deps) {
         if (pendingIsolatedGen === myGen) pendingIsolatedGen = 0;
         try { maybeStopAntiCheatPoll?.(); } catch {}
         return { ok: false, reason: 'anticheat' };
+      }
+    }
+
+    if (retiring) {
+      const released = await waitForRelease(retiring);
+      if (myGen !== startGen) return { ok: false, reason: 'cancelled' };
+      if (!released || (isolateWindow && isAntiCheatBlocked?.())) {
+        if (pendingIsolatedGen === myGen) pendingIsolatedGen = 0;
+        try { maybeStopAntiCheatPoll?.(); } catch {}
+        return { ok: false, reason: released ? 'anticheat' : 'previous-helper-exiting' };
       }
     }
 
@@ -185,7 +227,7 @@ function createAudioLoopbackController(deps) {
           try { maybeStopAntiCheatPoll?.(); } catch {}
         }
         sess.pcmCarry = Buffer.alloc(0);
-        killChild(child);
+        retireChild(child);
       };
 
       const finish = res => {
@@ -196,6 +238,14 @@ function createAudioLoopbackController(deps) {
         resolve(res);
       };
       sess.finish = finish;
+      const pipeFailed = () => {
+        if (current !== sess) return;
+        if (!sess.ready) return finish({ ok: false, reason: 'pipe-error' });
+        killSelf();
+        try { onEnded?.('pipe-error', sessionId); } catch {}
+      };
+      child.stdout?.on('error', pipeFailed);
+      child.stderr?.on('error', pipeFailed);
 
       sess.timer = setTimeout(() => finish({ ok: false, reason: 'timeout' }), readyTimeoutMs);
 
@@ -238,15 +288,16 @@ function createAudioLoopbackController(deps) {
         while (sess.pcmCarry.length >= chunkBytes) {
           const slice = sess.pcmCarry.subarray(0, chunkBytes);
           sess.pcmCarry = sess.pcmCarry.subarray(chunkBytes);
-          const ok = onChunk?.(new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength), sessionId);
-          if (ok === false) {
-            killSelf();
-            return;
-          }
+          try {
+            if (onChunk?.(new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength), sessionId) === false) return pipeFailed();
+          } catch { return pipeFailed(); }
         }
       });
 
-      child.on('error', err => finish({ ok: false, reason: err?.message || 'spawn-error' }));
+      child.on('error', err => {
+        if (sess.ready) pipeFailed();
+        else finish({ ok: false, reason: err?.message || 'spawn-error' });
+      });
       child.on('exit', code => {
         const wasCurrent = current === sess;
         if (wasCurrent) {

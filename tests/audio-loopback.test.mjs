@@ -338,4 +338,59 @@ test('B1-3: room.js createDesktopLoopbackAudioTrack handles early ended in await
   legacyB.close();
   assert.equal(stopCalls.length, 1);
   assert.equal(stopCalls[0], undefined);
+
+  roomObj.screen.audio = null;
+  startResponder = async () => ({ok:true, sessionId:80, sampleRate:48000});
+  const stopped = await createFn('p2p','window:20:0',true);
+  roomObj.screen.audio = stopped;
+  for(const cb of endedListeners) cb('pipe-error',80);
+  assert.equal(roomObj.screen.audio,null);
+  assert.ok(stopped.closed);
+  assert.equal(chunkListeners.size,0);
+  assert.equal(endedListeners.size,0);
+  assert.equal(stopCalls.at(-1).sessionId,80);
+});
+
+test('loopback waits for real exit despite killed=true; late pending starts cannot replace a newer share',async()=>{
+  const children=[];
+  const ctrl=createAudioLoopbackController({
+    hasHelper:()=>true, spawnHelper:args=>{
+      const c=makeFakeLoopbackChild(args);
+      c.kill=()=>{c.killed=true;};
+      children.push(c);return c;
+    },
+  });
+  const first=ctrl.start({});
+  children[0].emitReady();
+  ctrl.stop((await first).sessionId);
+  const next=ctrl.start({});
+  const last=ctrl.start({});
+  assert.equal(children.length,1);
+  children[0].emitExit(1);
+  assert.equal((await next).reason,'cancelled');
+  assert.equal(children.length,2);
+  children[1].emitReady();
+  const res=await last;
+  assert.ok(res.ok);
+  ctrl.stop(res.sessionId);
+  children[1].emitExit(0);
+});
+
+test('loopback pipe failure during PCM handoff stops once and permits the next start',async()=>{
+  const ended=[],children=[];
+  const ctrl=createAudioLoopbackController({
+    hasHelper:()=>true,spawnHelper:args=>{const c=makeFakeLoopbackChild(args);children.push(c);return c;},
+    onChunk:()=>{throw Error('renderer gone');},onEnded:(...args)=>ended.push(args),
+  });
+  const start=ctrl.start({});
+  children[0].emitReady();
+  const a=await start;
+  children[0].stdout.emit('data',Buffer.alloc(1920));
+  children[0].stderr.emit('error',Error('late'));
+  assert.deepEqual(ended,[['pipe-error',a.sessionId]]);
+  assert.equal(ctrl.getActiveSessionId(),null);
+  const b=ctrl.start({});
+  children[1].emitReady();
+  assert.ok((await b).ok);
+  ctrl.stop();
 });

@@ -637,43 +637,84 @@ export async function createLocalScreenTracks(opts = {}, audioMode = 'auto') {
     }
   } catch (err) {
     if (err && typeof err === 'object') err._isScreenShare = true;
-    if (!wantAudio || err?.name === 'NotAllowedError' || err?.name === 'AbortError') throw err;
+    if (!wantAudio || err?.name === 'NotAllowedError' || (err?.name === 'AbortError' && !/audio source/i.test(err.message))) throw err;
     audioFailReason = err?.message || err?.name || 'audio-error';
     console.warn('[StarTalk] display audio capture failed, falling back to video-only:', audioFailReason);
     if (isElectron) {
+      // Electron consumes the selection on the first attempt. Re-arm only that source.
+      if (opts.prepareVideoOnly && !await opts.prepareVideoOnly()) throw err;
       stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
     } else {
       throw err;
     }
   }
-  const vTrack = stream.getVideoTracks()[0];
-  if (isElectron && vTrack?.applyConstraints) {
-    await vTrack.applyConstraints(videoCfg).catch(() => {});
+  try {
+    return await wrapCapturedStream();
+  } catch (err) {
+    for (const tr of stream.getTracks()) { try { tr.stop(); } catch {} }
+    throw err;
   }
-  if (vTrack && 'contentHint' in vTrack) {
-    // 60 FPS presets are gaming/high-motion shares; 'detail' forces Chromium's heavy static-text encoder mode and hurts FPS.
-    vTrack.contentHint = screenContentHint(opts.optimizationMode, fps);
-  }
-  const video = new WebRtcVideoTrack(vTrack, true, enc);
-  const aTrack = stream.getAudioTracks()[0];
-  if (aTrack) {
-    if (!isElectron && aTrack.applyConstraints) {
-      await aTrack.applyConstraints(audioCfg).catch(() => {});
+
+  async function wrapCapturedStream() {
+    const vTrack = stream.getVideoTracks()[0];
+    if (!vTrack || vTrack.readyState === 'ended') throw new Error('Screen capture ended');
+    if (!wantAudio) for (const tr of stream.getAudioTracks()) tr.stop();
+    if (isElectron && vTrack?.applyConstraints) {
+      await vTrack.applyConstraints(videoCfg).catch(() => {});
     }
-    return [video, new WebRtcAudioTrack(aTrack, true)];
+    if (vTrack && 'contentHint' in vTrack) {
+      // 60 FPS presets are gaming/high-motion shares; 'detail' forces Chromium's heavy static-text encoder mode and hurts FPS.
+      vTrack.contentHint = screenContentHint(opts.optimizationMode, fps);
+    }
+    const video = new WebRtcVideoTrack(vTrack, true, enc);
+    const aTrack = wantAudio && stream.getAudioTracks()[0];
+    if (aTrack) {
+      if (!isElectron && aTrack.applyConstraints) {
+        await aTrack.applyConstraints(audioCfg).catch(() => {});
+      }
+      return [video, new WebRtcAudioTrack(aTrack, true)];
+    }
+    if (wantAudio) video._audioFailReason = audioFailReason || 'no-audio-track';
+    return video;
   }
-  if (wantAudio) video._audioFailReason = audioFailReason || 'no-audio-track';
-  return video;
 }
 
-async function fetchIceServers(apiFn, sessionToken) {
+const DEFAULT_STUN_SERVERS = [
+  { urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.qq.com:3478'] },
+];
+
+function iceListHasTurn(list) {
+  if (!Array.isArray(list)) return false;
+  return list.some(s => {
+    if (!s || !s.username || !s.credential) return false;
+    const urls = Array.isArray(s.urls) ? s.urls : [s.urls];
+    return urls.some(u => typeof u === 'string' && /^turns?:/i.test(u));
+  });
+}
+
+function parseCandidateType(cand) {
+  const s = typeof cand === 'string' ? cand : String(cand?.candidate || '');
+  const m = s.match(/\btyp\s+(host|srflx|prflx|relay)\b/i);
+  return m ? m[1].toLowerCase() : '';
+}
+
+async function fetchIceServersMeta(apiFn, sessionToken) {
   try {
     const res = await apiFn('rtc/ice', {}, sessionToken);
     const raw = res?.iceServers;
     const list = Array.isArray(raw) ? raw : (raw && typeof raw === 'object' ? [raw] : []);
-    if (list.length) return list;
+    if (list.length) {
+      return {
+        servers: list,
+        turnStatus: String(res?.turnStatus || (iceListHasTurn(list) ? 'ok' : 'none')),
+      };
+    }
   } catch {}
-  return [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+  return { servers: DEFAULT_STUN_SERVERS, turnStatus: 'fetch_err' };
+}
+
+async function fetchIceServers(apiFn, sessionToken) {
+  return (await fetchIceServersMeta(apiFn, sessionToken)).servers;
 }
 
 function applyPreferredVideoCodec(pc, sender, codecName = 'h264') {
@@ -774,17 +815,22 @@ function makeStatsSampler() {
       const dt = prevTs ? Math.max(0.5, (now - prevTs) / 1000) : 2;
       let rttMs = null;
       let selectedPair = null;
+      let activePair = null;
       const audio = {};
       const nextAudio = new Map();
       const packets = s => ({ lost: Math.max(0, s.packetsLost || 0), received: s.packetsReceived || 0 });
       let rx = null;
       let tx = null;
       const mediaSources = new Map();
+      const localCands = new Map();
+      const remoteCands = new Map();
       report.forEach(s => {
         if (s.type === 'transport' && s.selectedCandidatePairId) selectedPair = s.selectedCandidatePairId;
         if (s.type === 'media-source' && s.kind === 'video') {
           mediaSources.set(s.id, s.trackIdentifier || '');
         }
+        if (s.type === 'local-candidate') localCands.set(s.id, s);
+        if (s.type === 'remote-candidate') remoteCands.set(s.id, s);
       });
       report.forEach(s => {
         if (s.type === 'inbound-rtp' && s.kind === 'audio' && voiceIds.has(s.trackIdentifier)) {
@@ -795,7 +841,8 @@ function makeStatsSampler() {
           const lost = prev ? Math.max(0, cur.lost - prev.lost) : 0;
           const total = prev ? cur.received - prev.received + lost : 0;
           audio[uid] = {
-            jitterMs: Number.isFinite(s.jitter) ? Math.round(s.jitter * 1000) : null,
+            packetsReceived: cur.received, streamId: s.id, measuredAt: Date.now(),
+            jitterMs: cur.received > 0 && Number.isFinite(s.jitter) ? Math.round(s.jitter * 1000) : null,
             lossPercent: total > 0 ? lost * 100 / total : null,
             // WebRTC concealment is not the same metric as Agora freeze time.
             concealedSamples: s.concealedSamples,
@@ -805,6 +852,7 @@ function makeStatsSampler() {
             (selectedPair ? s.id === selectedPair : s.nominated || rttMs === null) &&
             Number.isFinite(s.currentRoundTripTime)) {
           rttMs = Math.round(s.currentRoundTripTime * 1000);
+          activePair = s;
         }
         if (s.type === 'inbound-rtp' && s.kind === 'video') {
           if (rxVideoTrackId && s.trackIdentifier === rxVideoTrackId) rx = s;
@@ -815,7 +863,11 @@ function makeStatsSampler() {
         }
       });
       previousAudio = nextAudio;
-      const out = { rttMs, remote: {}, local: {}, audio };
+      const relayed = Boolean(activePair && (
+        localCands.get(activePair.localCandidateId)?.candidateType === 'relay' ||
+        remoteCands.get(activePair.remoteCandidateId)?.candidateType === 'relay'
+      ));
+      const out = { rttMs, relayed, remote: {}, local: {}, audio };
       if (rx) {
         const curRxId = rx.id || rx.trackIdentifier || rxVideoTrackId || '';
         const sameRx = prevTs > 0 && curRxId === prevRxId && rx.bytesReceived >= prevRxBytes;
@@ -1133,7 +1185,7 @@ export function createCloudflareSfuClient({ apiFn, sessionToken, sendWs, isScree
         syncRemoteUsersFromPeers(msg.peers);
       } else if (msg?.type === 'sfu-reset' && !isScreenClient && !closed) {
         // Server evicted our SFU session (e.g. mobile background heartbeat timeout); emit reset for client rebuild.
-        em.emit('sfu-session-reset');
+        if (!msg.staleSessionId || msg.staleSessionId === sfuSessionId) em.emit('sfu-session-reset');
       }
     },
     async join(_appId, _channel, _token, uid) {
@@ -1153,20 +1205,24 @@ export function createCloudflareSfuClient({ apiFn, sessionToken, sendWs, isScree
         if (iceRestartTimer) { clearTimeout(iceRestartTimer); iceRestartTimer = null; }
       };
       client._clearRecoveryTimers = clearRecoveryTimers;
-      const runIceRestart = (forceRefreshIce = false) => {
-        if (!pc || closed || pc.connectionState === 'connected') return;
-        serial(async () => {
-          if (!pc || closed || pc.connectionState === 'connected') return;
+      let restartInFlight = null;
+      const runIceRestart = (forceRefreshIce = false, repairLive = false) => {
+        if (restartInFlight) return restartInFlight;
+        const skipRestart = () => !pc || closed || (!repairLive && pc.connectionState === 'connected');
+        if (skipRestart() || !sfuSessionId) return;
+        restartInFlight = serial(async () => {
+          if (skipRestart()) return;
           try {
             if (forceRefreshIce || (Date.now() - iceServersFetchedAt > 30 * 60 * 1000)) {
               const freshIce = await fetchIceServers(apiFn, sessionToken);
-              if (!closed && pc && freshIce?.length) {
+              if (!closed && pc && freshIce?.length &&
+                  (iceListHasTurn(freshIce) || !iceListHasTurn(iceServers) || Date.now() - iceServersFetchedAt >= 23 * 3600000)) {
                 iceServers = freshIce;
                 iceServersFetchedAt = Date.now();
                 try { pc.setConfiguration({ iceServers, bundlePolicy: 'max-bundle' }); } catch {}
               }
             }
-            if (!pc || closed || pc.connectionState === 'connected') return;
+            if (skipRestart()) return;
             if (typeof pc.restartIce === 'function') pc.restartIce();
             const iceOffer = await pc.createOffer({ iceRestart: true });
             await pc.setLocalDescription(iceOffer);
@@ -1175,25 +1231,28 @@ export function createCloudflareSfuClient({ apiFn, sessionToken, sendWs, isScree
             });
             if (r?.sessionDescription) {
               await pc.setRemoteDescription(new RTCSessionDescription(r.sessionDescription));
-              iceRestartAttempts = 0;
+              if (pc?.connectionState === 'connected') iceRestartAttempts = 0;
+              else scheduleIceRetry();
             } else {
               await rollbackPc();
               throw new Error('renegotiate missing answer');
             }
           } catch {
             await rollbackPc();
-            if (!closed && pc && pc.connectionState !== 'connected' && iceRestartAttempts < 3) {
-              const delay = 2000 * Math.pow(2, iceRestartAttempts);
-              iceRestartAttempts += 1;
-              clearTimeout(iceRestartTimer);
-              iceRestartTimer = setTimeout(() => {
-                iceRestartTimer = null;
-                runIceRestart(true);
-              }, delay);
-            }
+            scheduleIceRetry();
           }
-        }).catch(() => {});
+        }).catch(() => {}).finally(() => { restartInFlight = null; });
+        return restartInFlight;
       };
+      function scheduleIceRetry() {
+        if (closed || !pc || pc.connectionState === 'connected' || iceRestartTimer) return;
+        if (iceRestartAttempts >= 3) { setConn('DISCONNECTED'); return; }
+        const delay = 2000 * 2 ** iceRestartAttempts++;
+        iceRestartTimer = setTimeout(() => {
+          iceRestartTimer = null;
+          runIceRestart(true);
+        }, delay);
+      }
       client._runIceRestart = runIceRestart;
       if (closed) return myUid;
       pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
@@ -1270,14 +1329,16 @@ export function createCloudflareSfuClient({ apiFn, sessionToken, sendWs, isScree
         setConn('DISCONNECTED');
         throw err;
       }
-      setConn('CONNECTED');
+      // An elapsed connection wait is not evidence of an established transport.
+      if (pc.connectionState === 'connected') setConn('CONNECTED');
+      else { setConn('RECONNECTING'); scheduleIceRetry(); }
       sendWs({ type: 'rtc-join', cfSessionId: sfuSessionId, tracks: {} });
       return myUid;
     },
-    recoverConnection() {
+    recoverConnection(repairLive = false) {
       if (closed || isScreenClient || !pc) return;
-      if (pc.connectionState !== 'connected') {
-        client._runIceRestart?.(true);
+      if (repairLive || pc.connectionState !== 'connected') {
+        return client._runIceRestart?.(true, repairLive);
       }
     },
     async _publishSlots(arr, forScreen = false) {
@@ -1524,6 +1585,9 @@ export function createCloudflareSfuClient({ apiFn, sessionToken, sendWs, isScree
         u.videoTrack = null;
       }
       remoteMap.clear();
+      const video = localPub.screenVideo;
+      if (video?.tr?.sender) video.wrap?._unbindSender?.(video.tr.sender);
+      for (const key of Object.keys(localPub)) delete localPub[key];
       client._keepTrack?._cleanup?.();
       client._keepTrack = null;
       try { pc?.close(); } catch {}
@@ -1564,6 +1628,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
   let myUid = 0;
   let iceServers = [];
   let iceServersFetchedAt = 0;
+  let turnStatus = '';
   let closed = false;
   let connectionState = 'DISCONNECTED';
 
@@ -1576,6 +1641,13 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
     }
   }
 
+  function transportConnected(pc) {
+    const st = pc.connectionState, ice = pc.iceConnectionState;
+    const down = s => s === 'failed' || s === 'disconnected' || s === 'closed';
+    if (down(st) || down(ice)) return false;
+    return st ? st === 'connected' : ice === 'connected' || ice === 'completed';
+  }
+
   function updateAggregateConnState() {
     if (closed || isScreenClient || !ready) return;
     if (pcs.size === 0) {
@@ -1586,7 +1658,9 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
     for (const entry of pcs.values()) {
       const st = entry.pc?.connectionState;
       const ist = entry.pc?.iceConnectionState;
-      if (st === 'failed' || st === 'disconnected' || ist === 'failed' || ist === 'disconnected') {
+      const connected = transportConnected(entry.pc);
+      if (st === 'failed' || st === 'disconnected' || ist === 'failed' || ist === 'disconnected' ||
+          (!connected && entry.iceRetryCount > 0)) {
         anyFailedOrDisc = true;
         break;
       }
@@ -1602,14 +1676,23 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
   }
 
   async function refreshIceServers(force) {
-    if (!force && iceServersFetchedAt && (Date.now() - iceServersFetchedAt < 30 * 60 * 1000)) return;
+    const hasTurn = iceListHasTurn(iceServers);
+    if (!force && hasTurn && iceServersFetchedAt && (Date.now() - iceServersFetchedAt < 30 * 60 * 1000)) return;
     try {
-      const fresh = await fetchIceServers(apiFn, sessionToken);
+      const meta = await fetchIceServersMeta(apiFn, sessionToken);
+      const fresh = meta.servers;
       if (!closed && fresh?.length) {
+        // A transient TURN endpoint failure must not strand relay-only PCs on STUN.
+        if (!iceListHasTurn(fresh) && hasTurn && Date.now() - iceServersFetchedAt < 23 * 3600000) return;
         iceServers = fresh;
-        iceServersFetchedAt = Date.now();
+        turnStatus = meta.turnStatus;
+        iceServersFetchedAt = iceListHasTurn(fresh) ? Date.now() : 0;
         for (const entry of pcs.values()) {
-          try { entry.pc.setConfiguration({ iceServers }); } catch {}
+          const policy = iceListHasTurn(fresh) ? entry.transportPolicy || 'all' : 'all';
+          try {
+            entry.pc.setConfiguration({ iceServers, iceTransportPolicy: policy });
+            entry.transportPolicy = policy;
+          } catch {}
         }
       }
     } catch {}
@@ -1656,8 +1739,10 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
   function clearEntryTimers(entry) {
     if (!entry) return;
     clearTimeout(entry.iceTimer);
+    clearTimeout(entry.connectTimer);
     clearTimeout(entry.offerTimer);
     entry.iceTimer = null;
+    entry.connectTimer = null;
     entry.offerTimer = null;
   }
 
@@ -1729,6 +1814,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
         toUid: remoteUid,
         signal: { type: 'sdp', description: entry.pc.localDescription, mids: collectMids(entry) },
       });
+      entry.armConnectWatchdog?.();
     } catch {
       if (entry.pc.signalingState !== 'stable') {
         try { await entry.pc.setLocalDescription({ type: 'rollback' }); } catch {}
@@ -1902,9 +1988,10 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
     return true;
   }
 
-  function ensurePeerConn(remoteUid) {
+  function ensurePeerConn(remoteUid, initialPolicy = 'all') {
     if (pcs.has(remoteUid)) return pcs.get(remoteUid);
-    const pc = new RTCPeerConnection({ iceServers });
+    const useRelay = initialPolicy === 'relay' && iceListHasTurn(iceServers);
+    const pc = new RTCPeerConnection(useRelay ? { iceServers, iceTransportPolicy: 'relay' } : { iceServers });
     const entry = {
       pc,
       makingOffer: false,
@@ -1912,8 +1999,12 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
       needsIceRestart: false,
       negotiationScheduled: false,
       inQueue: false,
+      transportPolicy: useRelay ? 'relay' : 'all',
+      localCandTypes: new Set(),
+      remoteCandTypes: new Set(),
       iceRetryCount: 0,
       iceTimer: null,
+      connectTimer: null,
       offerTimer: null,
       senders: new Map(),
       slotTransceivers: new Map(),
@@ -1928,6 +2019,8 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
 
     pc.onicecandidate = ev => {
       if (ev.candidate && !closed && pcs.get(remoteUid) === entry) {
+        const typ = parseCandidateType(ev.candidate);
+        if (typ) entry.localCandTypes.add(typ);
         sendWs({ type: 'rtc-signal', toUid: remoteUid, signal: { type: 'ice', candidate: ev.candidate } });
       }
     };
@@ -1938,39 +2031,76 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
       requestNegotiation(remoteUid, entry);
     };
 
-    const triggerIceRestart = async (forceRefresh = false) => {
+    const isEntryConnected = () => transportConnected(pc);
+
+    // Watchdog for ICE/DTLS stalling in 'checking'/'connecting' (common under strict home CGNAT/UDP filtering).
+    const armConnectWatchdog = () => {
+      if (closed || pcs.get(remoteUid) !== entry || isEntryConnected()) return;
+      if (entry.connectTimer || entry.iceTimer || entry.iceRetryCount >= 5) return;
+      const waitMs = entry.iceRetryCount === 0 ? 6500 : 8000;
+      entry.connectTimer = setTimeout(() => {
+        entry.connectTimer = null;
+        if (closed || pcs.get(remoteUid) !== entry || isEntryConnected()) return;
+        entry.triggerIceRestart(false);
+      }, waitMs);
+    };
+    entry.armConnectWatchdog = armConnectWatchdog;
+
+    const triggerIceRestart = async (forceRefresh = false, repairLive = false) => {
       if (closed || pcs.get(remoteUid) !== entry) return;
-      if (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+      if (isEntryConnected() && !repairLive) {
         entry.iceRetryCount = 0;
+        updateAggregateConnState();
         return;
       }
-      if (!forceRefresh && entry.iceRetryCount >= 4) return;
-      entry.iceRetryCount += 1;
-      await refreshIceServersIfStale(forceRefresh || entry.iceRetryCount >= 2);
-      if (closed || pcs.get(remoteUid) !== entry) return;
-      if (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected' ||
-          pc.iceConnectionState === 'completed') return;
+      if (!forceRefresh && entry.iceRetryCount >= 5) return;
+      if (!isEntryConnected()) entry.iceRetryCount += 1;
+      updateAggregateConnState();
+      await refreshIceServersIfStale(forceRefresh || !iceListHasTurn(iceServers) || entry.iceRetryCount >= 2);
+      if (closed || pcs.get(remoteUid) !== entry || (!repairLive && isEntryConnected())) return;
+      // Escalate to TURN relay-only on retry 2+ so symmetric NAT / blocked UDP / VPN virtual NICs fall back to TURN TCP/443.
+      if (entry.iceRetryCount >= 2 && entry.iceRetryCount < 4 && entry.transportPolicy !== 'relay' && iceListHasTurn(iceServers)) {
+        try {
+          pc.setConfiguration({ iceServers, iceTransportPolicy: 'relay' });
+          entry.transportPolicy = 'relay';
+        } catch { /* keep the last confirmed policy */ }
+      } else if (entry.iceRetryCount >= 4 && entry.transportPolicy === 'relay') {
+        // Last retries allow direct candidates again after a network change.
+        try {
+          pc.setConfiguration({ iceServers, iceTransportPolicy: 'all' });
+          entry.transportPolicy = 'all';
+        } catch {}
+      }
       requestNegotiation(remoteUid, entry, { iceRestart: true });
+      armConnectWatchdog();
     };
-    entry.triggerIceRestart = force => {
+    entry.triggerIceRestart = (force, repairLive = false) => {
       if (entry.restarting) return entry.restarting;
+      if (force && entry.iceRetryCount >= 5) entry.iceRetryCount = 0;
       clearTimeout(entry.iceTimer);
+      clearTimeout(entry.connectTimer);
       entry.iceTimer = null;
-      entry.restarting = triggerIceRestart(force).finally(() => { entry.restarting = null; });
+      entry.connectTimer = null;
+      entry.restarting = triggerIceRestart(force, repairLive).finally(() => { entry.restarting = null; });
       return entry.restarting;
     };
     const handleConnDropState = () => {
       if (closed || pcs.get(remoteUid) !== entry) return;
-      updateAggregateConnState();
       const st = pc.connectionState;
       const ist = pc.iceConnectionState;
-      if (st === 'connected' || ist === 'connected' || ist === 'completed') {
+      if (isEntryConnected()) {
         clearTimeout(entry.iceTimer);
+        clearTimeout(entry.connectTimer);
         entry.iceTimer = null;
+        entry.connectTimer = null;
         entry.iceRetryCount = 0;
+        updateAggregateConnState();
         return;
       }
+      updateAggregateConnState();
       if (st === 'failed' || ist === 'failed') {
+        clearTimeout(entry.connectTimer);
+        entry.connectTimer = null;
         if (!entry.iceTimer) {
           const delay = entry.iceRetryCount === 0 ? 150 : Math.min(8000, 1500 * Math.pow(2, entry.iceRetryCount - 1));
           entry.iceTimer = setTimeout(() => {
@@ -1979,12 +2109,16 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
           }, delay);
         }
       } else if (st === 'disconnected' || ist === 'disconnected') {
+        clearTimeout(entry.connectTimer);
+        entry.connectTimer = null;
         if (!entry.iceTimer) {
           entry.iceTimer = setTimeout(() => {
             entry.iceTimer = null;
             entry.triggerIceRestart(false);
           }, 4000);
         }
+      } else if (st === 'connecting' || ist === 'checking') {
+        armConnectWatchdog();
       }
     };
     pc.onconnectionstatechange = handleConnDropState;
@@ -2282,6 +2416,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
               toUid: fromUid,
               signal: { type: 'sdp', description: pc.localDescription, mids: collectMids(entry) },
             });
+            entry.armConnectWatchdog?.();
           } catch {
             if (pc.signalingState !== 'stable') {
               try { await pc.setLocalDescription({ type: 'rollback' }); } catch {}
@@ -2294,6 +2429,8 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
             requestNegotiation(fromUid, entry);
           }
         } else if (signal.type === 'ice' && signal.candidate) {
+          const typ = parseCandidateType(signal.candidate);
+          if (typ) entry.remoteCandTypes.add(typ);
           if (signal.mids && typeof signal.mids === 'object') {
             Object.assign(entry.remoteMids, signal.mids);
           }
@@ -2485,9 +2622,7 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
         // After a WS reconnect, peers may have torn down our old PC while we kept ours.
         // Force ICE/SDP renegotiation on non-connected PCs and re-send active screen subscriptions.
         for (const [remoteUid, entry] of pcs.entries()) {
-          const st = entry.pc?.connectionState;
-          const ist = entry.pc?.iceConnectionState;
-          if (st !== 'connected' && ist !== 'connected' && ist !== 'completed') {
+          if (!transportConnected(entry.pc)) {
             requestNegotiation(remoteUid, entry, { iceRestart: true });
           } else if (entry.pc?.signalingState === 'have-local-offer') {
             runEntryTask(entry, async () => {
@@ -2521,8 +2656,10 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
         return myUid;
       }
       setConn('CONNECTING');
-      iceServers = await fetchIceServers(apiFn, sessionToken);
-      iceServersFetchedAt = Date.now();
+      const iceMeta = await fetchIceServersMeta(apiFn, sessionToken);
+      iceServers = iceMeta.servers;
+      turnStatus = iceMeta.turnStatus;
+      iceServersFetchedAt = iceListHasTurn(iceServers) ? Date.now() : 0;
       if (closed) return myUid;
       ready = true;
       setConn('CONNECTED');
@@ -2532,15 +2669,14 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
       sendWs({ type: 'rtc-join', cfSessionId: '', tracks: {} });
       return myUid;
     },
-    recoverConnection() {
+    recoverConnection(repairLive = false, peerUid = 0) {
       if (closed || isScreenClient || !ready) return;
-      for (const entry of pcs.values()) {
-        const st = entry.pc?.connectionState;
-        const ist = entry.pc?.iceConnectionState;
-        if (st !== 'connected' && ist !== 'connected' && ist !== 'completed') {
-          entry.triggerIceRestart?.(true);
-        }
+      const pending = [];
+      for (const [uid, entry] of pcs) {
+        if (peerUid && peerUid !== uid) continue;
+        if (repairLive || !transportConnected(entry.pc)) pending.push(entry.triggerIceRestart(true, repairLive));
       }
+      return Promise.allSettled(pending);
     },
     async _publishSlot(slot, wrap, codecOverride = '') {
       if (closed || !wrap) return;
@@ -2805,7 +2941,17 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
         const result = await peerSamplers.get(uid)(entry.pc, uid === base ? rxId : '', sender ? txId : '', voices);
         if (!result || closed || pcs.get(uid) !== entry) return;
         if (uid === targetPeer) {
-          Object.assign(cachedStats, { peerUid: uid, rttMs: result.rttMs, remote: result.remote, local: result.local, rxUid: uid === base ? wUid : 0 });
+          const iceState = entry.pc?.iceConnectionState || entry.pc?.connectionState || '';
+          Object.assign(cachedStats, {
+            peerUid: uid,
+            rttMs: result.rttMs,
+            relayed: Boolean(result.relayed),
+            relayForced: entry.transportPolicy === 'relay',
+            iceState,
+            remote: result.remote,
+            local: result.local,
+            rxUid: uid === base ? wUid : 0,
+          });
         }
         Object.assign(cachedStats.audio, result.audio);
         if (sender && result.pressure && wrap === localPub.screenVideo?.wrap) {
@@ -2821,7 +2967,23 @@ export function createP2pClient({ apiFn, sessionToken, sendWs, isScreenClient = 
       if (isScreenClient && client._mainClient) return client._mainClient.getLocalVideoStats();
       return cachedStats.local;
     },
-    getRTCStats() { return { RTT: cachedStats.rttMs, peerUid: cachedStats.peerUid }; },
+    getRTCStats() {
+      const peerUid = cachedStats.peerUid || pcs.keys().next().value || null;
+      const entry = peerUid ? pcs.get(peerUid) : null;
+      return {
+        RTT: cachedStats.rttMs,
+        peerUid,
+        relayed: Boolean(cachedStats.relayed),
+        relayForced: Boolean(entry ? entry.transportPolicy === 'relay' : cachedStats.relayForced),
+        hasTurn: iceListHasTurn(iceServers),
+        turnStatus,
+        iceState: entry?.pc?.iceConnectionState || cachedStats.iceState || '',
+        connState: entry?.pc?.connectionState || '',
+        localCands: entry ? [...entry.localCandTypes].join('/') : '',
+        remoteCands: entry ? [...entry.remoteCandTypes].join('/') : '',
+        retries: entry?.iceRetryCount || 0,
+      };
+    },
   };
   return client;
 }

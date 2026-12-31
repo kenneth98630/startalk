@@ -505,6 +505,12 @@ test('A2-7: exact >12 single-commit FIFO eviction (60 files = 50 MiB, +10 MiB ev
   assert.equal(initStat.cnt, 60);
   assert.equal(initStat.used, 50 * 1024 * 1024);
 
+  // Quota-only fixtures above store a one-byte placeholder. Populate the retained
+  // download fixture at its real size across two chunks, like a streamed upload.
+  const retained = new Uint8Array(1024 * 1024).fill(21);
+  hub.sql.exec("UPDATE file_chunks SET data=? WHERE file_id='f_20' AND idx=0", retained.subarray(0, 921600));
+  hub.sql.exec("INSERT INTO file_chunks(file_id,idx,data) VALUES ('f_20',1,?)", retained.subarray(921600));
+
   // Single 10 MiB upload must evict EXACTLY f_00..f_19 (20 files > old 12-cap!), keep f_20..f_59 + new = 41 files, 50 MiB
   const tenMb = new Uint8Array(10 * 1024 * 1024);
   const res = await hub.fetch(uploadRequest('tok_host', makeChunkedStream([tenMb]), { name: 'ten.bin' }));
@@ -523,7 +529,10 @@ test('A2-7: exact >12 single-commit FIFO eviction (60 files = 50 MiB, +10 MiB ev
   assert.equal(evictedChunks, 0);
   const dlKept = await hub.fetch(new Request('https://room.example/api/file/f_20?token=tok_host'));
   assert.equal(dlKept.status, 200);
-  assert.deepEqual(new Uint8Array(await dlKept.arrayBuffer()), new Uint8Array([21]));
+  assert.deepEqual(new Uint8Array(await dlKept.arrayBuffer()), retained);
+  hub.sql.exec("DELETE FROM file_chunks WHERE file_id='f_20' AND idx=1");
+  const incomplete = await hub.fetch(new Request('https://room.example/api/file/f_20?token=tok_host'));
+  assert.equal(incomplete.status, 410);
   assert.equal(ws.sent.filter(m => m.type === 'message').length, 1);
 });
 

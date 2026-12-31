@@ -119,3 +119,168 @@ for (const operation of ['rebuildLiveMic', 'recoverLocalMicIfNeeded']) {
     assert.equal(snap().mic,false);
   });
 }
+
+test('reconcileGhostPeers heals split-brain ghost rooms across P2P and Agora with cooldown', () => {
+  let reannounces = 0;
+  let wsReconnects = 0;
+  let agoraEnsures = 0;
+  const switches = [];
+  const r = {
+    uid: 2,
+    joined: true,
+    leaving: false,
+    switchingEngine: null,
+    engine: 'p2p',
+    chatWs: { readyState: 1 },
+    client: { remoteUsers: [], reannounce() { reannounces++; } },
+  };
+  const ctx = {
+    room: r,
+    WebSocket: { OPEN: 1 },
+    isIgnoredRemoteUid: () => false,
+    isScreen: uid => uid % 2 === 1,
+    connectChat: () => { wsReconnects++; },
+    ensureAgoraConnected: async () => { agoraEnsures++; },
+    applyEngineSwitch: async (_r, eng, attempt, forceSame) => { switches.push({ eng, attempt, forceSame }); },
+  };
+  vm.runInNewContext(section('function reconcileGhostPeers(', '\nasync function collectMetrics('), ctx);
+
+  // 1) Self missing from rtcOnlineUids triggers immediate reannounce even if no other peer is online
+  ctx.reconcileGhostPeers(r, { onlineUids: [2], rtcOnlineUids: [] }, 10000);
+  assert.equal(reannounces, 1);
+  assert.equal(switches.length, 0);
+
+  // 2) Peer 4 is online on server but missing locally -> Miss #1 nudges reannounce, Miss #2 heals in-place
+  ctx.reconcileGhostPeers(r, { onlineUids: [2, 4], rtcOnlineUids: [2, 4] }, 25000);
+  assert.equal(reannounces, 2);
+  assert.equal(switches.length, 0);
+  ctx.reconcileGhostPeers(r, { onlineUids: [2, 4], rtcOnlineUids: [2, 4] }, 40000);
+  assert.deepEqual(switches, [{ eng: 'p2p', attempt: 0, forceSame: true }]);
+
+  // 3) Cooldown blocks repeated heals within 45s
+  ctx.reconcileGhostPeers(r, { onlineUids: [2, 4], rtcOnlineUids: [2, 4] }, 55000);
+  ctx.reconcileGhostPeers(r, { onlineUids: [2, 4], rtcOnlineUids: [2, 4] }, 70000);
+  assert.equal(switches.length, 1);
+
+  // 4) Once peer appears in remoteUsers, miss counter resets cleanly
+  r.client.remoteUsers = [{ uid: 4 }];
+  ctx.reconcileGhostPeers(r, { onlineUids: [2, 4], rtcOnlineUids: [2, 4] }, 85000);
+  assert.equal(r.ghostMissCount, 0);
+
+  // 5) Agora split-brain: Miss #1 calls ensureAgoraConnected, Miss #2 triggers in-place Agora rebuild
+  r.engine = 'agora';
+  r.client.remoteUsers = [];
+  ctx.reconcileGhostPeers(r, { onlineUids: [2, 4], rtcOnlineUids: [] }, 100000);
+  assert.equal(agoraEnsures, 1);
+  assert.equal(switches.length, 1);
+  ctx.reconcileGhostPeers(r, { onlineUids: [2, 4], rtcOnlineUids: [] }, 115000);
+  assert.equal(switches.length, 2);
+  assert.deepEqual(switches[1], { eng: 'agora', attempt: 0, forceSame: true });
+  assert.equal(wsReconnects, 0);
+});
+
+test('manual repair can fail twice without leaving or losing the chat/host, then recover muted', async () => {
+  const { r, ctx } = setup();
+  const chat = r.chat = { messages: [{id:'keep'}] };
+  r.hostMember = 1;
+  r.deafened = true;
+  r.micWanted = false;
+  let joins = 0;
+  ctx.createRtcClientForEngine = () => ({
+    join: () => { if (++joins <= 2) throw Error('offline'); }, leave:noop,
+  });
+  assert.equal(await ctx.applyEngineSwitch(r,'p2p',0,true),false);
+  assert.equal(r.voiceRepairFailed,true);
+  assert.equal(r.client,null);
+  assert.equal(ctx.room,r);
+  assert.equal(r.chat,chat);
+  assert.equal(r.hostMember,1);
+  assert.equal(await ctx.applyEngineSwitch(r,'p2p',0,true),true);
+  assert.equal(r.voiceRepairFailed,false);
+  assert.equal(r.deafened,true);
+  assert.equal(r.mic,null);
+  assert.equal(joins,3);
+});
+
+test('SFU reset rebinds published screen to new voice PC without another capture', async () => {
+  const sent = [];
+  const { r,ctx } = setup({ createRtcClientForEngine: (_r,_engine,isScreen) => ({
+    join:noop, leave:noop, publish: tracks => sent.push({isScreen,tracks})
+  })});
+  r.engine='cf'; r.uid=2;
+  const video={}, audio={};
+  const screen = r.screen = {published:true,client:{},video,audio};
+  const old=screen.client;
+  assert.equal(await ctx.applyEngineSwitch(r,'cf',0,true),true);
+  assert.equal(screen,r.screen);
+  assert.notEqual(screen.client,old);
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].isScreen,true);
+  assert.equal(sent[0].tracks[0],video);
+  assert.equal(sent[0].tracks[1],audio);
+});
+
+test('ghost detection needs sustained same-peer RTC absence and keeps an active share',async()=>{
+  const restarts=[];
+  const {r,ctx}=setup({WebSocket:{OPEN:1},isIgnoredRemoteUid:()=>false,isScreen:uid=>uid%2,closeDetailsPopover:noop,$:noop});
+  vm.runInNewContext(section('function reconcileGhostPeers(', 'async function collectMetrics('),ctx);
+  r.uid=2;r.chatWs.readyState=1;r.client.remoteUsers=[];
+  r.client.recoverConnection=force=>restarts.push(force);
+  const screen=r.screen={published:true};
+  const poll=(uid,time,online=true)=>ctx.reconcileGhostPeers(r,{onlineUids:[2,uid],rtcOnlineUids:online?[2,uid]:[2]},time);
+  poll(4,1000,false); poll(4,15000,false);
+  poll(4,30000); poll(4,31500); poll(6,43000);
+  assert.deepEqual(restarts,[]);
+  poll(6,57000);
+  assert.deepEqual(restarts,[true]);
+  await ctx.reconnectVoice(r);
+  assert.deepEqual(restarts,[true,true]);
+  assert.equal(r.screen,screen);
+});
+
+test('zero incoming audio packets trigger only targeted ICE recovery, never on mute or counter progress',()=>{
+  const triggered=[];
+  const {r,ctx}=setup({WebSocket:{OPEN:1}});
+  vm.runInNewContext(section('function observeVoicePackets(', 'async function closeRoom('),ctx);
+  r.chatWs.readyState=1;
+  r.client.remoteUsers=[{uid:4,hasAudio:true,audioTrack:{}}];
+  r.client.recoverConnection=(force,uid)=>triggered.push([force,uid]);
+  const sample=(now,count=20)=>ctx.observeVoicePackets(r,[['4',{streamId:'mic',measuredAt:now,packetsReceived:count}]],now);
+  sample(1000,1);sample(16000,2);sample(31000);
+  r.deafened=true;sample(46000);sample(61000);
+  r.deafened=false;sample(76000);sample(91000);
+  assert.deepEqual(triggered,[]);
+  sample(106000);sample(121000);
+  assert.deepEqual(triggered,[[true,4]]);
+});
+
+test('missing local WS membership replaces only the confirmed orphan, never the replacement socket',()=>{
+  const {r,ctx}=setup({WebSocket:{OPEN:1},isScreen:()=>false,isIgnoredRemoteUid:()=>false});
+  let replaced=0;
+  ctx.connectChat=(_r,retry)=>{assert.ok(retry);replaced++;};
+  vm.runInNewContext(section('function reconcileGhostPeers(', 'async function collectMetrics('),ctx);
+  r.uid=2;r.chatWs.readyState=1;r.client.remoteUsers=[];
+  const poll=now=>ctx.reconcileGhostPeers(r,{onlineUids:[],rtcOnlineUids:[]},now);
+  poll(1000);
+  r.chatWs={readyState:1};
+  poll(16000);
+  assert.equal(replaced,0);
+  poll(31000);poll(46000);poll(61000);
+  assert.equal(replaced,1);
+  assert.equal(r.client.kind,'p2p');
+});
+
+test('Agora stalled with cached roster can recover without losing an independently published screen', async()=>{
+  const {r,ctx}=setup({WebSocket:{OPEN:1},isScreen:()=>false,isIgnoredRemoteUid:()=>false,ensureAgoraConnected:async()=>{}});
+  vm.runInNewContext(section('function reconcileGhostPeers(', 'async function collectMetrics('),ctx);
+  r.engine='agora';r.uid=2;r.chatWs.readyState=1;
+  const old = r.client = {connectionState:'RECONNECTING',remoteUsers:[{uid:4}]};
+  const s=r.screen={published:true,client:{}};
+  for(const now of [1000,16000,31000])ctx.reconcileGhostPeers(r,{onlineUids:[2,4]},now);
+  assert.equal(r.client,old);
+  ctx.reconcileGhostPeers(r,{onlineUids:[2,4]},46000);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(r.client.kind,'agora');
+  assert.equal(r.screen,s);
+  assert.equal(ctx.room,r);
+});

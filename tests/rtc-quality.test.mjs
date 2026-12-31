@@ -222,6 +222,26 @@ test('room probes coalesce, flag timeouts and ignore delayed or pre-reconnect po
   assert.equal(read().level,'good');
 });
 
+test('healthy P2P media stays green even when cross-region room server RTT is ~300ms',()=>{
+  const {r,read}=networkHarness();
+  Object.assign(r,{netAt:20000,netMs:307});
+  // Solo in room with ~300ms cross-region signaling ping warns fair instead of red
+  assert.equal(read().level,'fair');
+  r.netMs=520;
+  assert.equal(read().level,'bad');
+  // Once P2P media is active and healthy, normal cross-region signaling ping stays green
+  r.netMs=307;
+  r.netMedia={at:20000,epoch:3,peerUid:2,rtt:22,jitter:8,loss:0};
+  assert.equal(read().level,'good');
+  // Severely degraded signaling (>=800ms) still surfaces a fair warning
+  r.netMs=850;
+  assert.equal(read().level,'fair');
+  // Actual media degradation still flags bad immediately
+  r.netMs=307;
+  r.netMedia={at:20000,epoch:3,peerUid:2,rtt:260,jitter:8,loss:0};
+  assert.equal(read().level,'bad');
+});
+
 
 test('voice-only checks reuse the room timer and keep HTTP reporting throttled',async()=>{
   let time=1000, samples=0, posts=0;
@@ -462,4 +482,159 @@ test('identical live samples do not rewrite text or visibility',()=>{
   ctx.metrics({...data,edgeRttMs:43});
   assert.equal(writes,1);
   assert.equal(element('rtt').textContent,'43 ms');
+});
+
+test('samplePc hides fake 0ms jitter when packetsReceived is 0 and detects TURN relay candidate', async () => {
+  const ctx = { Date };
+  vm.runInNewContext(section(rtc, 'function makeStatsSampler(', 'function voiceTrackIds('), ctx);
+  const sample = ctx.makeStatsSampler();
+  const voices = new Map([['trk-a', 2]]);
+  const makeReport = entries => new Map(entries.map(e => [e.id, e]));
+  const pc = {
+    connectionState: 'connecting',
+    async getStats() {
+      return makeReport([
+        { id: 'in-1', type: 'inbound-rtp', kind: 'audio', trackIdentifier: 'trk-a', packetsReceived: 0, packetsLost: 0, jitter: 0 },
+      ]);
+    },
+  };
+  const r0 = await sample(pc, '', '', voices);
+  assert.equal(r0.rttMs, null);
+  assert.equal(r0.relayed, false);
+  assert.equal(r0.audio[2].jitterMs, null);
+
+  pc.connectionState = 'connected';
+  pc.getStats = async () => makeReport([
+    { id: 'tr-1', type: 'transport', selectedCandidatePairId: 'cp-1' },
+    { id: 'lc-1', type: 'local-candidate', candidateType: 'relay' },
+    { id: 'rc-1', type: 'remote-candidate', candidateType: 'srflx' },
+    { id: 'cp-1', type: 'candidate-pair', state: 'succeeded', localCandidateId: 'lc-1', remoteCandidateId: 'rc-1', currentRoundTripTime: 0.048 },
+    { id: 'in-1', type: 'inbound-rtp', kind: 'audio', trackIdentifier: 'trk-a', packetsReceived: 120, packetsLost: 0, jitter: 0.006 },
+  ]);
+  const r1 = await sample(pc, '', '', voices);
+  assert.equal(r1.rttMs, 48);
+  assert.equal(r1.relayed, true);
+  assert.equal(r1.audio[2].jitterMs, 6);
+});
+
+test('P2P stall watchdog retries ICE and escalates to TURN relay-only on strict NAT', async () => {
+  const timers = [];
+  let now = 1000;
+  let iceFetches = 0;
+  const peers = [];
+  const sent = [];
+  class MockPC {
+    constructor(cfg) {
+      this.configs = [cfg];
+      this.connectionState = 'new';
+      this.iceConnectionState = 'checking';
+      this.signalingState = 'stable';
+      this.localDescription = null;
+      this.remoteDescription = null;
+      this.offerOpts = [];
+      peers.push(this);
+    }
+    setConfiguration(cfg) { this.configs.push(cfg); }
+    getTransceivers() { return []; }
+    addTrack() { return { track: { id: 'mic1', kind: 'audio', readyState: 'live' }, getParameters: () => ({}), setParameters: async () => {} }; }
+    async createOffer(opts) { this.offerOpts.push(opts || {}); return { type: 'offer', sdp: 'v=0\r\n' }; }
+    async setLocalDescription(d) { this.localDescription = d; if (d.type === 'rollback') this.signalingState = 'stable'; else this.signalingState = 'have-local-offer'; }
+    async setRemoteDescription(d) { this.remoteDescription = d; this.signalingState = 'stable'; }
+    async getStats() { return new Map(); }
+    close() { this.signalingState = 'closed'; this.connectionState = 'closed'; }
+  }
+  const fakeSetTimeout = (fn, ms) => { const t = { fn, ms, cleared: false }; timers.push(t); return t; };
+  const fakeClearTimeout = t => { if (t) t.cleared = true; };
+  const { createP2pClient } = vm.runInNewContext(
+    rtc.replace(/^export /gm, '') + '\n({ createP2pClient })',
+    {
+      RTCPeerConnection: MockPC,
+      MediaStream: class { constructor(ts) { this.ts = ts; } },
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout,
+      Date: { now: () => now },
+      navigator: { userAgent: '' },
+    }
+  );
+  const turnServers = [
+    { urls: ['stun:stun.cloudflare.com:3478'] },
+    { urls: ['turns:turn.cloudflare.com:443?transport=tcp'], username: 'u', credential: 'p' },
+  ];
+  const client = createP2pClient({
+    apiFn: async p => {
+      assert.equal(p, 'rtc/ice');
+      iceFetches++;
+      // First fetch simulates transient STUN-only fallback; subsequent fetches return TURN.
+      return iceFetches === 1 || iceFetches >= 4 ? { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478'] }] } : { iceServers: turnServers };
+    },
+    sessionToken: 'tok',
+    sendWs: m => sent.push(m),
+  });
+  await client.join('', 'ch', '', 2);
+  assert.equal(iceFetches, 1);
+  client.handleWsMessage({ type: 'rtc-peers', peers: [{ uid: 4, tracks: { mic: { trackId: 'rmic' } } }] });
+  assert.equal(peers.length, 1);
+  // Simulate PC entering checking and stalling
+  peers[0].connectionState = 'connecting';
+  peers[0].iceConnectionState = 'checking';
+  peers[0].oniceconnectionstatechange();
+  const watch1 = timers.find(t => !t.cleared && t.ms === 6500);
+  assert.ok(watch1, 'connect watchdog armed at 6500ms');
+  // Fire 1st stall -> re-fetches TURN (did NOT cache STUN-only for 30m) and triggers ICE restart
+  watch1.fn();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(iceFetches, 2);
+  assert.equal(client.connectionState, 'RECONNECTING');
+  assert.equal(peers[0].offerOpts.at(-1)?.iceRestart, true);
+  // Settle signaling to stable so 2nd stall can negotiate with relay-only
+  await peers[0].setRemoteDescription({ type: 'answer', sdp: 'v=0\r\n' });
+  const watch2 = timers.find(t => !t.cleared && t.ms === 8000);
+  assert.ok(watch2, '2nd watchdog armed at 8000ms');
+  watch2.fn();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(peers[0].configs.at(-1)?.iceTransportPolicy, 'relay');
+  assert.equal(peers[0].offerOpts.at(-1)?.iceRestart, true);
+  // Transient STUN-only refresh cannot invalidate the only usable relay route.
+  await peers[0].setRemoteDescription({type:'answer'});
+  peers[0].connectionState='connected';
+  peers[0].iceConnectionState='connected';
+  peers[0].oniceconnectionstatechange();
+  const offersBefore=peers[0].offerOpts.length;
+  await client.recoverConnection(true,4);
+  await new Promise(r=>setImmediate(r));
+  assert.equal(peers[0].configs.at(-1)?.iceTransportPolicy,'relay');
+  assert.ok(peers[0].configs.at(-1).iceServers.some(s=>String(s.urls).includes('turns:')));
+  assert.ok(peers[0].offerOpts.length>offersBefore);
+  assert.equal(peers[0].offerOpts.at(-1).iceRestart,true);
+  // Verify P2P stalled relay state surfaces as down in networkSnapshot rather than false green
+  const { r, read } = networkHarness();
+  r.engine = 'p2p';
+  Object.assign(r, { netAt: 20000, netMs: 40 });
+  r.netMedia = { at: 20000, epoch: 3, peerUid: 4, rtt: null, jitter: null, loss: null, relayForced: true, iceState: 'checking', hasTurn: true };
+  assert.equal(read().level, 'down');
+  await client.leave();
+});
+
+test('Electron audio startup failure re-arms the same source for video-only, releases unusable streams',async()=>{
+  const calls=[];
+  let stopped=0;
+  const tr={kind:'video',readyState:'live',addEventListener:noop,removeEventListener:noop,stop:()=>stopped++};
+  const stream={getVideoTracks:()=>[tr],getAudioTracks:()=>[],getTracks:()=>[tr]};
+  const ctx={navigator:{userAgent:'Electron',mediaDevices:{getDisplayMedia:async opts=>{
+    calls.push(opts.audio);
+    if(opts.audio) throw Object.assign(Error('Could not start audio source'),{name:'AbortError'});
+    return stream;
+  }}}};
+  vm.runInNewContext(rtc.replace(/^export /gm,''),ctx);
+  const video=await ctx.createLocalScreenTracks({prepareVideoOnly:()=>{calls.push('rearm');return true;}});
+  assert.deepEqual(calls,[true,'rearm',false]);
+  video.close();
+  assert.equal(stopped,1);
+  stream.getVideoTracks=()=>[];
+  await assert.rejects(ctx.createLocalScreenTracks({},'disable'),/capture ended/);
+  assert.equal(stopped,2);
+  await assert.rejects(ctx.createLocalScreenTracks({prepareVideoOnly:()=>false}),/audio source/);
+  assert.equal(calls.at(-1),true);
 });

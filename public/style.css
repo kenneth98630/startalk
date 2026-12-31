@@ -9487,9 +9487,21 @@ html[data-theme] .top-vibe-pop {
   color: var(--pl-muted);
   white-space: nowrap;
 }
-.vibe-range {
+html[data-theme] .vibe-range {
   flex: 1;
   min-width: 0;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--pl-border-strong) !important;
+  border: none !important;
+  outline: none;
+  touch-action: none;
+}
+html[data-theme] .vibe-range:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .vibe-ctrl-val {
   font-size: 12px;
@@ -9522,7 +9534,7 @@ html[data-theme] .vibe-off-btn {
 /* Music Bot inside #topVibePopover (Pastel Lab x Pure Graphite native tokens) */
 .vibe-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
   padding: 3px;
   border-radius: 12px;
@@ -9758,6 +9770,171 @@ html[data-theme] .music-lock-btn[aria-pressed="true"] {
   background: rgba(244, 63, 94, 0.14) !important;
   color: #e11d48 !important;
   border-color: rgba(244, 63, 94, 0.35) !important;
+}
+
+/* Custom Soundboard inside #topVibePopover (Pastel Lab x Pure Graphite native tokens) */
+.sfx-head-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+html[data-theme] .sfx-upload-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+html[data-theme] .sfx-upload-btn .icon {
+  width: 14px;
+  height: 14px;
+}
+.sfx-count-pill {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--pl-subtle);
+  font-variant-numeric: tabular-nums;
+  margin-right: auto;
+}
+html[data-theme] .sfx-stop-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #e11d48 !important;
+  white-space: nowrap;
+}
+.sfx-hint-line {
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.sfx-now-banner {
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--pl-sky-tint);
+  color: var(--pl-sky-text);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sfx-clip-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  max-height: 216px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.sfx-clip-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 11px;
+  border: 1px solid var(--pl-border);
+  background: var(--pl-bg-soft);
+  overflow: hidden;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.sfx-clip-card:hover {
+  border-color: var(--pl-border-strong);
+}
+.sfx-play-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 9px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--pl-fg);
+  text-align: left;
+  cursor: pointer;
+}
+.sfx-play-tile:hover:not(:disabled) {
+  background: var(--pl-control-hover);
+}
+.sfx-play-tile:active:not(:disabled) {
+  transform: scale(0.985);
+}
+.sfx-play-tile:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.sfx-clip-name {
+  width: 100%;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sfx-clip-dur {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--pl-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.sfx-clip-ops {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 2px 5px 4px;
+  border-top: 1px solid var(--pl-border);
+}
+.sfx-op-btn {
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pl-muted);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.sfx-op-btn:hover {
+  background: var(--pl-control-hover);
+  color: var(--pl-fg);
+}
+.sfx-op-btn.is-del:hover {
+  color: #e11d48;
+}
+.sfx-rename-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+}
+.sfx-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 7px;
+  border: 1px solid var(--pl-sky);
+  background: var(--pl-card);
+  color: var(--pl-fg);
+  font-size: 12px;
+  outline: none;
+}
+html[data-theme] .sfx-mini-ok {
+  width: 24px;
+  height: 26px;
+  min-width: 24px;
+  padding: 0;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
 }
 html[data-theme="dark"] .music-lock-btn[aria-pressed="true"] {
   color: #fb7185 !important;

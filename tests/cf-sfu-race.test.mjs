@@ -13,7 +13,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function setup(t, fetchImpl) {
+function setup(t, fetchImpl, logger = {warn(){}}) {
   const RoomHub = vm.runInNewContext(
     src.slice(src.indexOf('const LIFETIME'), src.indexOf('export default'))
       .replace('export class RoomHub', 'class RoomHub') + '\nRoomHub',
@@ -24,7 +24,7 @@ function setup(t, fetchImpl) {
       URL, Response, Request, Headers, TextDecoder, ReadableStream, AbortController, AbortSignal,
       setTimeout: (...a) => globalThis.setTimeout(...a),
       clearTimeout: (...a) => globalThis.clearTimeout(...a),
-      fetch: fetchImpl,
+      fetch: fetchImpl, console: logger,
       WebSocketPair: class { constructor() { this[0] = {}; this[1] = {}; } },
       tokens: { RtcRole: { PUBLISHER: 1, SUBSCRIBER: 2 }, RtcTokenBuilder: { buildTokenWithUid: () => 'tok' } },
     }
@@ -220,4 +220,34 @@ test('2c-3: leave, kick, clientId takeover, and same-code room delete+recreate r
   assert.equal(leaveNew.status, 200);
   assert.equal(hub.cfNewInFlight.size, 0);
   assert.equal(hub.roomEngineEpoch.size, 0);
+});
+
+test('SFU malformed session and upstream exception are observable, bounded and redact sensitive data', async t=>{
+  const warnings=[];
+  const { hub } = setup(t, async()=>{
+    if (!warnings.length) return Response.json({ unrelated:'private-id' });
+    throw new TypeError('secret-url?token=do-not-log');
+  }, {warn:(...args)=>warnings.push(args)});
+  seedCfRoom(hub,Date.now());
+  for(let i=0;i<3;i++){
+    const response = await hub.fetch(cfNewReq('t_host'));
+    assert.equal(response.status,502);
+    assert.equal((await response.json()).code,'UPSTREAM_ERROR');
+  }
+  const logs=JSON.stringify(warnings);
+  assert.match(logs,/sfu.invalid-session/);
+  assert.equal(warnings.filter(w=>w.includes('sfu.request')).length,1);
+  assert.doesNotMatch(logs,/private-id|do-not-log|secret-url|t_host|sec1/);
+  assert.equal(hub.cfNewInFlight.size,0);
+});
+
+test('failed hibernation attachment commit closes the stale connection and drops its cached session',t=>{
+  const {hub}=setup(t,async()=>{throw Error('unexpected fetch');});
+  let closed=0;
+  const socket={readyState:1,deserializeAttachment:()=>({hb:Date.now(),uid:2}),
+    serializeAttachment:()=>{throw new RangeError('state too large');},close:code=>{closed=code;}};
+  hub.wsSessions.set(socket,{});
+  assert.equal(hub.writeLiveAttachment(socket,{rtcOnline:true}),false);
+  assert.equal(closed,1011);
+  assert.equal(hub.wsSessions.has(socket),false);
 });

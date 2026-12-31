@@ -19,7 +19,23 @@ const UPLOAD_READ_IDLE_MS = 30 * 1000; // 30s stream read idle timeout
 const UPLOAD_TOTAL_DEADLINE_MS = 120 * 1000; // 120s total upload deadline (prevents slow-drip slot pinning)
 const CHUNK_BYTES = 900 * 1024; // ~900 KB per SQLite BLOB row (well under 2 MB limit)
 const MAX_MESSAGES_PER_ROOM = 200;
+const SFX_SAMPLE_RATE = 24000;
+const SFX_MAX_SAMPLES = 360000; // 15s @ 24kHz mono
+const SFX_MIN_BYTES = 960; // 20ms @ 24kHz mono PCM16
+const SFX_MAX_BYTES = SFX_MAX_SAMPLES * 2; // 720,000 bytes
+const SFX_MAX_ROOM_COUNT = 24;
+const SFX_MAX_ROOM_BYTES = 12 * 1024 * 1024; // 12 MiB per room
+const SFX_MAX_CONCURRENT_PER_ROOM = 3;
+const SFX_MAX_CONCURRENT_DO = 8;
+const SFX_MAX_INFLIGHT_BYTES_DO = 8 * 1024 * 1024; // 8 MiB DO-wide in-flight cap
+const SFX_UPLOAD_DEADLINE_MS = 15 * 1000;
 const HEX32 = /^[a-f\d]{32}$/i;
+
+function parseStrictBearer(request) {
+  const raw = request?.headers?.get?.('authorization') || '';
+  const m = raw.match(/^Bearer\s+([^\s]+)$/);
+  return m ? m[1] : '';
+}
 
 function validKeys(id, cert) {
   return HEX32.test(id || '') && HEX32.test(cert || '');
@@ -94,7 +110,7 @@ function sanitizeReply(raw) {
 function corsHeaders(request = null) {
   const headers = {
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Name',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-File-Name, X-Sfx-Name',
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',
@@ -232,6 +248,20 @@ function cancelBodyBestEffort(body) {
   try { Promise.resolve(body.cancel()).catch(() => {}); } catch {}
 }
 
+// Static labels and bounded categories only. Never log URLs, session IDs, headers or upstream bodies.
+const runtimeWarningTimes = new Map();
+function runtimeWarning(operation, err, status = 0) {
+  const now = Date.now();
+  const reason = Number.isInteger(status) && status >= 100 && status <= 599 ? 'http_' + status
+    : err?.code === 'UPSTREAM_TIMEOUT' ? 'timeout'
+    : ['AbortError', 'TypeError', 'RangeError', 'SyntaxError'].includes(err?.name) ? err.name : 'failed';
+  const key = operation + ':' + reason;
+  if (now - (runtimeWarningTimes.get(key) ?? -Infinity) < 30000) return;
+  if (runtimeWarningTimes.size >= 96) runtimeWarningTimes.clear();
+  runtimeWarningTimes.set(key, now);
+  console.warn('[StarTalk] runtime', operation, reason);
+}
+
 function makeAbortErr(msg = 'Upstream timeout') {
   return Object.assign(new Error(msg), { name: 'AbortError', code: 'UPSTREAM_TIMEOUT' });
 }
@@ -251,6 +281,8 @@ async function fetchWithDeadline(url, init, deadlineAt, perReqCapMs = 8000) {
     return { resp, ac, signal: ac.signal, cleanup };
   } catch (err) {
     cleanup();
+    if (ac.signal.aborted) throw makeAbortErr();
+    if (init?.redirect === 'error') runtimeWarning('fetch.redirect-error', err);
     throw err;
   }
 }
@@ -570,11 +602,26 @@ export class RoomHub extends DurableObject {
         started_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS room_sfx (
+        id TEXT PRIMARY KEY,
+        room_code TEXT NOT NULL,
+        room_channel TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        name TEXT NOT NULL,
+        sample_rate INTEGER NOT NULL,
+        samples INTEGER NOT NULL,
+        duration_ms INTEGER NOT NULL,
+        bytes INTEGER NOT NULL,
+        data BLOB NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE(room_channel, sha256)
+      );
     `);
     this.ensureColumn('sessions', 'avatar', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('sessions', 'avatar_bg', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('rooms', 'engine', "TEXT NOT NULL DEFAULT 'agora'");
     this.ensureColumn('rooms', 'locked', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('rooms', 'sfx_locked', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('rooms', 'host_member', 'INTEGER NOT NULL DEFAULT 1');
     this.ensureColumn('sessions', 'cf_session_id', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('sessions', 'draw_disabled', 'INTEGER NOT NULL DEFAULT 0');
@@ -592,6 +639,7 @@ export class RoomHub extends DurableObject {
       CREATE INDEX IF NOT EXISTS idx_files_room ON files(room_code);
       CREATE INDEX IF NOT EXISTS idx_upload_staging_room ON upload_staging(room_code);
       CREATE INDEX IF NOT EXISTS idx_upload_staging_updated ON upload_staging(updated_at);
+      CREATE INDEX IF NOT EXISTS idx_room_sfx_room ON room_sfx(room_code, created_at);
       CREATE INDEX IF NOT EXISTS idx_rooms_seen ON rooms(seen);
     `);
     this.chatRate = new Map();
@@ -608,6 +656,12 @@ export class RoomHub extends DurableObject {
     this.roomModeRate = new Map();
     this.presenceRate = new Map();
     this.musicRate = new Map();
+    this.sfxUploadRate = new Map();
+    this.sfxUserPlayRate = new Map();
+    this.sfxRoomPlayRate = new Map();
+    this.sfxUploadingByChannel = new Map();
+    this.sfxDoUploadingCount = 0;
+    this.sfxDoUploadingBytes = 0;
     this.activeUploads = new Map();
     this.roomStagingStats = new Map();
     this.doStagingCount = 0;
@@ -780,9 +834,13 @@ export class RoomHub extends DurableObject {
     if (next.retired === true || next.hb === 0) return false;
     if (next.hb !== undefined && (typeof next.hb !== 'number' || !Number.isFinite(next.hb) || next.hb < 0)) return false;
     try {
-      sock.serializeAttachment?.(next);
+      sock.serializeAttachment(next);
       return true;
-    } catch {
+    } catch (err) {
+      // A failed write leaves a stale heartbeat, publication or permission on the socket.
+      runtimeWarning('ws.attachment', err);
+      this.wsSessions.delete(sock);
+      try { sock.close(1011, 'state-write-failed'); } catch {}
       return false;
     }
   }
@@ -923,7 +981,7 @@ export class RoomHub extends DurableObject {
         }
         this.sql.exec('DELETE FROM upload_staging WHERE file_id = ?', fileId);
       });
-    } catch {}
+    } catch (err) { runtimeWarning('sqlite.staging', err); }
   }
 
   cleanupStaleStaging(now, batchLimit = 20) {
@@ -988,6 +1046,7 @@ export class RoomHub extends DurableObject {
       this.mutateSessions('DELETE FROM sessions WHERE room_code = ?', roomCode);
       this.sql.exec('DELETE FROM rooms WHERE code = ?', roomCode);
       this.sql.exec('DELETE FROM room_music WHERE room_code = ?', roomCode);
+      this.sql.exec('DELETE FROM room_sfx WHERE room_code = ?', roomCode);
     });
     // External & in-memory side effects run ONLY after the SQLite transaction commits.
     this.abortRoomActiveUploads(roomCode);
@@ -1034,7 +1093,10 @@ export class RoomHub extends DurableObject {
         try {
           this.sql.exec('UPDATE sessions SET seen = ? WHERE id = ?', now, s.id);
           this.sql.exec('UPDATE rooms SET seen = ? WHERE code = ?', now, s.room_code);
-        } catch {}
+        } catch (err) {
+          runtimeWarning('sqlite.heartbeat', err);
+          throw err; // Never purge a live room after a failed lease renewal.
+        }
       } else {
         expiredSessions.push(s);
       }
@@ -1104,7 +1166,7 @@ export class RoomHub extends DurableObject {
             sm.token,
             oldCfSid
           );
-        } catch {}
+        } catch (err) { runtimeWarning('sqlite.detach-sfu', err); }
       }
     }
     this.retireSocket(sock, 4008, 'heartbeat-timeout');
@@ -1286,6 +1348,7 @@ export class RoomHub extends DurableObject {
         this.alarmScheduled = true;
       } catch (err) {
         this.alarmScheduled = false;
+        runtimeWarning('alarm.rearm', err);
         throw err;
       }
     }
@@ -1303,7 +1366,8 @@ export class RoomHub extends DurableObject {
         .then(() => {
           this.alarmScheduled = true;
         })
-        .catch(() => {
+        .catch(err => {
+          runtimeWarning('alarm.schedule', err);
           this.alarmScheduled = false;
         })
         .finally(() => {
@@ -1312,7 +1376,8 @@ export class RoomHub extends DurableObject {
       this.alarmSchedulePromise = p;
       this.ctx.waitUntil?.(p);
       return p;
-    } catch {
+    } catch (err) {
+      runtimeWarning('alarm.schedule', err);
       this.alarmScheduled = false;
       this.alarmSchedulePromise = null;
       return null;
@@ -1402,7 +1467,10 @@ export class RoomHub extends DurableObject {
           'json',
           5000
         );
-        if (!infoRes.ok) return;
+        if (!infoRes.ok) {
+          if (infoRes.status !== 404) runtimeWarning('sfu.inspect', null, infoRes.status);
+          return;
+        }
         const info = infoRes.data;
         const mids = Array.isArray(info?.tracks)
           ? info.tracks.map(t => t?.mid).filter(m => typeof m === 'string' && m)
@@ -1422,8 +1490,9 @@ export class RoomHub extends DurableObject {
           deadlineAt,
           5000
         );
+        if (!closeHandle.resp.ok && closeHandle.resp.status !== 404) runtimeWarning('sfu.close', null, closeHandle.resp.status);
         try { cancelBodyBestEffort(closeHandle.resp.body); } finally { closeHandle.cleanup(); }
-      } catch {}
+      } catch (err) { runtimeWarning('sfu.cleanup', err); }
     })();
     try { this.ctx.waitUntil(job); } catch {}
   }
@@ -1587,7 +1656,8 @@ export class RoomHub extends DurableObject {
         let state;
         try {
           state = JSON.parse(saved.state);
-        } catch {
+        } catch (err) {
+          runtimeWarning('sqlite.playlist', err);
           // A damaged playlist must not block the rest of the room.
         }
         const valid = Array.isArray(state?.queue) && state.queue.length <= 30 &&
@@ -1602,6 +1672,8 @@ export class RoomHub extends DurableObject {
     const sockets = this.ctx.getWebSockets(roomCode);
     let mode = this.roomMode.get(roomCode) || '';
     let amb = this.roomAmbient.get(roomCode) || '';
+    const rmSfxRow = this.sql.exec('SELECT sfx_locked FROM rooms WHERE code = ? LIMIT 1', roomCode).toArray()[0];
+    const sfxLocked = Number(rmSfxRow?.sfx_locked || 0) === 1;
     let coords = this.roomSpatialCoords.get(roomCode);
     const eligibleAttachments = [];
     for (const sock of sockets) {
@@ -1665,7 +1737,7 @@ export class RoomHub extends DurableObject {
         this.roomMusic.set(roomCode, restored);
       }
     }
-    return { mode: mode || 'grid', amb: amb || '', coords };
+    return { mode: mode || 'grid', amb: amb || '', sfxLocked: Boolean(sfxLocked), coords };
   }
 
   saveMusicState(roomCode, st) {
@@ -1717,7 +1789,12 @@ export class RoomHub extends DurableObject {
     return dur > 0 ? Math.min(dur, raw) : raw;
   }
 
-  broadcastMusicState(roomCode) {
+  isRoomSfxLocked(roomCode) {
+    const row = this.sql.exec('SELECT sfx_locked FROM rooms WHERE code = ? LIMIT 1', roomCode).toArray()[0];
+    return Number(row?.sfx_locked || 0) === 1;
+  }
+
+  broadcastMusicState(roomCode, extra = null) {
     const st = this.roomMusic.get(roomCode);
     if (!st) return;
     this.saveMusicState(roomCode, st);
@@ -1725,6 +1802,7 @@ export class RoomHub extends DurableObject {
       type: 'music-state',
       state: st,
       serverNow: Date.now(),
+      ...(extra && typeof extra === 'object' ? extra : {}),
     });
     this.broadcastRoom(roomCode, payload);
   }
@@ -1798,14 +1876,14 @@ export class RoomHub extends DurableObject {
     }
     const isSelfSerializing = data?.type === 'watching' || data?.type === 'rtc-leave' || data?.type === 'rtc-join' || data?.type === 'rtc-tracks' || data?.type === 'rc-ready';
     if (needHbPersist && !isSelfSerializing) {
-      this.writeLiveAttachment(ws, { hb: now }, true);
+      if (!this.writeLiveAttachment(ws, { hb: now }, true)) return;
     }
     if (data?.type === 'ping') {
       try {
         ws.send(Number.isSafeInteger(data.probe)
           ? JSON.stringify({ type: 'pong', probe: data.probe })
           : '{"type":"pong"}');
-      } catch {}
+      } catch (err) { runtimeWarning('ws.pong', err); }
       return;
     }
     if (data?.type === 'watching') {
@@ -1828,47 +1906,25 @@ export class RoomHub extends DurableObject {
       }
       return;
     }
-    if (data?.type === 'rtc-join') {
-      if (this.getRoomEngine(session.room_code) === 'agora') {
-        if (needHbPersist) this.writeLiveAttachment(ws, { hb: now }, true);
-        try { ws.send(JSON.stringify({ type: 'engine-changed', engine: 'agora', snapshot: true })); } catch {}
-        return;
-      }
+    if (data?.type === 'rtc-join' || data?.type === 'rtc-tracks') {
+      const engine = this.getRoomEngine(session.room_code);
       const ownedCfSid = String(session.cf_session_id || '').slice(0, 128);
       const clientCfSid = typeof data.cfSessionId === 'string' ? data.cfSessionId.trim() : '';
-      if (clientCfSid && !ownedCfSid) {
+      if (engine === 'agora' || (engine === 'p2p' && clientCfSid) || (engine === 'cf' && !clientCfSid)) {
         if (needHbPersist) this.writeLiveAttachment(ws, { hb: now }, true);
-        try { ws.send(JSON.stringify({ type: 'sfu-reset' })); } catch {}
+        try { ws.send(JSON.stringify({ type: 'engine-changed', engine, snapshot: true })); }
+        catch (err) { runtimeWarning('ws.engine', err); }
         return;
       }
-      const cleanTracks = data.tracks && typeof data.tracks === 'object'
-        ? this.sanitizeRtcTracks(data.tracks, ownedCfSid)
-        : this.sanitizeRtcTracks(meta.tracks, ownedCfSid);
-      if (Number(session.server_muted)) delete cleanTracks.mic;
-      if (this.writeLiveAttachment(ws, {
-        uid: session.member * 2,
-        rtcOnline: true,
-        cfSessionId: ownedCfSid,
-        tracks: cleanTracks,
-        hb: now,
-      }, true)) {
-        this.broadcastRtcPeers(session.room_code, null, now);
-      }
-      return;
-    }
-    if (data?.type === 'rtc-tracks') {
-      if (this.getRoomEngine(session.room_code) === 'agora') {
+      // A delayed publication from the old PC must never acquire the replacement session's SID.
+      if (clientCfSid && clientCfSid !== ownedCfSid) {
         if (needHbPersist) this.writeLiveAttachment(ws, { hb: now }, true);
+        try { ws.send(JSON.stringify({ type: 'sfu-reset', staleSessionId: clientCfSid })); }
+        catch (err) { runtimeWarning('ws.sfu-reset', err); }
         return;
       }
-      const ownedCfSid = String(session.cf_session_id || '').slice(0, 128);
-      const clientCfSid = typeof data.cfSessionId === 'string' ? data.cfSessionId.trim() : '';
-      if (clientCfSid && !ownedCfSid) {
-        if (needHbPersist) this.writeLiveAttachment(ws, { hb: now }, true);
-        try { ws.send(JSON.stringify({ type: 'sfu-reset' })); } catch {}
-        return;
-      }
-      const cleanTracks = this.sanitizeRtcTracks(data.tracks, ownedCfSid);
+      const rawTracks = data.type === 'rtc-join' && !data.tracks ? meta.tracks : data.tracks;
+      const cleanTracks = this.sanitizeRtcTracks(rawTracks, ownedCfSid);
       if (Number(session.server_muted)) delete cleanTracks.mic;
       if (this.writeLiveAttachment(ws, {
         uid: session.member * 2,
@@ -1894,7 +1950,7 @@ export class RoomHub extends DurableObject {
       for (const sock of this.ctx.getWebSockets(session.room_code)) {
         const sm = sock.deserializeAttachment?.();
         if (this.isSocketLive(sock, sm, now) && sm.uid === toUid) {
-          try { sock.send(msg); } catch {}
+          try { sock.send(msg); } catch (err) { runtimeWarning('ws.rtc-signal', err); }
         }
       }
       return;
@@ -2105,8 +2161,61 @@ export class RoomHub extends DurableObject {
       this.broadcastRoom(session.room_code, out, ws);
       return;
     }
+    if (data?.type === 'vibe-sfx-lock') {
+      if (!this.isRoomHost(session)) return;
+      const locked = Boolean(data.locked);
+      this.sql.exec('UPDATE rooms SET sfx_locked = ? WHERE code = ? AND channel = ?', locked ? 1 : 0, session.room_code, session.channel);
+      this.broadcastRoom(session.room_code, JSON.stringify({ type: 'vibe-sfx-lock', locked }));
+      return;
+    }
+    if (data?.type === 'vibe-sfx-play') {
+      if (Number(session.server_muted || 0) === 1) {
+        try { ws.send(JSON.stringify({ type: 'vibe-sfx-denied', code: 'SERVER_MUTED' })); } catch {}
+        return;
+      }
+      const isHost = this.isRoomHost(session);
+      if (this.isRoomSfxLocked(session.room_code) && !isHost) {
+        try { ws.send(JSON.stringify({ type: 'vibe-sfx-denied', code: 'LOCKED' })); } catch {}
+        return;
+      }
+      if (!this.allowRate(this.sfxUserPlayRate, session.id, 3, 5000, now) ||
+          !this.allowRate(this.sfxRoomPlayRate, session.room_code, 8, 5000, now)) {
+        try { ws.send(JSON.stringify({ type: 'vibe-sfx-denied', code: 'RATE_LIMITED' })); } catch {}
+        return;
+      }
+      const sfxId = typeof data.sfxId === 'string' ? data.sfxId.trim().slice(0, 64) : '';
+      if (!sfxId) return;
+      const row = this.sql.exec(
+        'SELECT id, name, duration_ms FROM room_sfx WHERE id = ? AND room_code = ? AND room_channel = ? LIMIT 1',
+        sfxId,
+        session.room_code,
+        session.channel
+      ).toArray()[0];
+      if (!row) {
+        try { ws.send(JSON.stringify({ type: 'vibe-sfx-missing', sfxId })); } catch {}
+        return;
+      }
+      const out = JSON.stringify({
+        type: 'vibe-sfx-play',
+        eventId: randomBytes(8).toString('base64url'),
+        sfxId: row.id,
+        name: String(row.name || '').slice(0, 40),
+        durationMs: Number(row.duration_ms || 0),
+        by: session.member * 2,
+        byName: String(session.nickname || '').slice(0, 24),
+        at: now,
+      });
+      this.broadcastRoom(session.room_code, out);
+      return;
+    }
     if (data?.type === 'music-cmd') {
-      if (!this.allowRate(this.musicRate, session.id, 30, 10000, now)) return;
+      const reqId = typeof data.requestId === 'string' ? data.requestId.trim().slice(0, 48) : '';
+      if (!this.allowRate(this.musicRate, session.id, 30, 10000, now)) {
+        if (reqId) {
+          try { ws.send(JSON.stringify({ type: 'music-denied', code: 'RATE_LIMITED', requestId: reqId })); } catch {}
+        }
+        return;
+      }
       const action = String(data.action || '');
       const st = this.getOrCreateMusicState(session.room_code);
       const isHost = this.isRoomHost(session);
@@ -2118,26 +2227,33 @@ export class RoomHub extends DurableObject {
         return;
       }
       if (action === 'set-duration' || action === 'set-meta') {
+        if (st.locked && !isHost) return;
         const tid = String(data.trackId || '');
-        const tr = st.queue.find(x => x.id === tid);
-        if (!tr) return;
+        const cur = st.queue[st.currentIndex];
+        if (!cur || cur.id !== tid) return;
         let changed = false;
-        const dur = Math.max(0, Math.min(43200, Math.round(Number(data.duration) || 0)));
-        if (dur > 0 && tr.duration !== dur) { tr.duration = dur; changed = true; }
+        const rawDur = Number(data.duration);
+        const dur = Number.isFinite(rawDur) && rawDur > 0 && rawDur <= 43200 ? Math.round(rawDur) : 0;
+        if (dur > 0 && (!cur.duration || cur.duration <= 0)) { cur.duration = dur; changed = true; }
         const newTitle = typeof data.title === 'string' ? data.title.trim().slice(0, 120) : '';
-        if (newTitle && tr.title.startsWith('YouTube (')) { tr.title = newTitle; changed = true; }
+        const isPlaceholderTitle = (cur.provider === 'youtube' && /^YouTube \(/i.test(cur.title))
+          || (cur.provider === 'bilibili' && /^Bilibili\s+(BV|av)/i.test(cur.title));
+        if (newTitle && isPlaceholderTitle) { cur.title = newTitle; changed = true; }
         const newAuthor = typeof data.author === 'string' ? data.author.trim().slice(0, 48) : '';
-        if (newAuthor && tr.author === 'YouTube') { tr.author = newAuthor; changed = true; }
+        const isPlaceholderAuthor = !cur.author || cur.author === 'YouTube' || cur.author === 'Bilibili';
+        if (newAuthor && isPlaceholderAuthor) { cur.author = newAuthor; changed = true; }
         if (changed) this.broadcastMusicState(session.room_code);
         return;
       }
       if (action === 'track-ended') {
         const cur = st.queue[st.currentIndex];
         if (!cur || !st.playing || cur.id !== String(data.trackId || '')) return;
-        // Dedupe concurrent track-ended reports from multiple listeners using monotonic playId + 2s guard.
-        const reportedPlayId = Number(data.playId || 0);
-        if (reportedPlayId && st.playId && reportedPlayId !== st.playId) return;
-        if (now - (st.updatedAt || 0) < 2000) return;
+        // Dedupe concurrent track-ended reports strictly by positive integer playId.
+        // Allow bypassing the 2s debounce ONLY when the authoritative position is genuinely at track end (e.g. near-end seek).
+        const reportedPlayId = Number(data.playId);
+        if (!Number.isInteger(reportedPlayId) || reportedPlayId <= 0 || reportedPlayId !== Number(st.playId || 1)) return;
+        const nearTrackEnd = cur.duration > 0 && this.musicCurrentPosition(st, now) >= cur.duration - 1.5;
+        if (now - (st.updatedAt || 0) < 2000 && !nearTrackEnd) return;
         st.playId = (st.playId || 1) + 1;
         if (st.loopMode === 'one') {
           st.position = 0;
@@ -2164,7 +2280,7 @@ export class RoomHub extends DurableObject {
 
       // All user-initiated queue/playback commands respect host lock toggle.
       if (st.locked && !isHost) {
-        try { ws.send(JSON.stringify({ type: 'music-denied' })); } catch {}
+        try { ws.send(JSON.stringify({ type: 'music-denied', ...(reqId ? { requestId: reqId } : {}) })); } catch {}
         return;
       }
 
@@ -2235,12 +2351,31 @@ export class RoomHub extends DurableObject {
       }
       if (action === 'seek') {
         const cur = st.queue[st.currentIndex];
-        if (!cur) return;
-        const pos = Math.max(0, Number(data.position) || 0);
-        st.position = cur.duration > 0 ? Math.min(cur.duration, pos) : pos;
+        const rawPos = Number(data.position);
+        const reqTrackId = typeof data.trackId === 'string' ? data.trackId : '';
+        const hasBasePlayId = data.basePlayId !== undefined && data.basePlayId !== null;
+        const staleTrack = Boolean(reqTrackId && (!cur || cur.id !== reqTrackId));
+        const stalePlayId = Boolean(hasBasePlayId && Number(data.basePlayId) !== Number(st.playId || 1));
+        if (!cur || !Number.isFinite(rawPos) || rawPos < 0 || staleTrack || stalePlayId) {
+          try {
+            ws.send(JSON.stringify({
+              type: 'music-state',
+              state: st,
+              serverNow: now,
+              ...(reqId ? { requestId: reqId, stale: true } : {}),
+            }));
+          } catch {}
+          return;
+        }
+        const pos = Math.max(0, rawPos);
+        st.position = cur.duration > 0 ? Math.min(cur.duration, pos) : Math.min(43200, pos);
         st.playId = (st.playId || 1) + 1;
         st.updatedAt = now;
-        this.broadcastMusicState(session.room_code);
+        this.broadcastMusicState(session.room_code, {
+          cause: 'seek',
+          ...(reqId ? { requestId: reqId } : {}),
+          by: session.member * 2,
+        });
         return;
       }
       if (action === 'next' || action === 'prev') {
@@ -2500,6 +2635,7 @@ export class RoomHub extends DurableObject {
         drawDisabled: Boolean(session.draw_disabled),
         roomMode: ephemeral.mode,
         ambientScene: ephemeral.amb,
+        sfxLocked: Boolean(ephemeral.sfxLocked),
         spatialPos: ephemeral.coords?.get(selfUid) || null,
         hb: now,
         retired: false,
@@ -2524,14 +2660,206 @@ export class RoomHub extends DurableObject {
         if (ephemeral.amb) {
           server.send(JSON.stringify({ type: 'vibe-ambient', scene: ephemeral.amb }));
         }
+        server.send(JSON.stringify({ type: 'vibe-sfx-lock', locked: Boolean(ephemeral.sfxLocked) }));
         const activeMusic = this.roomMusic.get(session.room_code);
         if (activeMusic) {
           server.send(JSON.stringify({ type: 'music-state', state: activeMusic, serverNow: now }));
         }
-      } catch {}
+      } catch (err) {
+        runtimeWarning('ws.snapshot', err);
+        this.retireSocket(server, 1011, 'snapshot-failed');
+        return jsonResponse({ code: 'SNAPSHOT_FAILED' }, 503);
+      }
       this.broadcastWatchers(session.room_code);
       this.broadcastRcHosts(session.room_code);
       return new Response(null, { status: 101, webSocket: client });
+    }
+
+    // Soundboard PCM16 download endpoint (strict Bearer-only, room-channel isolated, never cached publicly)
+    if (request.method === 'GET' && p.startsWith('/api/sfx/')) {
+      const sfxId = p.slice('/api/sfx/'.length).trim();
+      const token = parseStrictBearer(request);
+      const session = this.getValidSession(token, now);
+      if (!session) return new Response('Unauthorized', { status: 401, headers: corsHeaders(request) });
+      if (!sfxId || sfxId.length > 64) return new Response('Not Found', { status: 404, headers: corsHeaders(request) });
+      const row = this.sql.exec(
+        'SELECT data, sample_rate, duration_ms, bytes FROM room_sfx WHERE id = ? AND room_code = ? AND room_channel = ? LIMIT 1',
+        sfxId,
+        session.room_code,
+        session.channel
+      ).toArray()[0];
+      if (!row?.data) return new Response('Not Found', { status: 404, headers: corsHeaders(request) });
+      const bytes = row.data instanceof ArrayBuffer
+        ? new Uint8Array(row.data)
+        : new Uint8Array(row.data.buffer || row.data, row.data.byteOffset || 0, row.data.byteLength);
+      const headers = new Headers({
+        ...corsHeaders(request),
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(bytes.byteLength),
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Sfx-Sample-Rate': String(row.sample_rate || SFX_SAMPLE_RATE),
+        'X-Sfx-Duration-Ms': String(row.duration_ms || 0),
+      });
+      return new Response(bytes, { status: 200, headers });
+    }
+
+    // Soundboard PCM16 upload endpoint (24kHz mono Int16, <=15s / 720KB, isolated in room_sfx table)
+    if (request.method === 'POST' && p === '/api/sfx/upload') {
+      const token = parseStrictBearer(request);
+      const session = this.getValidSession(token, now);
+      if (!session) return jsonResponse({ error: '连接已过期，请重新进房', code: 'SESSION_EXPIRED' }, 401, request);
+      if (Number(session.server_muted || 0) === 1) {
+        return jsonResponse({ error: '你已被房主禁言', code: 'SERVER_MUTED' }, 403, request);
+      }
+      const isHost = this.isRoomHost(session);
+      if (this.isRoomSfxLocked(session.room_code) && !isHost) {
+        return jsonResponse({ error: '房主已锁定音效板', code: 'SFX_LOCKED' }, 403, request);
+      }
+      if (!this.allowRate(this.sfxUploadRate, session.id, 8, 30000, now)) {
+        return jsonResponse({ error: '上传太频繁，请稍后再试', code: 'RATE_LIMITED' }, 429, request);
+      }
+      const declaredLen = Number(request.headers.get('content-length') || 0);
+      if (Number.isFinite(declaredLen) && declaredLen > SFX_MAX_BYTES) {
+        return jsonResponse({ error: '音效时长不能超过 15 秒', code: 'SFX_TOO_LARGE' }, 413, request);
+      }
+      if (!request.body) {
+        return jsonResponse({ error: '音效为空', code: 'BAD_JSON' }, 400, request);
+      }
+      const roomCode = session.room_code;
+      const roomChannel = session.channel;
+      const chanCnt = this.sfxUploadingByChannel.get(roomChannel) || 0;
+      if (chanCnt >= SFX_MAX_CONCURRENT_PER_ROOM ||
+          this.sfxDoUploadingCount >= SFX_MAX_CONCURRENT_DO ||
+          this.sfxDoUploadingBytes + SFX_MAX_BYTES > SFX_MAX_INFLIGHT_BYTES_DO) {
+        return jsonResponse({ error: '当前上传较多，请稍后再试', code: 'UPLOAD_BUSY' }, 429, request);
+      }
+      const sfxResv = { channel: roomChannel, reservedBytes: SFX_MAX_BYTES, released: false };
+      this.sfxUploadingByChannel.set(roomChannel, chanCnt + 1);
+      this.sfxDoUploadingCount += 1;
+      this.sfxDoUploadingBytes += sfxResv.reservedBytes;
+      const releaseSfxReservation = () => {
+        if (sfxResv.released) return;
+        sfxResv.released = true;
+        const cur = this.sfxUploadingByChannel.get(sfxResv.channel) || 0;
+        if (cur <= 1) this.sfxUploadingByChannel.delete(sfxResv.channel);
+        else this.sfxUploadingByChannel.set(sfxResv.channel, cur - 1);
+        this.sfxDoUploadingCount = Math.max(0, this.sfxDoUploadingCount - 1);
+        this.sfxDoUploadingBytes = Math.max(0, this.sfxDoUploadingBytes - sfxResv.reservedBytes);
+      };
+
+      const rawName = request.headers.get('x-sfx-name') || 'SFX';
+      let decodedName = rawName;
+      try { decodedName = decodeURIComponent(rawName); } catch {}
+      const cleanName = String(decodedName || 'SFX').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40) || 'SFX';
+
+      let reader = null;
+      try {
+        reader = request.body.getReader();
+        const fixedBuf = new Uint8Array(SFX_MAX_BYTES);
+        let totalBytes = 0;
+        const deadlineAt = Date.now() + SFX_UPLOAD_DEADLINE_MS;
+        while (true) {
+          const rem = deadlineAt - Date.now();
+          if (rem <= 0) {
+            this.cancelReaderBestEffort(reader);
+            return jsonResponse({ error: '上传超时，请重试', code: 'UPLOAD_TIMEOUT' }, 408, request);
+          }
+          let tid = null;
+          const readRes = await Promise.race([
+            reader.read(),
+            new Promise((_, reject) => {
+              tid = setTimeout(() => reject(Object.assign(new Error('SFX_TIMEOUT'), { code: 'UPLOAD_TIMEOUT' })), rem);
+            }),
+          ]).finally(() => { if (tid !== null) clearTimeout(tid); });
+          if (readRes.done) break;
+          const chunk = readRes.value;
+          if (!chunk || chunk.byteLength === 0) continue;
+          if (totalBytes + chunk.byteLength > SFX_MAX_BYTES) {
+            this.cancelReaderBestEffort(reader);
+            return jsonResponse({ error: '音效时长不能超过 15 秒', code: 'SFX_TOO_LARGE' }, 413, request);
+          }
+          fixedBuf.set(chunk, totalBytes);
+          totalBytes += chunk.byteLength;
+        }
+        if (totalBytes < SFX_MIN_BYTES || totalBytes > SFX_MAX_BYTES || (totalBytes % 2) !== 0) {
+          return jsonResponse({ error: '无效的音效格式或时长', code: 'BAD_SFX_FORMAT' }, 400, request);
+        }
+        const merged = fixedBuf.subarray(0, totalBytes);
+        const sha256 = createHash('sha256').update(merged).digest('hex');
+        const samples = totalBytes / 2;
+        const durationMs = Math.round((samples / SFX_SAMPLE_RATE) * 1000);
+        const sfxId = randomBytes(12).toString('base64url');
+
+        const txRes = this.runSqlTransaction(() => {
+          const commitNow = Date.now();
+          const rmRow = this.sql.exec('SELECT code, channel, host_member, sfx_locked FROM rooms WHERE code = ?', roomCode).toArray()[0];
+          if (!rmRow || rmRow.channel !== roomChannel) {
+            return { ok: false, status: 410, code: 'ROOM_CLOSED', error: '房间已关闭' };
+          }
+          const sessRow = this.sql.exec('SELECT * FROM sessions WHERE id = ?', token).toArray()[0];
+          if (!sessRow || commitNow - Number(sessRow.seen || 0) > SESSION_TTL ||
+              sessRow.room_code !== roomCode || sessRow.channel !== roomChannel) {
+            return { ok: false, status: 401, code: 'SESSION_EXPIRED', error: '连接已过期，请重新进房' };
+          }
+          if (Number(sessRow.server_muted || 0) === 1) {
+            return { ok: false, status: 403, code: 'SERVER_MUTED', error: '你已被房主禁言' };
+          }
+          const hostNow = Number(rmRow.host_member || 1) === Number(sessRow.member);
+          if (Number(rmRow.sfx_locked || 0) === 1 && !hostNow) {
+            return { ok: false, status: 403, code: 'SFX_LOCKED', error: '房主已锁定音效板' };
+          }
+          const dup = this.sql.exec(
+            'SELECT id, name, duration_ms FROM room_sfx WHERE room_channel = ? AND sha256 = ? LIMIT 1',
+            roomChannel,
+            sha256
+          ).toArray()[0];
+          if (dup) {
+            return { ok: true, id: dup.id, sha256, name: dup.name, durationMs: Number(dup.duration_ms || durationMs), reused: true };
+          }
+          const existing = this.sql.exec(
+            'SELECT id, bytes FROM room_sfx WHERE room_code = ? ORDER BY created_at ASC, id ASC',
+            roomCode
+          ).toArray();
+          let remCount = existing.length;
+          let remBytes = 0;
+          for (const r of existing) remBytes += Number(r.bytes || 0);
+          for (const old of existing) {
+            if (remCount < SFX_MAX_ROOM_COUNT && remBytes + totalBytes <= SFX_MAX_ROOM_BYTES) break;
+            this.sql.exec('DELETE FROM room_sfx WHERE id = ?', old.id);
+            remCount -= 1;
+            remBytes -= Number(old.bytes || 0);
+          }
+          this.sql.exec(
+            'INSERT INTO room_sfx (id, room_code, room_channel, sha256, name, sample_rate, samples, duration_ms, bytes, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            sfxId,
+            roomCode,
+            roomChannel,
+            sha256,
+            cleanName,
+            SFX_SAMPLE_RATE,
+            samples,
+            durationMs,
+            totalBytes,
+            merged,
+            commitNow
+          );
+          return { ok: true, id: sfxId, sha256, name: cleanName, durationMs, reused: false };
+        });
+
+        if (!txRes?.ok) {
+          return jsonResponse({ error: txRes?.error || '上传失败', code: txRes?.code || 'SERVER_ERROR' }, txRes?.status || 500, request);
+        }
+        return jsonResponse(txRes, 200, request);
+      } catch (err) {
+        this.cancelReaderBestEffort(reader);
+        if (err?.code === 'UPLOAD_TIMEOUT') {
+          return jsonResponse({ error: '上传超时，请重试', code: 'UPLOAD_TIMEOUT' }, 408, request);
+        }
+        return jsonResponse({ error: '音效上传失败，请重试', code: 'SERVER_ERROR' }, 500, request);
+      } finally {
+        releaseSfxReservation();
+      }
     }
 
     // File download endpoint (streamed chunk-by-chunk with HTTP Range 206 support for iOS/Safari <video>/<audio> clips)
@@ -2547,6 +2875,10 @@ export class RoomHub extends DurableObject {
         fileId
       ).toArray();
       const total = chunkRows.reduce((acc, r) => acc + Number(r.len || 0), 0);
+      if (total !== Number(meta.size) || !total) {
+        runtimeWarning('sqlite.file-incomplete');
+        return new Response(null, { status: 410, headers: corsHeaders(request) });
+      }
       const forceDownload = url.searchParams.get('download') === '1';
       const isInlineImage = INLINE_IMAGE_TYPES.has(meta.mime) && !forceDownload;
       const isInlineMedia = INLINE_MEDIA_TYPES.has(meta.mime) && !forceDownload;
@@ -2611,7 +2943,8 @@ export class RoomHub extends DurableObject {
             step.idx
           ).toArray()[0];
           if (!row?.data) {
-            controller.close();
+            runtimeWarning('sqlite.file-evicted');
+            controller.error(new Error('File no longer available'));
             return;
           }
           const bytes = row.data instanceof ArrayBuffer
@@ -3213,42 +3546,82 @@ export class RoomHub extends DurableObject {
       }
 
       if (p === '/api/rtc/ice') {
-        if (!this.allowRate(this.iceRate, session.id, 10, 60000, now)) {
-          return jsonResponse({ iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] });
+        const defaultStun = {
+          urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.qq.com:3478'],
+        };
+        const fallback = (turnStatus) => ({ iceServers: [defaultStun], hasTurn: false, turnStatus });
+        if (!this.allowRate(this.iceRate, session.id, 20, 60000, now)) {
+          return jsonResponse(fallback('rate_limited'));
         }
-        const turnId = this.env.CF_TURN_KEY_ID || '';
-        const turnSecret = this.env.CF_TURN_KEY_SECRET || '';
-        const fallback = { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }] };
-        if (!turnId || !turnSecret) return jsonResponse(fallback);
-        try {
-          const iceRes = await fetchReadWithDeadline(
-            `https://rtc.live.cloudflare.com/v1/turn/keys/${turnId}/credentials/generate-ice-servers`,
-            {
-              method: 'POST',
-              redirect: 'error',
-              headers: {
-                Authorization: `Bearer ${turnSecret}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({ ttl: 86400 }),
-            },
-            Date.now() + 6000,
-            'json',
-            6000
-          );
-          if (!iceRes.ok) return jsonResponse(fallback);
-          const body = iceRes.data;
-          if (body?.iceServers) {
-            const servers = Array.isArray(body.iceServers) ? body.iceServers : [body.iceServers];
-            return jsonResponse({ iceServers: servers });
+        const turnId = String(this.env.CF_TURN_KEY_ID || '').trim();
+        const turnSecret = String(this.env.CF_TURN_KEY_SECRET || '').trim();
+        if (!turnId || !turnSecret) return jsonResponse(fallback('no_secret'));
+        // Only keep Chromium-safe ports (Chromium blocks restricted ports like :53).
+        const cfTurnUrls = [
+          'turn:turn.cloudflare.com:3478?transport=udp',
+          'turn:turn.cloudflare.com:3478?transport=tcp',
+          'turns:turn.cloudflare.com:5349?transport=tcp',
+          'turns:turn.cloudflare.com:443?transport=tcp',
+        ];
+        const isSafeIceUrl = u => typeof u === 'string' && u && !/:53(\?|$)/.test(u) && !/:80(\?|$)/.test(u);
+        const normalizeIceServers = raw => {
+          const list = Array.isArray(raw) ? raw : [raw];
+          const out = [defaultStun];
+          let hasTurn = false;
+          for (const item of list) {
+            if (!item || typeof item !== 'object') continue;
+            const urls = (Array.isArray(item.urls) ? item.urls : [item.urls]).filter(isSafeIceUrl);
+            if (!urls.length) continue;
+            const hasCreds = Boolean(item.username && item.credential);
+            const turnOnly = urls.filter(u => /^turns?:/i.test(u));
+            if (hasCreds && turnOnly.length) {
+              hasTurn = true;
+              const isCfTurn = turnOnly.some(u => /turn\.cloudflare\.com/i.test(u));
+              const merged = isCfTurn ? [...new Set([...turnOnly, ...cfTurnUrls])] : [...new Set(turnOnly)];
+              out.push({ urls: merged, username: item.username, credential: item.credential });
+            }
           }
-        } catch {}
-        return jsonResponse(fallback);
+          return { iceServers: out, hasTurn, turnStatus: hasTurn ? 'ok' : 'empty' };
+        };
+        let lastStatus = 'err';
+        const iceDeadline = Date.now() + 6000;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const iceRes = await fetchReadWithDeadline(
+              `https://rtc.live.cloudflare.com/v1/turn/keys/${turnId}/credentials/generate-ice-servers`,
+              {
+                method: 'POST',
+                redirect: 'error',
+                headers: {
+                  Authorization: `Bearer ${turnSecret}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ ttl: 86400 }),
+              },
+              iceDeadline,
+              'json',
+              attempt === 0 ? 3500 : 6000
+            );
+            if (iceRes.ok && iceRes.data?.iceServers) {
+              const normalized = normalizeIceServers(iceRes.data.iceServers);
+              if (normalized.hasTurn) return jsonResponse(normalized);
+              lastStatus = 'empty';
+            } else {
+              runtimeWarning('turn.credentials', null, iceRes.status);
+              lastStatus = 'http_' + (iceRes.status || 0);
+            }
+          } catch (err) {
+            runtimeWarning('turn.credentials', err);
+            lastStatus = err?.code === 'UPSTREAM_TIMEOUT' ? 'timeout' : err?.name === 'TypeError' ? 'TypeError' : 'err';
+          }
+          if (attempt === 0) await new Promise(r => setTimeout(r, 300));
+        }
+        return jsonResponse(fallback(lastStatus));
       }
 
       if (p === '/api/rtc/cf') {
-        const appId = this.env.CF_SFU_APP_ID || '';
-        const appSecret = this.env.CF_SFU_APP_SECRET || '';
+        const appId = String(this.env.CF_SFU_APP_ID || '').trim();
+        const appSecret = String(this.env.CF_SFU_APP_SECRET || '').trim();
         if (!appId || !appSecret) {
           return jsonResponse({ error: 'Cloudflare SFU 未配置', code: 'NOT_CONFIGURED' }, 503);
         }
@@ -3351,9 +3724,12 @@ export class RoomHub extends DurableObject {
             } finally {
               handle.cleanup();
             }
-          } catch {
-            return jsonResponse({ error: '连接 Cloudflare SFU 超时', code: 'UPSTREAM_ERROR' }, 502);
+          } catch (err) {
+            runtimeWarning('sfu.request', err);
+            const timedOut = err?.code === 'UPSTREAM_TIMEOUT';
+            return jsonResponse({ error: timedOut ? '连接 Cloudflare SFU 超时' : '连接 Cloudflare SFU 失败', code: 'UPSTREAM_ERROR' }, timedOut ? 504 : 502);
           }
+          if (!upstreamOk) runtimeWarning('sfu.response', null, upstreamStatus);
           if (action === 'new' && upstreamOk) {
             let newSid = '';
             try {
@@ -3362,36 +3738,38 @@ export class RoomHub extends DurableObject {
                 newSid = parsed.sessionId.slice(0, 128);
               }
             } catch {}
-            if (newSid) {
-              const commitNow = Date.now();
-              const isLatestReq = Boolean(cfNewMarker && this.cfNewInFlight.get(token) === cfNewMarker);
-              const sameEpoch = (this.roomEngineEpoch.get(cfNewRoomCode) || 0) === cfNewEngineEpoch;
-              const freshRm = this.sql.exec('SELECT channel, engine FROM rooms WHERE code = ?', cfNewRoomCode).toArray()[0];
-              const freshSess = this.sql.exec('SELECT id, room_code, channel, seen, cf_session_id FROM sessions WHERE id = ?', token).toArray()[0];
-              const stillOwned = Boolean(
-                isLatestReq &&
-                sameEpoch &&
-                freshRm &&
-                freshRm.channel === cfNewRoomChannel &&
-                freshRm.engine === 'cf' &&
-                freshSess &&
-                commitNow - Number(freshSess.seen || 0) <= SESSION_TTL &&
-                freshSess.room_code === cfNewRoomCode &&
-                freshSess.channel === cfNewRoomChannel
-              );
-              if (!stillOwned) {
-                // Lost ownership during await: reclaim ONLY this stale sid without touching DB or any newer sid.
-                this.closeCfSfuSessionAsync(newSid);
-                return jsonResponse({ error: '媒体会话已失效，请重试', code: 'SFU_SESSION_STALE' }, 409);
-              }
-              const prevSid = String(freshSess.cf_session_id || '');
-              this.mutateSessions('UPDATE sessions SET cf_session_id = ? WHERE id = ?', newSid, token);
-              if (prevSid && prevSid !== newSid) {
-                this.closeCfSfuSessionAsync(prevSid);
-              }
+            if (!newSid) {
+              runtimeWarning('sfu.invalid-session');
+              return jsonResponse({ code: 'UPSTREAM_ERROR', error: '无效的 SFU 会话' }, 502);
+            }
+            const commitNow = Date.now();
+            const isLatestReq = Boolean(cfNewMarker && this.cfNewInFlight.get(token) === cfNewMarker);
+            const sameEpoch = (this.roomEngineEpoch.get(cfNewRoomCode) || 0) === cfNewEngineEpoch;
+            const freshRm = this.sql.exec('SELECT channel, engine FROM rooms WHERE code = ?', cfNewRoomCode).toArray()[0];
+            const freshSess = this.sql.exec('SELECT id, room_code, channel, seen, cf_session_id FROM sessions WHERE id = ?', token).toArray()[0];
+            const stillOwned = Boolean(
+              isLatestReq &&
+              sameEpoch &&
+              freshRm &&
+              freshRm.channel === cfNewRoomChannel &&
+              freshRm.engine === 'cf' &&
+              freshSess &&
+              commitNow - Number(freshSess.seen || 0) <= SESSION_TTL &&
+              freshSess.room_code === cfNewRoomCode &&
+              freshSess.channel === cfNewRoomChannel
+            );
+            if (!stillOwned) {
+              // Lost ownership during await: reclaim ONLY this stale sid without touching DB or any newer sid.
+              this.closeCfSfuSessionAsync(newSid);
+              return jsonResponse({ error: '媒体会话已失效，请重试', code: 'SFU_SESSION_STALE' }, 409);
+            }
+            const prevSid = String(freshSess.cf_session_id || '');
+            this.mutateSessions('UPDATE sessions SET cf_session_id = ? WHERE id = ?', newSid, token);
+            if (prevSid && prevSid !== newSid) {
+              this.closeCfSfuSessionAsync(prevSid);
             }
           }
-          return new Response(text, {
+          return new Response([204, 205, 304].includes(upstreamStatus) ? null : text, {
             status: upstreamStatus,
             headers: { 'Content-Type': 'application/json; charset=utf-8', ...corsHeaders() },
           });
@@ -3597,10 +3975,20 @@ export class RoomHub extends DurableObject {
       }
       if (p === '/api/sample') {
         const rm = this.sql.exec('SELECT engine, host_member FROM rooms WHERE code = ?', session.room_code).toArray()[0];
+        const onlineSet = new Set();
+        const rtcOnlineSet = new Set();
+        for (const sock of this.ctx.getWebSockets(session.room_code)) {
+          const sm = sock.deserializeAttachment?.();
+          if (!this.isSocketLive(sock, sm, now) || !sm.uid) continue;
+          onlineSet.add(Number(sm.uid));
+          if (sm.rtcOnline) rtcOnlineSet.add(Number(sm.uid));
+        }
         return jsonResponse({
           ok: true,
           engine: rm?.engine || 'agora',
           hostMember: Number(rm?.host_member || 1),
+          onlineUids: [...onlineSet],
+          rtcOnlineUids: [...rtcOnlineSet],
         });
       }
       return jsonResponse({ ok: true });
@@ -4172,7 +4560,7 @@ export default {
               },
             });
           }
-        } catch {}
+        } catch (err) { runtimeWarning('sdk.download', err); }
       }
       return new Response('SDK unavailable', { status: 502 });
     }

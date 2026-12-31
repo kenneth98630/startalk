@@ -858,6 +858,63 @@ html[data-theme] #settingsPanel :is(.field-hint,.settings-version){font-size:12.
 html[data-theme] #settingsPanel #micTestBtn{box-shadow:var(--pl-shadow-sm)!important;background-image:none!important;background-color:var(--pl-sky)!important}
 html[data-theme=dark] #settingsPanel #micTestBtn{background-color:var(--pl-primary-bg)!important;color:var(--pl-primary-fg)!important}
 
+/* Electron 窄視窗（≤820px）：確保 #themeToggle 與單排頂欄永不壓到右上角視窗控制鍵 (- □ ×)，消除 DPI 小數斷層 */
+@media(max-width:820px){
+ html[data-theme] body.discord-shell[data-electron="true"][data-joined="true"] #themeToggle{margin-right:138px!important}
+}
+@media(max-width:740px){
+ html[data-theme] body.discord-shell[data-electron="true"][data-joined="true"] .app-bar .app-bar-inner{padding-inline-end:138px!important}
+}
+
+/* 直播頂部工具列：嚴格維持單排 40px（絕不折行壓到影片），以 @container 依直播區實際寬度自動精簡 */
+html[data-theme] body[data-joined="true"][data-has-stream="true"] #stageTopbar{flex-wrap:nowrap!important;container-type:inline-size;container-name:stagebar;overflow:visible!important;min-width:min(100%,340px)!important}
+html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-left,
+html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-right{flex-wrap:nowrap!important;gap:6px!important;min-width:0!important}
+html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-topbar :is(#quality,#stageAcPill,.aab-quality-pill,.aab-ac-pill .stage-ac-pill,#stageMultiBtn,#stageToolsToggleBtn,#stageStopWatchBtn){flex:0 0 auto!important}
+html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-right #slSourceDrop{flex:0 1 auto!important;min-width:0!important;max-width:min(200px,42cqw)!important;overflow:hidden!important}
+html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-right #slSourceDrop[data-open="true"]{overflow:visible!important}
+html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-right #slSourceTrigger{min-width:0!important;max-width:100%!important;overflow:hidden!important}
+html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-right #slSourceText{overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important}
+
+/* 直播區 ≤740px（例如窄視窗或開啟右側聊天欄）：右邊工具／多視角／退出觀看收成 32px 精巧圓鈕，單排零擠壓 */
+@container stagebar (max-width:740px){
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-topbar{gap:6px!important}
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-topbar :is(.aab-quality-pill,.aab-ac-pill .stage-ac-pill,.aab-stage-pill,.aab-exit-watch){min-height:32px!important;height:32px!important;font-size:12px!important;padding:0 10px!important;gap:5px!important}
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-right :is(#stageMultiBtn,#stageToolsToggleBtn,#stageStopWatchBtn){width:32px!important;min-width:32px!important;padding:0!important;justify-content:center!important}
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-right :is(#stageMultiBtn,#stageToolsToggleBtn,#stageStopWatchBtn) .aab-pill-txt{display:none!important}
+}
+
+/* 直播區 ≤520px（窄視窗＋開聊天欄）：反作弊膠囊收成 32px 藍色護盾鈕，主播名優雅截斷 */
+@container stagebar (max-width:520px){
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-ac-pill .stage-ac-pill{width:32px!important;min-width:32px!important;padding:0!important;justify-content:center!important}
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-ac-pill .stage-ac-pill > span{display:none!important}
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-right #slSourceDrop{max-width:136px!important}
+}
+
+/* 直播區 ≤380px（極窄狀態）：畫面來源選擇器收成 32px 螢幕圖示鈕 */
+@container stagebar (max-width:380px){
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-quality-pill{padding:0 8px!important;font-size:11px!important;gap:4px!important}
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-right #slSourceDrop{width:32px!important;min-width:32px!important;max-width:32px!important;padding:0!important;justify-content:center!important;position:relative!important}
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-right #slSourceTrigger{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;padding:0!important;opacity:0!important}
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-right #slSourceDrop .sl-drop-text,
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-right #slSourceDrop .sl-drop-chev{display:none!important}
+}
+
+/* 極限窄區 ≤300px：再縮間距至 4px、圓鈕 28px，保證 6 顆滿載仍 0 重疊 */
+@container stagebar (max-width:300px){
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-left,
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-right{gap:4px!important}
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-ac-pill .stage-ac-pill,
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-right #slSourceDrop,
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-stage-right :is(#stageMultiBtn,#stageToolsToggleBtn,#stageStopWatchBtn){width:28px!important;min-width:28px!important;max-width:28px!important;height:28px!important;min-height:28px!important}
+ html[data-theme] body[data-joined="true"][data-has-stream="true"] .aab-quality-pill{height:28px!important;min-height:28px!important;padding:0 7px!important;font-size:10.5px!important}
+}
+
+/* 頂部網路彈窗「重新連接語音」按鈕：清晰可點、日夜主題與手機皆對齊 */
+html[data-theme] #roomEngine #reconnectVoice{width:100%!important;min-height:34px!important;height:34px!important;margin:8px 0 6px!important;border-radius:12px!important;background:var(--pl-control)!important;border:1px solid var(--pl-border-strong)!important;color:var(--pl-fg)!important;font-size:13px!important;font-weight:600!important;justify-content:center!important}
+html[data-theme] #roomEngine #reconnectVoice:hover:not(:disabled){background:var(--pl-control-hover)!important;border-color:var(--pl-sky)!important;color:var(--pl-sky-text)!important}
+html[data-theme] #roomEngine #reconnectVoice:disabled{opacity:.55!important}
+
 @media(prefers-reduced-motion:reduce){
  html[data-theme] body :is(#entryA,#roomMain,.app-bar,#settingsPanel,#memberMenu,#rightDrawer,#stageTools,#chatFeed,#chatForm,#voiceGrid,#avatarPicker),
  html[data-theme] body :is(#entryA,#roomMain,.app-bar,#settingsPanel,#memberMenu,#rightDrawer,#stageTools,#chatFeed,#chatForm,#voiceGrid,#avatarPicker) *,

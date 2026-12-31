@@ -17,8 +17,8 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <title>星语 · StarTalk</title>
-  <link rel="stylesheet" href="/style.css?v=123">
-<link rel="stylesheet" href="/beta.css?v=112"></head>
+  <link rel="stylesheet" href="/style.css?v=124">
+<link rel="stylesheet" href="/beta.css?v=116"></head>
 <body class="discord-shell" data-joined="false" data-has-stream="false">
   <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
     <symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
@@ -81,7 +81,7 @@
       <div class="app-location">
         <img class="brand-logo" src="/gem.svg" alt="" width="20" height="20">
         <span class="wordmark" data-i18n="brand">星语</span>
-        <span class="brand-version" id="brandVersion">v2.3.1</span>
+        <span class="brand-version" id="brandVersion">v2.3.2</span>
         <span class="connection" id="state" data-status="idle" role="status">尚未进房</span>
       </div>
       <div class="app-bar-meta">
@@ -107,6 +107,7 @@
               <div><span data-i18n="metricVoiceLoss">近期语音丢包</span><b id="netLoss">—</b></div>
               <p id="netHint"></p>
             </section>
+            <button type="button" id="reconnectVoice" class="button quiet" data-i18n="reconnectVoice">重新连接语音</button>
             <div class="invite-popover-label" data-i18n="engineTitle">切换房间通话线路（不断房）</div>
             <div class="engine-switch-list" id="inRoomEngineList">
               <button class="engine-switch-btn" type="button" data-engine="cf">
@@ -200,6 +201,7 @@
           <div class="top-popover top-vibe-pop" id="topVibePopover" hidden>
             <div class="vibe-tabs" id="vibeTabs" role="tablist">
               <button class="vibe-tab-btn" id="vibeTabBtnMusic" type="button" role="tab" data-vtab="music" aria-selected="true" data-i18n="musicTabLabel">點歌台</button>
+              <button class="vibe-tab-btn" id="vibeTabBtnSfx" type="button" role="tab" data-vtab="sfx" aria-selected="false" data-i18n="sfxTabLabel">音效板</button>
               <button class="vibe-tab-btn" id="vibeTabBtnAmbient" type="button" role="tab" data-vtab="ambient" aria-selected="false" data-i18n="ambientTabLabel">環境音</button>
             </div>
 
@@ -253,6 +255,7 @@
                   <input class="vibe-range" id="musicVolRange" type="range" min="0" max="100" value="35" aria-label="音樂音量">
                   <span class="vibe-ctrl-val" id="musicVolVal">35%</span>
                 </div>
+                <p class="music-inline-note is-lock" id="musicEmbedNote" hidden data-i18n="musicEmbedVolHint">備援播放器僅支援靜音／原聲，請使用靜音鈕或 0% 靜音</p>
                 <div class="music-opts-row">
                   <label class="music-duck-label" for="musicDuckToggle">
                     <input id="musicDuckToggle" type="checkbox" checked>
@@ -270,6 +273,49 @@
                 <button class="button quiet music-clear-btn" id="musicClearBtn" type="button" data-i18n="musicClearBtn">清空</button>
               </div>
               <div class="music-queue-list" id="musicQueueList" hidden></div>
+            </div>
+
+            <div class="top-vibe-pane" id="vibeTabSfx" hidden>
+              <div class="sfx-head-row">
+                <input id="sfxFileInput" type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.webm" multiple hidden>
+                <button class="button primary sfx-upload-btn" id="sfxUploadBtn" type="button">
+                  <svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>
+                  <span data-i18n="sfxUploadBtn">上傳音效</span>
+                </button>
+                <span class="sfx-count-pill" id="sfxClipCount">0/24</span>
+                <button class="button quiet sfx-stop-btn" id="sfxStopAllBtn" type="button" hidden data-i18n="sfxStopAllBtn">停止</button>
+              </div>
+              <p class="vibe-footnote sfx-hint-line" data-i18n="sfxHintLine">點擊卡片播放給全房 · MP3/WAV/OGG/M4A（≤1.5MB，≤15秒）</p>
+              <p class="music-inline-note is-lock" id="sfxLockNotice" hidden data-i18n="sfxLockedNotice">房主已鎖定音效板，目前僅房主可播放</p>
+              <p class="music-inline-note is-err" id="sfxErrorText" hidden></p>
+              <div class="sfx-now-banner" id="sfxNowBanner" hidden></div>
+              <div class="music-empty" id="sfxEmptyState" data-i18n="sfxEmptyHint">還沒有自訂音效 — 上傳你自己的音檔，點擊即可播放給全房 ✦</div>
+              <div class="sfx-clip-grid" id="sfxClipGrid" hidden></div>
+              <div class="music-local-box">
+                <div class="vibe-ctrl-row">
+                  <button class="button quiet icon-button music-mute-btn" id="sfxMuteBtn" type="button" aria-pressed="false" data-i18n-title="sfxMuteLocal" title="本機靜音音效板">
+                    <svg class="icon" aria-hidden="true"><use href="#i-volume"/></svg>
+                  </button>
+                  <input class="vibe-range" id="sfxVolRange" type="range" min="0" max="100" value="70" aria-label="音效板音量">
+                  <span class="vibe-ctrl-val" id="sfxVolVal">70%</span>
+                </div>
+                <div class="music-opts-row">
+                  <label class="music-duck-label" for="sfxMicMixToggle" data-i18n-title="sfxMicMixTitle" title="開啟後直接混入你的麥克風送出，未重整頁面的好友也能立刻聽到">
+                    <input id="sfxMicMixToggle" type="checkbox">
+                    <span data-i18n="sfxMicMixLabel">混入麥克風（免重整相容）</span>
+                  </label>
+                  <button class="button quiet music-lock-btn" id="sfxLockBtn" type="button" hidden aria-pressed="false">
+                    <svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>
+                    <span>全房可控</span>
+                  </button>
+                </div>
+                <div class="vibe-ctrl-row" id="sfxMicSendRow" hidden>
+                  <span class="vibe-ctrl-label" data-i18n="sfxMicSendVolLabel">送出音量</span>
+                  <input class="vibe-range" id="sfxMicSendVolRange" type="range" min="0" max="100" value="70" aria-label="混入麥克風送出音量">
+                  <span class="vibe-ctrl-val" id="sfxMicSendVolVal">70%</span>
+                </div>
+                <p class="vibe-footnote sfx-hint-line" id="sfxMicMixHint" hidden data-i18n="sfxMicMixHint">相容模式：未重整好友可直接聽到，收聽方依你的人聲音量控制</p>
+              </div>
             </div>
 
             <div class="top-vibe-pane" id="vibeTabAmbient" hidden>
@@ -1598,6 +1644,6 @@
       window.addEventListener('pagehide', stopSoundLabMic);
     })();
   </script>
-  <script type="module" src="/room.js?v=134"></script>
+  <script type="module" src="/room.js?v=140"></script>
 </body>
 </html>

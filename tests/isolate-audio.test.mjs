@@ -220,3 +220,35 @@ test('Privacy-5: prepareCapture returning false or rejecting closes started cust
   assert.ok(i18nSource.includes('未能隔離視窗聲音，目前只分享畫面'));
   assert.ok(i18nSource.includes('Could not isolate window audio; sharing video only'));
 });
+
+test('Electron Agora retries only the chosen source without audio after device startup failed',async()=>{
+  const calls=[];
+  const ctx={desktopApp:{isElectron:true},isAudioReadError:()=>true,
+    sdk:{async createScreenVideoTrack(_spec,mode){
+      calls.push(mode);
+      if(mode==='auto') throw Error('Could not start audio source');
+      return {id:'video-only'};
+    }}};
+  vm.runInNewContext(roomSource.slice(roomSource.indexOf('async function createScreenTrackForEngine('),roomSource.indexOf('// Drops only the voice route.')),ctx);
+  const track=await ctx.createScreenTrackForEngine('agora',{prepareVideoOnly:()=>{calls.push('rearm');return true;}},'auto');
+  assert.equal(track.id,'video-only');
+  assert.deepEqual(calls,['auto','rearm','disable']);
+});
+
+test('same-engine repair during capture disposes stale tracks and allows another share',async()=>{
+  let n=0;
+  const audio=makeTrack('stale-audio');
+  const video=makeTrack('stale-video');
+  const {share,r,calls}=runShareHarness({
+    picked:{id:'window:7:0',kind:'window',isolateAudio:true,audio:true},
+    desktopApp:{isElectron:true,listSources(){},startAudioLoopback(){},prepareCapture:()=>true},
+    createLoopbackResult:()=>n ? makeTrack('fresh-audio') : audio,
+    createScreenResult:()=>{if (!n++) {r.engineEpoch=2;return video;} return makeTrack('fresh-video');},
+  });
+  await share();
+  assert.ok(audio.closed && video.closed);
+  assert.equal(r.capturePending,false);
+  assert.equal(calls.published.length,0);
+  await share();
+  assert.equal(calls.published.length,1);
+});

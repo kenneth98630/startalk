@@ -121,3 +121,28 @@ test('SFU leave while tracksNew is in flight cannot start another receiver timeo
   await req;
   assert.equal(mic.audioTrack, null);
 });
+
+test('an old SFU reset is ignored after the replacement session has joined', async()=>{
+  const {client}=await fixture();
+  let resets=0;
+  client.on('sfu-session-reset',()=>resets++);
+  client.handleWsMessage({type:'sfu-reset',staleSessionId:'old'});
+  assert.equal(resets,0);
+  client.handleWsMessage({type:'sfu-reset',staleSessionId:'self'});
+  assert.equal(resets,1);
+  client.handleWsMessage({type:'sfu-reset'});
+  assert.equal(resets,2);
+  await client.leave();
+});
+
+test('SFU overlapping failure notifications coalesce and leave cancels the retry timer', async()=>{
+  const {client,pc,timers}=await fixture();
+  pc.connectionState='failed';
+  pc.onconnectionstatechange();
+  pc.onconnectionstatechange();
+  await client.recoverConnection(true);
+  assert.equal(client.connectionState,'RECONNECTING');
+  assert.equal(timers.size,1);
+  await client.leave();
+  assert.equal(timers.size,0);
+});
